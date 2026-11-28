@@ -4050,6 +4050,10 @@ class Orchestrator:
             raise ValueError("Solfege transform did not return an output path.")
         path = Path(path_value).resolve()
         score["source_musicxml_path"] = str(path)
+        if isinstance(summary, dict):
+            session = await self._sessions.get_session(session_id, None)
+            if isinstance(session.score_summary, dict):
+                summary = carry_resolved_instrument_programs(session.score_summary, summary)
         version = await self._sessions.set_score(
             session_id, score, summary=summary if isinstance(summary, dict) else None,
             baseline=True, solfege_settings=update_settings,
@@ -5261,6 +5265,11 @@ class Orchestrator:
             )
             parsed_summary = parsed.get("score_summary") if isinstance(parsed, dict) else None
             if isinstance(parsed_summary, dict):
+                session = await self._sessions.get_session(session_id, None)
+                if isinstance(session.score_summary, dict):
+                    parsed_summary = carry_resolved_instrument_programs(
+                        session.score_summary, parsed_summary
+                    )
                 summary = settle_split_sources(
                     parsed_summary, score.get("voice_part_transforms") or {}
                 )
@@ -10232,8 +10241,8 @@ class Orchestrator:
         publication: Dict[str, Any],
         *,
         user_id: Optional[str],
-    ) -> None:
-        """Publish complete MIDI metadata for reload and later vocal jobs."""
+    ) -> bool:
+        """Publish complete MIDI metadata if it still matches the active score."""
         snapshot = await self._sessions.get_snapshot(session_id, user_id)
         signature = str(publication["source_signature"])
         current_summary = snapshot.get("score_summary")
@@ -10250,7 +10259,7 @@ class Orchestrator:
                 signature,
                 current_signature,
             )
-            return
+            return False
         performance_midi = publication["performance_midi"]
         # Attach to the current summary: a selection-only reparse during the job
         # keeps the signature but replaces the summary the job started from.
@@ -10283,6 +10292,7 @@ class Orchestrator:
         storage_paths = publication.get("storage_paths") or {}
         for kind, key in INSTRUMENTAL_MIDI_STORAGE_PATH_KEYS.items():
             await self._sessions.set_metadata(session_id, key, storage_paths.get(kind, ""))
+        return True
 
     async def _retract_instrumental_midi_session_state(
         self,

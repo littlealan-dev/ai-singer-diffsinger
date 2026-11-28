@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+
 from src.backend import sing_all_package, sing_all_runner
 
 
@@ -103,6 +105,39 @@ def test_completed_child_is_counted_once_then_parent_finishes(monkeypatch):
     assert events.count(("history", "parent-a")) == 1
     assert events.count(("start_package", "parent-a")) == 1
     assert not any(event[0] == "release" for event in events)
+
+
+@pytest.mark.parametrize("repeats, publish_result, expected", [
+    (False, None, True), (True, None, False), (False, True, True), (False, False, False),
+])
+def test_instrumental_preparation_records_midi_for_the_selected_order(
+    monkeypatch, repeats, publish_result, expected,
+):
+    publication = {"source_signature": "example"} if publish_result is not None else None
+    performance = {"has_instrumental_parts": True, "original_midi_available": True,
+                   "expanded_midi_available": False}
+
+    async def ensure_midi(*_args, **_kwargs):
+        return {"performance_midi": performance}, publication
+
+    async def publish_midi(*_args, **_kwargs):
+        return publish_result
+
+    fields = {}
+    monkeypatch.setattr(sing_all_runner.sing_all_store, "apply",
+                        lambda _job_id, updates, **_kwargs: fields.update(updates))
+    orchestrator = SimpleNamespace(
+        _ensure_instrumental_midi_artifacts=ensure_midi,
+        _finalize_instrumental_midi_files=lambda _publication: {},
+        _upload_instrumental_midi_files=lambda *_args, **_kwargs: None,
+        _publish_instrumental_midi_session_state=publish_midi,
+    )
+    job = _job([], choices={"repeats": repeats})
+    asyncio.run(sing_all_runner.SingAllRunner(orchestrator)._prepare_instrumentals(
+        job, {"current_score": {"version": 3}}))
+
+    assert fields == {"instrumentalsPrepared": True, "instrumentalsAvailable": expected,
+                      "finalScoreVersion": 3}
 
 
 def test_instrumental_preparation_failure_refunds_and_ends_parent(monkeypatch):

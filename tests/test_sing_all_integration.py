@@ -464,9 +464,11 @@ def test_concurrent_reconcile_runs_four_stubbed_takes_once(parent_environment):
     assert not db.collection("users").document(uid).get().to_dict().get("activeSingAllJobId")
 
 
-@pytest.mark.parametrize("second_succeeds", [True, False])
-def test_instrumentals_settle_on_first_success_or_refund_if_all_fail(
-    parent_environment, second_succeeds,
+@pytest.mark.parametrize("second_succeeds, instrumentals_available", [
+    (True, True), (False, True), (True, False),
+])
+def test_instrumentals_charge_only_with_midi_and_a_successful_take(
+    parent_environment, second_succeeds, instrumentals_available,
 ):
     db, uid, session_id, job_id = parent_environment
     scope = instrumental_charge_scope(uid, session_id, "example-score")
@@ -490,6 +492,7 @@ def test_instrumentals_settle_on_first_success_or_refund_if_all_fail(
         "jobId": job_id, "uid": uid, "sessionId": session_id,
         "scoreId": "example-score", "status": "running", "stage": "singing",
         "revision": 0, "instrumentalsPrepared": True,
+        "instrumentalsAvailable": instrumentals_available,
         "quote": {"total": 7, "scoreVersion": 1}, "items": items, "rows": rows,
         "choices": {"verse": 1, "language": "en", "repeats": False},
     }
@@ -497,6 +500,7 @@ def test_instrumentals_settle_on_first_success_or_refund_if_all_fail(
     assert sing_all_store.create_job_with_reservations(
         parent, instrumental_scope=scope).status == "reserved"
     assert get_instrumental_charge_state(scope) == "pending"
+    charged_instrumental = second_succeeds and instrumentals_available
     snapshot = {
         "score_id": "example-score",
         "current_score": {"version": 1, "score": {
@@ -516,8 +520,9 @@ def test_instrumentals_settle_on_first_success_or_refund_if_all_fail(
         started.append(child_id)
         if index == 2:
             # The charge follows the first successful take, before later takes start.
+            expected_state = "paid" if second_succeeds else "pending"
             assert get_instrumental_charge_state(scope) == (
-                "paid" if second_succeeds else "pending")
+                expected_state if instrumentals_available else "unpaid")
         if index == 1 and second_succeeds:
             assert (await asyncio.to_thread(settle_credits, uid, child_id, 59)).status == "settled"
             children[child_id] = {"status": "completed", "creditsCharged": 2}
@@ -539,11 +544,14 @@ def test_instrumentals_settle_on_first_success_or_refund_if_all_fail(
     assert finished["status"] == ("partial" if second_succeeds else "failed")
     assert finished["stage"] == "done"
     assert len(started) == len(set(started)) == 3
-    assert get_instrumental_charge_state(scope) == ("paid" if second_succeeds else "unpaid")
-    assert finished["items"][-1]["status"] == ("done" if second_succeeds else "failed")
+    assert get_instrumental_charge_state(scope) == ("paid" if charged_instrumental else "unpaid")
+    expected_item_status = "done" if second_succeeds else "failed"
+    assert finished["items"][-1]["status"] == (
+        expected_item_status if instrumentals_available else "skipped")
+    assert finished["items"][-1]["creditsCharged"] == int(charged_instrumental)
     credits = get_or_create_credits(uid, "")
     assert credits.reserved == 0
-    assert credits.available_balance == before - (3 if second_succeeds else 0)
+    assert credits.available_balance == before - 2 * int(second_succeeds) - int(charged_instrumental)
     assert not db.collection("users").document(uid).get().to_dict().get("activeSingAllJobId")
 
 

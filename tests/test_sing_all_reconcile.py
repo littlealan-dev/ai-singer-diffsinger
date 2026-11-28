@@ -239,7 +239,7 @@ def test_queued_take_is_retried_after_its_start_lease():
 
 def test_instrumentals_settle_after_any_take_and_refund_after_none():
     job = _job("singing", instrumental=True)
-    job["instrumentalsPrepared"] = True
+    job.update(instrumentalsPrepared=True, instrumentalsAvailable=True)
     job["items"][0]["status"] = "done"
     job["items"][1]["status"] = "failed"
     job["items"][2]["status"] = "done"
@@ -250,6 +250,14 @@ def test_instrumentals_settle_after_any_take_and_refund_after_none():
     fields, actions = decide(job, {}, _score(job))
     assert actions == [{"kind": "release", "reservationId": "parent-instrumentals"}]
     assert fields["items"][-1]["status"] == "failed"
+
+
+def test_previously_prepared_job_checks_midi_before_settling_a_pending_reservation():
+    job = _job("singing", instrumental=True)
+    job["instrumentalsPrepared"] = True
+    job["items"][1]["status"] = "done"
+
+    assert decide(job, {}, _score(job)) == ({}, [{"kind": "prepare_instrumentals"}])
 
 
 def test_cancelled_job_winds_down_once():

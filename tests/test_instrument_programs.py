@@ -595,6 +595,26 @@ def test_selection_reparse_keeps_saved_vocal_role_and_muted_instrument(tmp_path:
         "P3:default"]
 
 
+def test_reparse_respects_lyrics_added_to_a_previously_instrumental_part(tmp_path: Path) -> None:
+    from src.api.solfege import add_solfege_lyric_verse
+
+    source, original = _undeclared_accompaniment(tmp_path)
+    saved, action = apply_llm_program_assignments(original, [
+        {"score_instrument_id": "P2:default", "playback_preset": fluidr3_preset(program=0),
+         "source": "llm_inferred"},
+        {"score_instrument_id": "P3:default", "role": "not_instrumental",
+         "source": "llm_inferred"},
+    ])
+    assert action is None
+    tenor = original["parts"][1]["part_id"]
+    result = add_solfege_lyric_verse(source, tmp_path / "solfege.musicxml", part_ids=[tenor])
+    assert result["status"] == "ready", result
+
+    refreshed = carry_resolved_instrument_programs(saved, result["score_summary"])
+    assert refreshed["instrument_program_resolution"]["instrumental_score_instrument_ids"] == []
+    assert "P2:default" not in llm_program_assignments_from_summary(refreshed)
+
+
 def test_an_undeclared_part_the_llm_calls_vocal_gets_no_midi_or_charge(tmp_path: Path) -> None:
     source, summary = _undeclared_accompaniment(tmp_path)
     resolved, action = apply_llm_program_assignments(

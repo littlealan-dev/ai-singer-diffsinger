@@ -203,6 +203,72 @@ def test_quote_sound_choice_agrees_with_package_track_sound(tmp_path, sound, exp
     assert quoted_instruments_sound(amended) is expected
     assert any(value is not None for value in sing_all_package.track_sounds(saved)) is expected
 
+
+def test_piano_assignment_survives_split_and_solfege_score_refreshes(tmp_path):
+    from src.api.score import parse_score
+    from src.api.solfege import add_solfege_lyric_verse
+    from src.backend.orchestrator import Orchestrator
+    from src.musicxml.instrument_programs import llm_program_assignments_from_summary
+    from src.musicxml.performance_midi import build_instrumental_performance_midis
+
+    source = tmp_path / "source.musicxml"
+    source.write_text(UNDECLARED_ACCOMPANIMENT)
+    summary = parse_score(source)["score_summary"]
+    accompaniment = summary["parts"][1]
+    saved = summary_with_judged_instruments(summary, {
+        "roles": {accompaniment["part_id"]: "instrument"},
+        "sounds": {"P2-I1": {"bank": 0, "kind": "melodic", "program": 0}},
+    })
+    state = SimpleNamespace(score_summary=saved)
+
+    async def get_session(_session_id, _user_id):
+        return state
+
+    async def set_score(_session_id, _score, *, summary, **_kwargs):
+        state.score_summary = summary
+        return 2
+
+    async def pass_stop_point(_session_id):
+        return None
+
+    orchestrator = Orchestrator.__new__(Orchestrator)
+    orchestrator._settings = SimpleNamespace(project_root=tmp_path)
+    orchestrator._router = SimpleNamespace(
+        call_tool=lambda _name, args: parse_score(tmp_path / args["file_path"]))
+    orchestrator._sessions = SimpleNamespace(get_session=get_session, set_score=set_score)
+    orchestrator._pass_preprocess_stop_point = pass_stop_point
+
+    # A fresh parse of the derived file sees the original instrument declaration.
+    split_path = tmp_path / "split.musicxml"
+    split_path.write_text(UNDECLARED_ACCOMPANIMENT.replace("Lead", "Split Lead"))
+    asyncio.run(orchestrator._activate_preprocessed_score(
+        "session", {}, modified_musicxml_path=str(split_path)))
+    assert state.score_summary["parts"][0]["part_name"] == "Split Lead"
+    assert state.score_summary["instrument_program_resolution"]["instrumental_score_instrument_ids"] == [
+        "P2-I1"]
+
+    solfege_path = tmp_path / "solfege.musicxml"
+    split_lead = state.score_summary["parts"][0]["part_id"]
+    solfege = add_solfege_lyric_verse(split_path, solfege_path, part_ids=[split_lead])
+    assert solfege["status"] == "ready", solfege
+    assert [target["part_id"] for target in solfege["completed_targets"]] == [split_lead]
+    assert solfege["score_summary"]["instrument_program_resolution"]["unresolved_score_instrument_ids"] == [
+        "P2-I1"]
+    _, final_summary, _ = asyncio.run(orchestrator._persist_solfege_result("session", solfege))
+    assert final_summary["instrument_program_resolution"]["unresolved_score_instrument_ids"] == []
+    assert "midi-program" not in solfege_path.read_text()
+    written = tmp_path / "written.mid"
+    performance = build_instrumental_performance_midis(
+        solfege_path, original_output_path=written, expanded_output_path=tmp_path / "played.mid",
+        instrument_program_assignments=llm_program_assignments_from_summary(final_summary),
+        score_summary=final_summary,
+    )
+    assert performance["original_midi_available"]
+    assert written.is_file()
+    assert [(sound.bank, sound.program) for sound in sing_all_package.track_sounds(
+        {"performance_midi": performance}) if sound is not None] == [(0, 0)]
+
+
 def test_last_take_enters_packaging_once_and_finishes_from_package():
     job = _job("singing")
     job["choices"]["mixes"] = "all"

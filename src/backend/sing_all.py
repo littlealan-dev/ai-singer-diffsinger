@@ -705,6 +705,15 @@ def quoted_instruments_sound(summary: Mapping[str, Any]) -> bool:
     return False
 
 
+def needs_instrumental_preparation(job: Mapping[str, Any]) -> bool:
+    """Verify MIDI availability for older jobs that still hold instrumental credits."""
+    return not job.get("instrumentalsPrepared") or (
+        "instrumentalsAvailable" not in job
+        and any(item["type"] == "instrumental" and item.get("status") in {"queued", "running"}
+                for item in job.get("items") or [])
+    )
+
+
 def decide(
     job: Mapping[str, Any], children: Mapping[str, Mapping[str, Any]],
     score_state: Mapping[str, Any],
@@ -999,9 +1008,15 @@ def decide(
         return {"stage": "singing", "items": items}, actions
 
     if stage == "singing":
-        if not job.get("instrumentalsPrepared"):
+        if needs_instrumental_preparation(job):
             return {}, [{"kind": "prepare_instrumentals"}]
         instrumental = next((item for item in items if item["type"] == "instrumental"), None)
+        if (instrumental and instrumental["status"] in {"queued", "running"}
+                and job.get("instrumentalsAvailable") is False):
+            instrumental.update(status="skipped", reason="instrumentals_unavailable")
+            return {"items": items}, [
+                {"kind": "release", "reservationId": instrumental["reservationId"]}
+            ]
         # Charged when this job's first take succeeds; a retry's carried takes don't count.
         if instrumental and any(item["status"] == "done" for item in _own_takes(items)):
             if instrumental["status"] == "queued":

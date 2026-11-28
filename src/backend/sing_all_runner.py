@@ -14,7 +14,8 @@ from src.backend.credits import (
 )
 from src.backend.message_catalog import backend_message
 from src.backend.sing_all import (
-    ACTIVE_JOB_STATUSES, decide, materialize_rows, wanted_takes, mark_voice_ranges, summary_with_judged_instruments,
+    ACTIVE_JOB_STATUSES, decide, materialize_rows, mark_voice_ranges,
+    needs_instrumental_preparation, summary_with_judged_instruments, wanted_takes,
 )
 from src.mcp.logging_utils import get_logger
 from src.musicxml.solfege import GENERATED_LYRIC_NAME
@@ -131,7 +132,7 @@ class SingAllRunner:
             score_state["renderTransport"] = render_transport
             score_state["scoreSummary"] = snapshot.get("score_summary") or {}
             if (render_transport and job["stage"] == "singing"
-                    and job.get("instrumentalsPrepared")
+                    and not needs_instrumental_preparation(job)
                     and (job.get("render") or {}).get("state", "none") == "none"
                     and not job.get("cancelRequested")):
                 from src.backend.sing_all_render import enter_line
@@ -488,17 +489,24 @@ class SingAllRunner:
             session_id, score_summary=snapshot.get("score_summary"), user_id=job["uid"],
             job_id=job["jobId"],
         )
+        performance_midi = (summary or {}).get("performance_midi") or {}
+        availability_key = ("expanded_midi_available" if (job.get("choices") or {}).get("repeats")
+                            else "original_midi_available")
+        available = bool(
+            performance_midi.get("has_instrumental_parts") and performance_midi.get(availability_key)
+        )
         if publication:
             paths = await asyncio.to_thread(
                 self.orchestrator._finalize_instrumental_midi_files, publication)
             await asyncio.to_thread(
                 self.orchestrator._upload_instrumental_midi_files, publication, paths,
                 user_id=job["uid"], session_id=session_id)
-            await self.orchestrator._publish_instrumental_midi_session_state(
+            published = await self.orchestrator._publish_instrumental_midi_session_state(
                 session_id, publication, user_id=job["uid"])
+            available = available and published
         await asyncio.to_thread(
             sing_all_store.apply, job["jobId"],
-            {"instrumentalsPrepared": True,
+            {"instrumentalsPrepared": True, "instrumentalsAvailable": available,
              "finalScoreVersion": (snapshot.get("current_score") or {}).get("version")},
             expected_stage="singing", expected_revision=job.get("revision", 0),
         )

@@ -243,6 +243,24 @@ def test_a_cappella_score_packages_without_midi(monkeypatch, tmp_path):
         assert any("3 Full mixes/" in name for name in names)
 
 
+def test_unavailable_repeat_midi_still_publishes_vocal_zip(monkeypatch, tmp_path):
+    job, orchestrator, writes, _, _ = _fixture(monkeypatch, tmp_path)
+    job["choices"]["repeats"] = True
+    job["instrumentalsAvailable"] = False
+
+    async def no_midi(**_kwargs):
+        pytest.fail("The selected playback order has no accompaniment MIDI")
+
+    orchestrator.restore_instrumental_midi = no_midi
+    asyncio.run(package.run_package("parent", orchestrator))
+
+    assert writes[-1]["state"] == "done"
+    with _zip(writes) as archive:
+        names = archive.namelist()
+        assert not any("Instrumentals/" in name for name in names)
+        assert any("3 Full mixes/" in name for name in names)
+
+
 def test_title_is_sanitized_and_bounded():
     assert package._safe_name("/\\:*?\"<>|\x00") == "-" * 10
     assert package._safe_name("one\x85two") == "one-two"

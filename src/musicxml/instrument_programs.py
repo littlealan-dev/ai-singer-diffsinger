@@ -81,7 +81,7 @@ def settle_split_sources(
 def carry_resolved_instrument_programs(
     previous_summary: Mapping[str, Any], new_summary: Mapping[str, Any]
 ) -> Dict[str, Any]:
-    """Keep a saved role or sound across a selection-only reparse of one score."""
+    """Keep saved roles and sounds across reparses that preserve instrument IDs."""
     summary = copy.deepcopy(dict(new_summary))
     old_index = _summary_instrument_index(previous_summary)
     new_index = _summary_instrument_index(summary)
@@ -102,7 +102,16 @@ def carry_resolved_instrument_programs(
         if instrument_id in unresolved or instrument_id not in new_index:
             continue
         saved = old_routes[0]
-        for route in new_index[instrument_id]:
+        new_routes = new_index[instrument_id]
+        # A transform that adds lyrics to a part can make it vocal.
+        if saved.get("eligible_for_instrumental_midi") and not any(
+            route.get("eligible_for_instrumental_midi")
+            or route.get("instrumental_candidate")
+            or route.get("user_assignable")
+            for route in new_routes
+        ):
+            continue
+        for route in new_routes:
             for key in copied_fields:
                 if key in saved:
                     route[key] = copy.deepcopy(saved[key])
