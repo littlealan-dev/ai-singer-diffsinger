@@ -1380,6 +1380,7 @@ def test_invoice_paid_immediately_grants_monthly_plan_and_reanchors():
     billing = user["billing"]
     credits = user["credits"]
     assert billing["activePlanKey"] == "solo_monthly"
+    assert billing["stripeSubscriptionId"] == "sub_123"
     assert billing["creditRefreshAnchor"] == datetime.fromtimestamp(event_time, tz=timezone.utc)
     assert billing["latestInvoiceStatus"] == "paid"
     assert billing["latestPaymentIntentStatus"] == "succeeded"
@@ -1416,9 +1417,32 @@ def test_invoice_paid_with_a_max_price_grants_400_credits():
     assert user["credits"]["balance"] == 400
 
 
-def test_invoice_paid_grants_monthly_plan_from_current_pricing_field():
+@pytest.mark.parametrize(
+    ("parent", "stored_subscription_id", "expected_subscription_id"),
+    [
+        pytest.param(
+            {"type": "subscription_details", "subscription_details": {"subscription": "sub_current"}},
+            None,
+            "sub_current",
+            id="current-subscription",
+        ),
+        pytest.param(
+            {"type": "subscription_details", "subscription_details": {"subscription": {"id": "sub_expanded"}}},
+            "sub_expanded",
+            "sub_expanded",
+            id="expanded-subscription",
+        ),
+        pytest.param(None, "sub_existing", "sub_existing", id="preserve-stored-id"),
+    ],
+)
+def test_invoice_paid_grants_monthly_plan_from_current_pricing_field(
+    parent, stored_subscription_id, expected_subscription_id
+):
     uid = "user-current-invoice-pricing"
     get_or_create_credits(uid, "current-invoice-pricing@example.com")
+    user_ref = get_firestore_client().collection("users").document(uid)
+    if stored_subscription_id:
+        user_ref.update({"billing.stripeSubscriptionId": stored_subscription_id})
     event_time = int(datetime(2026, 4, 25, 12, 0, tzinfo=timezone.utc).timestamp())
 
     handle_event(
@@ -1429,7 +1453,7 @@ def test_invoice_paid_grants_monthly_plan_from_current_pricing_field():
                 "object": {
                     "id": "in_current_pricing",
                     "customer": "cus_current_pricing",
-                    "subscription": "sub_current_pricing",
+                    "parent": parent,
                     "metadata": {"firebaseUserId": uid},
                     "lines": {
                         "data": [
@@ -1443,8 +1467,9 @@ def test_invoice_paid_grants_monthly_plan_from_current_pricing_field():
         }
     )
 
-    user = get_firestore_client().collection("users").document(uid).get().to_dict() or {}
+    user = user_ref.get().to_dict() or {}
 
+    assert user["billing"]["stripeSubscriptionId"] == expected_subscription_id
     assert user["billing"]["latestInvoiceId"] == "in_current_pricing"
     assert user["credits"]["balance"] == 30
     assert user["credits"]["lastGrantInvoiceId"] == "in_current_pricing"

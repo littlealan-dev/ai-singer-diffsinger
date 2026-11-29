@@ -145,7 +145,7 @@ def _handle_invoice_paid(payload: dict[str, Any], *, config: BillingConfig | Non
         invoice_id=invoice_id,
         invoice_paid_at=now,
         plan_key=plan.key,
-        stripe_subscription_id=_get_string(payload, "subscription"),
+        stripe_subscription_id=_invoice_subscription_id(payload),
         invoice_status=_get_string(payload, "status") or "paid",
         payment_intent_status=_payment_intent_status(payload),
     )
@@ -331,7 +331,6 @@ def _apply_paid_invoice(
             "billing.activePlanKey": plan_key,
             "billing.family": plan.family,
             "billing.billingInterval": plan.billing_interval,
-            "billing.stripeSubscriptionId": stripe_subscription_id,
             "billing.latestInvoiceId": invoice_id,
             "billing.latestInvoiceStatus": invoice_status or "paid",
             "billing.latestInvoicePaidAt": invoice_paid_at,
@@ -340,6 +339,8 @@ def _apply_paid_invoice(
             "billing.latestPaymentFailureMessage": None,
             "billing.stripeSubscriptionStatus": billing.get("stripeSubscriptionStatus") or "active",
         }
+        if stripe_subscription_id:
+            base_billing_update["billing.stripeSubscriptionId"] = stripe_subscription_id
         transaction.update(user_ref, base_billing_update)
         if ledger_snapshot.exists:
             return
@@ -401,6 +402,16 @@ def _invoice_plan_price_id(line_items: list[dict[str, Any]]) -> str | None:
         if (line.get("amount") or 0) > 0:
             return price_id
     return priced[0][1] if priced else None
+
+
+def _invoice_subscription_id(payload: dict[str, Any]) -> str | None:
+    parent = payload.get("parent") or {}
+    if parent.get("type") == "subscription_details":
+        details = parent.get("subscription_details") or {}
+        subscription_id = _stripe_id_from_expandable(details.get("subscription"))
+        if subscription_id:
+            return subscription_id
+    return _stripe_id_from_expandable(payload.get("subscription"))
 
 
 def _invoice_line_is_proration(line: dict[str, Any]) -> bool:
