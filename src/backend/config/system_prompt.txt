@@ -121,8 +121,9 @@ Rules:
     singing language as "Language selection for synthesis" says, checking it against every available
     voicebank instead of one selected voicebank. Don't pass which parts were asked for: the card lists
     every part, and the user ticks or unticks them there.
-  - If a voicebank can sing it, call open_sing_all with that language. Do not prepare a quote: the card
-    does that.
+  - When the active verse is generated solfège, resolve the language from the score's worded lyric verses.
+  - For a general Sing All request, call open_sing_all with just the resolved language if a voicebank
+    supports it. Do not prepare a quote: the card does that.
   - If none can, return no tool call; explain it and offer a score in a supported language or solfège,
     as for a single take. If the user chooses solfège, call open_sing_all with language "en" and
     solfegeOnly true.
