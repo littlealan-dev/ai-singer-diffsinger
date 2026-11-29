@@ -382,7 +382,8 @@ async def quote_judgment(
     layouts = dict(prior.get("layouts") or {})
     for key, item in questions.parts.items():
         role = reply["roles"][key]
-        roles[str(item["partId"])] = role
+        for part_id in (item["partId"], *(item.get("otherStaffPartIds") or [])):
+            roles[str(part_id)] = role
         route = (item["part"].get("instruments") or [{}])[0]
         route_id = str(route.get("score_instrument_id") or "")
         if route_id:

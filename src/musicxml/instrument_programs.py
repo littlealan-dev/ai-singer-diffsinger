@@ -6,6 +6,7 @@ are device-specific facts, never a numeric mapping to FluidR3.
 
 from __future__ import annotations
 
+from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping
 from xml.etree import ElementTree
@@ -22,6 +23,23 @@ FLUIDR3_PERCUSSION_PROGRAMS = {0, 8, 16, 24, 25, 32, 40, 48}
 # whether it is an instrument at all.
 UNDECLARED_INSTRUMENT_ROLE = "undeclared_instrument_role"
 NOT_INSTRUMENTAL_ROLE = "not_instrumental"
+
+
+def resolve_part_role(
+    *, has_lyrics: bool, instruments: Iterable[Mapping[str, Any]]
+) -> str:
+    """Classify one original MusicXML part using evidence from all its staves."""
+    if has_lyrics:
+        return "voice"
+    role = "undecided"
+    for route in instruments:
+        saved_role = route.get("instrumental_role")
+        if route.get("is_explicit_vocal") or saved_role == NOT_INSTRUMENTAL_ROLE:
+            return "voice"
+        if (route.get("playback_preset") or saved_role == "instrumental"
+                or (not route.get("synthetic") and not route.get("instrumental_candidate"))):
+            role = "instrument"
+    return role
 
 
 def settle_split_sources(
@@ -147,11 +165,9 @@ def build_instrument_program_summary(
     for part in parts:
         raw_part_id = str(part.get("raw_part_id") or part.get("part_id") or "")
         declaration = declarations.get(raw_part_id, {})
-        instruments = _part_instruments(
+        _, instruments = _part_instruments(
             raw_part_id,
             declaration,
-            # Lyrics make the whole MusicXML part vocal, including its staves
-            # and voices that carry none, as at MIDI export.
             has_lyrics=bool(declaration.get("has_lyrics", part.get("has_lyrics"))),
             note_count=int(part.get("note_count") or 0),
         )
@@ -206,23 +222,25 @@ def instrumental_programs_by_part(
     )
     result: Dict[str, Dict[str, Any]] = {}
     for raw_part_id, declaration in declarations.items():
-        instruments = _part_instruments(
+        role, instruments = _part_instruments(
             raw_part_id,
             declaration,
             has_lyrics=bool(declaration.get("has_lyrics")),
             note_count=1,
+            saved_instruments=summary_instruments,
         )
-        for item in instruments:
-            saved = summary_instruments.get(item["score_instrument_id"], [])
-            if any(entry.get("user_assignable") for entry in saved):
-                item["user_assignable"] = True
-                item["eligible_for_instrumental_midi"] = True
-                item["program_source"] = "user_assignable"
-            # A part declaring no instrument plays only once the LLM gave it a preset.
-            if item["instrumental_candidate"] and assignments and _normalise_preset(
-                assignments.get(item["score_instrument_id"])
-            ):
-                item["eligible_for_instrumental_midi"] = True
+        if role != "voice":
+            for item in instruments:
+                saved = summary_instruments.get(item["score_instrument_id"], [])
+                if any(entry.get("user_assignable") for entry in saved):
+                    item["user_assignable"] = True
+                    item["eligible_for_instrumental_midi"] = True
+                    item["program_source"] = "user_assignable"
+                # A part declaring no instrument plays only once the LLM gave it a preset.
+                if item["instrumental_candidate"] and assignments and _normalise_preset(
+                    assignments.get(item["score_instrument_id"])
+                ):
+                    item["eligible_for_instrumental_midi"] = True
         eligible = [item for item in instruments if item["eligible_for_instrumental_midi"]]
         user_assignable = [item for item in instruments if item["user_assignable"]]
         if not eligible and not user_assignable and (not include_ineligible or not instruments):
@@ -561,9 +579,10 @@ def _part_instruments(
     *,
     has_lyrics: bool,
     note_count: int,
-) -> List[Dict[str, Any]]:
+    saved_instruments: Mapping[str, List[Dict[str, Any]]] | None = None,
+) -> tuple[str, List[Dict[str, Any]]]:
     if note_count <= 0:
-        return []
+        return resolve_part_role(has_lyrics=has_lyrics, instruments=()), []
     declared = declaration.get("instruments")
     declared = declared if isinstance(declared, list) else []
     midi_by_id = declaration.get("midi_by_id")
@@ -619,7 +638,7 @@ def _part_instruments(
         # Unpitched notes carry no drum pitches without a declaration, so such
         # a part cannot be played and never waits on the LLM.
         instrumental_candidate = (
-            synthetic and not has_lyrics and not declaration.get("has_unpitched_notes")
+            synthetic and not declaration.get("has_unpitched_notes")
         )
         # MusicXML's standard sound IDs use the voice.* family for vocal
         # sounds, independently of the MIDI playback preset. Do not infer
@@ -627,8 +646,7 @@ def _part_instruments(
         # https://www.w3.org/2021/06/musicxml40/listings/sounds.xml/
         sound_id = source.get("instrument_sound")
         is_explicit_vocal = isinstance(sound_id, str) and sound_id.startswith("voice.")
-        # A part with lyrics is sung, whatever instrument or program it declares.
-        eligible = not synthetic and not is_explicit_vocal and not has_lyrics and not no_drum_sounds
+        eligible = not synthetic and not no_drum_sounds
         preset, program_source = _portable_preset(
             channel=native_channel, bank=native_bank, program=native_program
         )
@@ -671,7 +689,18 @@ def _part_instruments(
                 "synthetic": synthetic,
             }
         )
-    return result
+    saved = saved_instruments or {}
+    role = resolve_part_role(
+        has_lyrics=has_lyrics,
+        instruments=chain(result, (
+            entry for route in result for entry in saved.get(route["score_instrument_id"], ())
+        )),
+    )
+    if role == "voice":
+        for route in result:
+            route.update(eligible_for_instrumental_midi=False,
+                         user_assignable=False, instrumental_candidate=False)
+    return role, result
 
 
 def _portable_preset(*, channel: Any, bank: Any, program: Any) -> tuple[Dict[str, Any] | None, str]:

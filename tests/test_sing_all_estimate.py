@@ -1,5 +1,7 @@
 """Deterministic Sing All row discovery on a made-up two-bar score."""
 
+import asyncio
+import json
 from copy import deepcopy
 from pathlib import Path
 import shutil
@@ -9,6 +11,10 @@ from src.api.preprocess_sheet import build_sheet
 from src.api.score import parse_score
 from src.api.sing_all_estimate import quote_facts
 from src.api.voice_parts import LaneCounts, preprocess_voice_parts
+from src.backend.sing_all import materialize_rows, summary_with_judged_instruments
+from src.backend.sing_all_judgment import quote_judgment
+from src.backend.synthesis_pricing import score_has_instrumental_parts
+from src.musicxml.performance_midi import build_instrumental_performance_midis
 
 
 _SCORE = Path(__file__).parent / "fixtures" / "sa_chord_gaps_two_bars.xml"
@@ -78,6 +84,84 @@ def test_quote_lane_ids_are_the_planners_on_a_real_two_staff_split(tmp_path) -> 
         assert matching[0]["sourcePartId"] == staff_ids[lane["source"]["part_index"]]
     assert {record["derived_lane"]["derived_lane_id"] for record in records} == {
         row["laneId"] for row in rows}
+
+
+def test_piano_staves_share_vocal_role_and_split_their_own_notes(tmp_path) -> None:
+    source = tmp_path / "hymn-with-piano-preset.xml"
+    source.write_text(_SATB.read_text().replace(
+        "<part-name>Choir</part-name>",
+        '<part-name>Piano</part-name>'
+        '<score-instrument id="P1-I1"><instrument-name>Piano</instrument-name></score-instrument>'
+        '<midi-instrument id="P1-I1"><midi-channel>1</midi-channel><midi-program>1</midi-program></midi-instrument>',
+    ))
+    score = parse_score(source)
+    upper, lower = score["score_summary"]["parts"]
+    assert upper["has_lyrics"] and not lower["has_lyrics"]
+    facts = _facts(score)
+    lower_rows = [row for row in facts["rows"] if row["sourcePartId"] == lower["part_id"]]
+    assert len(lower_rows) == 2
+    assert all(row["hasWords"] for row in lower_rows)
+    assert facts["undecided_parts"] == facts["instruments"] == []
+    assert not score_has_instrumental_parts(score["score_summary"])
+
+    split_score, split_path = _split_both_staves(score)
+    lower_lanes = {row["laneId"] for row in lower_rows}
+    derived_parts = {
+        record["appended_part_ref"]["part_index"]: record["derived_lane"]["derived_lane_id"]
+        for record in split_score["voice_part_transforms"].values()
+    }
+    parsed = parse_score(split_path)
+    lower_opening_pitches = {
+        next(note["pitch_midi"] for note in parsed["parts"][index]["notes"] if not note["is_rest"])
+        for index, lane in derived_parts.items() if lane in lower_lanes
+    }
+    assert lower_opening_pitches == {48, 60}
+    fresh_rows = _facts(parsed)["rows"]
+    assert any(row["sourcePartId"] == lower["part_id"] for row in fresh_rows)
+
+    midi = build_instrumental_performance_midis(
+        Path(split_path), original_output_path=tmp_path / "written.mid",
+        expanded_output_path=tmp_path / "expanded.mid",
+        score_summary=parsed["score_summary"],
+    )
+    assert not midi["has_instrumental_parts"]
+
+
+def test_wordless_staves_get_one_role_answer_for_both_rows(tmp_path) -> None:
+    from xml.etree import ElementTree
+
+    root = ElementTree.parse(_SATB)
+    for note in root.iter("note"):
+        for lyric in note.findall("lyric"):
+            note.remove(lyric)
+    source = tmp_path / "wordless-staves.xml"
+    root.write(source, encoding="utf-8")
+    score = parse_score(source)
+    summary = score["score_summary"]
+    # Exercise role selection with one standalone quote row per staff.
+    for signal in score["voice_part_signals"]["parts"]:
+        signal["multi_voice_part"] = False
+    facts = _facts(score)
+    assert len(facts["rows"]) == 2
+    assert len(facts["undecided_parts"]) == 1
+    part_ids = {row["sourcePartId"] for row in facts["rows"]}
+
+    async def answer(request, *, response_schema):
+        assert len(request["parts"]) == 1
+        return json.dumps({"roles": {"p1": "instrument"}, "sounds": {"p1": None}})
+
+    judgment = asyncio.run(quote_judgment(
+        facts, "en", [{"id": "test-voice", "languages": ["en"]}],
+        prompt="test", model="test", score_fingerprint="test", call=answer,
+    ))
+    assert judgment["roles"] == dict.fromkeys(part_ids, "instrument")
+    rows = materialize_rows(facts, judgment)
+    assert all(not row["include"] for row in rows)
+
+    selected = summary_with_judged_instruments(
+        summary, judgment, sung_source_ids={rows[0]["sourcePartId"]},
+    )
+    assert not score_has_instrumental_parts(selected)
 
 
 def _split_both_staves(score):

@@ -11,26 +11,12 @@ from src.api.preprocess_chooser import _evidence_bars
 from src.api.preprocess_evidence import trim_musicxml
 from src.api.preprocess_sheet import _lane_layout_evidence, build_sheet_skeleton
 from src.api.voice_parts import derived_lane_id, part_needs_split_signal, sheet_lane_counts
+from src.musicxml.instrument_programs import resolve_part_role
 from src.musicxml.parser import _summarize_weighted_pitch_range
 
 
 def _has_words(part: Mapping[str, Any]) -> bool:
     return bool(part.get("has_lyrics"))
-
-
-def _part_kind(part: Mapping[str, Any]) -> str:
-    routes = part.get("instruments") or []
-    if _has_words(part) or any(route.get("is_explicit_vocal") for route in routes):
-        return "voice"
-    if any(route.get("instrumental_role") == "not_instrumental" for route in routes):
-        return "voice"
-    if any(route.get("playback_preset") or route.get("instrumental_role") == "instrumental"
-           for route in routes):
-        return "instrument"
-    if any(not route.get("synthetic", False) and not route.get("instrumental_candidate")
-           for route in routes):
-        return "instrument"
-    return "undecided"
 
 
 def _row(part: Mapping[str, Any], *, source_part_id: str, split: bool = False,
@@ -136,26 +122,48 @@ def quote_facts(score: Mapping[str, Any], summary: Mapping[str, Any],
     selected_verse = str(score.get("selected_verse_number") or "")
     target_verse = str(verse_number or selected_verse)
     has_lyric_sources = bool(signals.get("has_lyric_sources", True))
+    part_keys: dict[int, str | int] = {}
+    staves_by_part: dict[str | int, list[dict[str, Any]]] = {}
+    for index, (part, score_part) in enumerate(zip(summary_parts, score_parts)):
+        if not isinstance(part, dict) or not isinstance(score_part, dict):
+            continue
+        key = part.get("raw_part_id") or score_part.get("raw_part_id") or index
+        part_keys[index] = key
+        staves_by_part.setdefault(key, []).append(part)
+    roles = {
+        key: resolve_part_role(
+            has_lyrics=any(_has_words(staff) for staff in staves),
+            instruments=(route for staff in staves for route in staff.get("instruments") or []),
+        )
+        for key, staves in staves_by_part.items()
+    }
     rows: list[dict[str, Any]] = []
     open_staffs: list[dict[str, Any]] = []
-    undecided_parts: list[dict[str, Any]] = []
+    undecided_parts: dict[str | int, dict[str, Any]] = {}
     instruments: list[dict[str, Any]] = []
+    seen_instruments: set[str] = set()
     notes: list[str] = []
     # Every part goes through the same split check below, whatever it is called or
     # however it came about.
-    for index, part in enumerate(summary_parts):
-        if not isinstance(part, dict) or index >= len(score_parts):
-            continue
+    for index, key in part_keys.items():
+        part = summary_parts[index]
         score_part = score_parts[index]
-        if not isinstance(score_part, dict) or score_part.get("hidden"):
+        if score_part.get("hidden"):
             continue
-        kind = _part_kind(part)
-        if kind == "undecided":
-            undecided_parts.append({"partId": part.get("part_id"), "part": part})
-        if kind == "instrument":
+        role = roles[key]
+        part_id = part.get("part_id")
+        if role == "undecided":
+            if key in undecided_parts:
+                undecided_parts[key].setdefault("otherStaffPartIds", []).append(part_id)
+            else:
+                undecided_parts[key] = {"partId": part_id, "part": part}
+        if role == "instrument":
             for route in part.get("instruments") or []:
-                if route.get("eligible_for_instrumental_midi") and not route.get("playback_preset"):
-                    instruments.append({"partId": part.get("part_id"), "route": route})
+                instrument_id = route.get("score_instrument_id")
+                if (route.get("eligible_for_instrumental_midi") and not route.get("playback_preset")
+                        and instrument_id not in seen_instruments):
+                    seen_instruments.add(instrument_id)
+                    instruments.append({"partId": part_id, "route": route})
             continue
         source_id = str(part.get("part_id") or "")
         if not part_needs_split_signal(signal_by_index.get(index, {}), has_lyric_sources):
@@ -202,6 +210,6 @@ def quote_facts(score: Mapping[str, Any], summary: Mapping[str, Any],
             })
     return {
         "rows": rows, "open_staffs": open_staffs,
-        "undecided_parts": undecided_parts, "instruments": instruments,
+        "undecided_parts": list(undecided_parts.values()), "instruments": instruments,
         "notes": notes,
     }

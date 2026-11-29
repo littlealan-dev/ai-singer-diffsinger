@@ -656,16 +656,17 @@ def summary_with_judged_instruments(
     unresolved = resolution.get("unresolved_score_instrument_ids") or []
     roles = judgment.get("roles") or {}
     sounds = judgment.get("sounds") or {}
-    routes = {
-        route.get("score_instrument_id"): part.get("part_id")
+    vocal_parts = {part_id for part_id, role in roles.items() if role == "voice"}
+    vocal_parts.update(roles.keys() & (sung_source_ids or set()))
+    vocal_routes = {
+        route.get("score_instrument_id")
         for part in summary.get("parts") or []
+        if part.get("part_id") in vocal_parts
         for route in part.get("instruments") or []
     }
     assignments = []
     for route_id in unresolved:
-        part_id = routes.get(route_id)
-        role = roles.get(part_id)
-        if role == "voice" or (part_id in roles and part_id in (sung_source_ids or set())):
+        if route_id in vocal_routes:
             assignments.append({"score_instrument_id": route_id, "source": "llm_inferred",
                                 "role": "not_instrumental", "evidence": []})
             continue
