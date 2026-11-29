@@ -53,6 +53,26 @@ test("Solo and the monthly cards are not in the sale", () => {
   );
 });
 
+test("a scheduled downgrade to Pro annual shows its price at renewal", () => {
+  for (const activePlanKey of ["max_early_monthly", "max_early_annual"]) {
+    const pro = card(getDisplayPlans("annual", { ...options, activePlanKey }), "choir");
+    assert.deepEqual(pro, card(getDisplayPlans("annual", { maxEarlySupporterEnabled: true }), "choir"));
+    assert.equal(pro.secondaryPrice, "$199 billed yearly");
+  }
+});
+
+test("the annual promotion applies to immediate paid changes", () => {
+  const fromMaxMonthly = getDisplayPlans("annual", { ...options, activePlanKey: "max_early_monthly" });
+  assert.equal(card(fromMaxMonthly, "max").secondaryPrice, "$299.25 for the first year, then $399/yr");
+  const fromSolo = getDisplayPlans("annual", { ...options, activePlanKey: "solo_annual" });
+  assert.equal(card(fromSolo, "choir").secondaryPrice, "$149.25 for the first year, then $199/yr");
+});
+
+test("an existing annual plan does not show an introductory price", () => {
+  const plans = getDisplayPlans("annual", { ...options, activePlanKey: "choir_early_annual" });
+  assert.equal(card(plans, "choir").secondaryPrice, "$199 billed yearly");
+});
+
 test("the cards go back to normal when the sale ends", () => {
   const after = getDisplayPlans("annual", { ...options, now: new Date("2026-12-01T00:00:00Z") });
   assert.deepEqual(after, getDisplayPlans("annual", { maxEarlySupporterEnabled: true }));

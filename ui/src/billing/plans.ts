@@ -67,11 +67,12 @@ export function getTopupPackOffer(now: Date = new Date()): TopupPackOffer {
   };
 }
 
-export function getDisplayPlans(interval: BillingInterval = "annual") {
+export function getDisplayPlans(interval: BillingInterval = "annual", activePlanKey?: BillingPlanKey) {
   return getSharedDisplayPlans(interval, {
     choirEarlySupporterEnabled: DEFAULT_EARLY_SUPPORTER_ENABLED,
     maxEarlySupporterEnabled: MAX_EARLY_SUPPORTER_ENABLED,
     annualPromo: ANNUAL_PROMO,
+    activePlanKey,
   });
 }
 

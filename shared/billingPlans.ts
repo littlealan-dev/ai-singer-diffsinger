@@ -55,6 +55,7 @@ type DisplayPlanOptions = {
   maxEarlySupporterEnabled?: boolean;
   /** A sale on the Pro and Max annual plans (the server applies the matching Stripe coupon). */
   annualPromo?: AnnualPromo;
+  activePlanKey?: BillingPlanKey;
   now?: Date;
 };
 
@@ -221,7 +222,7 @@ export function getDisplayPlans(
       creditsLabel: `${plan.monthlyCredits} credits reset every month`,
       audioLabel: `About ${plan.audioMinutes} minutes of vocal audio monthly`,
     };
-    return withAnnualPromo(display, plan, price, isAnnual, options.annualPromo, options.now);
+    return withAnnualPromo(display, plan, price, isAnnual, options);
   });
 }
 
@@ -362,10 +363,13 @@ function withAnnualPromo(
   plan: PlanBase,
   price: PaidPrice,
   isAnnual: boolean,
-  promo: AnnualPromo | undefined,
-  now: Date = new Date()
+  { annualPromo: promo, activePlanKey, now = new Date() }: DisplayPlanOptions
 ): DisplayPlan {
   if (!promo || !isAnnual || (plan.cardKey !== "choir" && plan.cardKey !== "max") || now >= promo.endsAt) {
+    return display;
+  }
+  const changeKind = getPlanChangeKind(activePlanKey, display.planKey);
+  if (changeKind && !planChangeAppliesNow(changeKind)) {
     return display;
   }
   const firstYearCents = Math.round((price.annualCents * (100 - promo.percentOff)) / 100);

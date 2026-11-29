@@ -96,14 +96,16 @@ export function BillingPaywallModal({
   const embeddedCheckoutContainerRef = useRef<HTMLDivElement>(null);
   const activeEmbeddedCheckoutRef = useRef<ActiveEmbeddedCheckout | null>(null);
   const embeddedCheckoutRef = useRef<{ destroy: () => void } | null>(null);
-  // The paywall offers upgrades only: Free is left out, so the paid plans and the Credit Pack fit in a row.
-  // The Credit Pack is for active paid users only; the server refuses it to anyone else.
-  const plans = useMemo(() => getDisplayPlans(interval).filter((plan) => plan.cardKey !== "free"), [interval]);
   // The server's has_active_paid_entitlement: a paid plan, a billing interval and a paid status.
   const activePaid =
     billing.activePlanKey !== "free" &&
     billing.billingInterval !== "none" &&
     paidStatuses.has(billing.stripeSubscriptionStatus || "");
+  const activePlanKey = activePaid ? billing.activePlanKey : undefined;
+  const plans = useMemo(
+    () => getDisplayPlans(interval, activePlanKey).filter((plan) => plan.cardKey !== "free"),
+    [interval, activePlanKey]
+  );
   const copy = getTriggerCopy(trigger, billing);
   const hardBlock = isHardBlockTrigger(trigger);
 
@@ -726,7 +728,6 @@ function PlanChangeAction({ plan, billing, kind, busy, disabled, onChangePlan }:
     : billing.scheduledChange
       ? "Keep your plan above to choose another change"
       : null;
-  // A change that applies now needs no note: the user pays the new price today.
   const note = blockedNote ?? (planChangeAppliesNow(kind) ? null : `From ${renewal}`);
   return (
     <div className="billing-plan-change">
@@ -1012,12 +1013,12 @@ function getTriggerCopy(trigger: PaywallTrigger, billing: BillingState): { title
     case "plan_change_return":
       return {
         title: "Changing your plan",
-        subtitle: "Your plan and monthly credits update here once Stripe confirms.",
+        subtitle: "We're checking when your plan change takes effect.",
       };
     case "sale_bar":
       return {
         title: ANNUAL_PROMO ? `${ANNUAL_PROMO.label}: ${ANNUAL_PROMO.percentOff}% off` : "Choose a plan",
-        subtitle: "Your first year of Pro or Max annual, and Credit Packs for paid plans.",
+        subtitle: "Offers on eligible Pro and Max annual purchases and Credit Packs for paid subscribers.",
       };
     case "credits_pill":
       if (billing.activePlanKey !== "free") {
