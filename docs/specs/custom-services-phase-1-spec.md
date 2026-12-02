@@ -8,7 +8,9 @@ Phase 1 launches a public **Solutions** page and a short request form. A custome
 
 Add **Solutions** to the desktop and mobile marketing menus, linking to `/custom-services`. Give additional languages and voices their own service item alongside score conversion, part repair, pronunciation or style editing, and finished rehearsal tracks. The existing PDF upload FAQ can link here for customers who want their score converted for them. [Marketing navigation](../../marketing/app/components/menuItems.ts) · [PDF upload FAQ](../../marketing/app/lib/marketing-faqs.tsx)
 
-Lead with quoted customer questions such as “Can you sing in Hebrew?” and “Can you make rehearsal tracks from a PDF?” Follow with a short bullet list covering additional languages and voices, score transcription, part and lyric fixes, pronunciation and style, and finished tracks. Additional voices and languages are subject to availability and voicebank usage terms.
+The first section shows the **Solutions** headline, “Send us your score. We’ll take it from there.”, and quoted customer questions such as “Can you sing in Hebrew?” and “Can you make rehearsal tracks from a PDF?” The second section lists the services in short bullets, covering additional languages and voices, score transcription, part and lyric fixes, pronunciation and style, and finished tracks. Additional voices and languages are subject to availability and voicebank usage terms. The final section explains the three steps. Fill in the request form, wait for the quote, then pay and receive the finished files.
+
+The second and third sections use a perspective effect as they scroll into view in browsers that support scroll-driven animations. Respect the visitor’s reduced-motion preference. Keep the footer docked to the bottom of the screen and the quote CTA visible at the top as the visitor scrolls.
 
 **Request a custom quote** opens a dialog with the guest form. The dialog supports the close button and Escape, returns focus to the CTA when closed, and preserves the draft when reopened on the same page. Place a short privacy notice and policy link before the fields.
 
@@ -234,7 +236,7 @@ Provision storage, IAM, secrets, Firestore indexes, and the scheduler identity f
 
 Use the [Phase 1 deployment runbook](../runbooks/custom-services-phase-1.md) to configure App Hosting, Cloud Storage, the scheduler, and email.
 
-- Open **Request a custom quote** on desktop and mobile. Verify keyboard focus stays in the dialog, Escape returns focus to the CTA, and reopening preserves an entered brief.
+- Scroll through the three sections on desktop and mobile. Verify the footer stays at the bottom and the CTA can open the dialog from every section. Check that reduced motion shows the content without the perspective effect. Verify keyboard focus stays in the dialog, Escape returns focus to the CTA, and reopening preserves an entered brief.
 - Submit as a guest with just an email and brief, then submit with multiple files and `Hebrew with a German pronunciation approximation`. Check the receipt, owner notification, and exact text and original files in the owner view.
 - From a controlled owner inbox, reply to the request notification and check that the reply goes to the submitting customer. Set the request to **Awaiting customer** in the admin screen, reload the page, and verify the saved status in the request detail and owner list. Only the submission creates email outbox entries.
 - Try an oversized file, an interrupted upload, a repeat submission, and an abandoned session. Confirm the customer can recover, one finalized request exists, and cleanup preserves accepted originals.
