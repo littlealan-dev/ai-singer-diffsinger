@@ -4,6 +4,17 @@ The marketing repository deploys the Next.js code to `sightsinger-marketing-be`.
 
 ## Configure the marketing backend
 
+Before merging any change that automatically rolls out the new `apphosting.yaml` bindings, create the secrets in the target Firebase project and grant the marketing backend access. App Hosting resolves the references on rollout even while intake is paused. Run these commands from the marketing checkout. Enter each value at the prompt and decline adding another YAML entry if prompted.
+
+```sh
+firebase apphosting:secrets:set CUSTOM_SERVICE_BREVO_API_KEY --project "$SIGHTSINGER_PROJECT"
+firebase apphosting:secrets:set CUSTOM_SERVICE_TURNSTILE_SECRET --project "$SIGHTSINGER_PROJECT"
+firebase apphosting:secrets:grantaccess CUSTOM_SERVICE_BREVO_API_KEY,CUSTOM_SERVICE_TURNSTILE_SECRET \
+  --project "$SIGHTSINGER_PROJECT" --backend sightsinger-marketing-be
+```
+
+The marketing checkout declares both secrets as `secret:` references with `RUNTIME` availability. Fill the environment-specific `value:` entries below in `apphosting.yaml`. For staging, set the backend's environment name and override the entries in `apphosting.<env>.yaml` with that environment's values and secret references. Create and grant the staging secrets in the staging project and use its backend ID. [Firebase CLI secret commands](https://firebase.google.com/docs/cli) · [App Hosting environments](https://firebase.google.com/docs/app-hosting/multiple-environments)
+
 | Environment variable | Value |
 | --- | --- |
 | `NEXT_PUBLIC_CUSTOM_SERVICES_ENABLED` | Build and runtime flag for the public page, menu, and sitemap entry. Defaults to `false` in `apphosting.yaml`. |
@@ -54,11 +65,11 @@ gcloud scheduler jobs create http custom-services-dispatch \
   --attempt-deadline=60s
 ```
 
-Route Cloud Logging alerts for `custom_services_owner_notification_failed`, `custom_services_owner_notification_overdue`, and `custom_services_operation_failed` for `dispatch_custom_services` to the operator. Use **Run now** in Cloud Scheduler to process due work on demand. Retryable failures remain in the outbox. For a terminal failure, fix the cause, check the Brevo log for delivery, then requeue only the failed message if it is appropriate to resend. The private owner list remains the operational record when email delivery fails.
+Route Cloud Logging alerts for `custom_services_owner_notification_failed`, `custom_services_owner_notification_overdue`, and `custom_services_operation_failed` for `dispatch_custom_services`, `dispatch_task`, `send_email`, and `retention_config` to the operator. An invalid retention setting suspends closed-request purges while email dispatch and other cleanup continue. Use **Run now** in Cloud Scheduler to process due work on demand. Retryable failures remain in the outbox. For a terminal failure, fix the cause, check the Brevo log for delivery, then requeue only the failed message if it is appropriate to resend. The private owner list remains the operational record when email delivery fails.
 
 ## Verify and enable
 
 1. Confirm the legal operator identity, privacy contact, applicable lawful bases, transfer safeguards, and published retention criteria. Validate vendor settings and use controlled test inboxes before enabling production intake.
-2. Exercise the workflow in staging. Submit a text-only request and a request with attachments. Verify both transactional messages, the owner notification `Reply-To`, the signed download and original bytes, private status updates, and the launch checks in the spec. Verify denied requests through the public Hosting domain and directly at the marketing origin.
+2. Inspect the staging rollout's resolved environment. Confirm the required runtime values are populated and both secret references resolve without revealing their values. Confirm the exact public origin and the bucket CORS headers above. Open intake on staging and submit a text-only request and a request with attachments. Use **Run now** on the staging Scheduler job and verify an HTTP 200, both outbox entries reach `sent`, and both messages arrive in the controlled inboxes. Verify the owner notification `Reply-To`, the signed download and original bytes, private status updates, and the launch checks in the spec. Verify denied requests through the public Hosting domain and directly at the marketing origin.
 3. After approval to launch, enable both the `NEXT_PUBLIC_CUSTOM_SERVICES_ENABLED` build flag and intake by setting `CUSTOM_SERVICES_PAUSED` to `false` for the release.
 4. To pause live submissions, set `CUSTOM_SERVICES_PAUSED` to `true`. Keep the admin and Scheduler configuration in place so the owner can review submitted records and the worker can finish pending notifications.
