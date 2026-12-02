@@ -1,4 +1,4 @@
-# Deploy SightSinger Custom Services Phase 1
+# Deploy SightSinger Solutions Phase 1
 
 The marketing repository deploys the Next.js code to `sightsinger-marketing-be`. The main SightSinger repository owns the Firestore rules. The existing Firebase Hosting catch-all serves the new public, admin, and API routes. Roll out the marketing release with intake paused while wiring up the resources below.
 
