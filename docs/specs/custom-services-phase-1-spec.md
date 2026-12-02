@@ -8,20 +8,20 @@ Phase 1 launches a public **Custom Services** page and a short request form. A c
 
 Add **Custom Services** to the desktop and mobile marketing menus, linking to `/custom-services`. Give additional languages and voices their own service item alongside score conversion, part repair, pronunciation or style editing, and finished rehearsal tracks. The existing PDF upload FAQ can link here for customers who want their score converted for them. [Marketing navigation](../../marketing/app/components/menuItems.ts) · [PDF upload FAQ](../../marketing/app/lib/marketing-faqs.tsx)
 
-**Headline** — Send us your score. We’ll take it from there.
+Lead with quoted customer questions such as “Can you sing in Hebrew?” and “Can you make rehearsal tracks from a PDF?” Follow with a short bullet list covering additional languages and voices, score transcription, part and lyric fixes, pronunciation and style, and finished tracks. Additional voices and languages are subject to availability and voicebank usage terms.
 
-**Languages and voices copy** — Need a language or voice that SightSinger doesn’t offer? We can check options outside Studio, subject to availability and the voice provider’s usage terms. We’ll confirm what we can use for your project before quoting.
+**Request a custom quote** opens a dialog with the guest form. The dialog supports the close button and Escape, returns focus to the CTA when closed, and preserves the draft when reopened on the same page. Place a short privacy notice and policy link before the fields.
 
 | Field | Required | Design and copy |
 | --- | --- | --- |
-| What can we help with? | Optional | Check as many as apply. Convert or repair my score · Make rehearsal tracks or a vocal demo · Use a language or voice unavailable in SightSinger · Fix part splitting or missing lyrics · Improve pronunciation or singing style · Something else / I’m not sure. |
-| Tell us what you need | Yes | Multiline free text. “Tell us what you’d like us to deliver. You can include a deadline, the parts or passages you care about, and any reference links.” |
-| Lyric language and pronunciation | Optional | Single-line free text. “Tell us what language the lyrics are in and how you’d like them pronounced.” Example placeholder: “Hebrew with a German pronunciation approximation.” Store the text as entered, including dialects, multiple languages, and pronunciation instructions. |
-| Add your score or reference files | Optional | Multiple files, including scores, marked-up pages, lyrics, audio references, and existing renders. Show filenames, upload progress, retry, and remove controls. “If your files are too large or you’d rather share a link or send them later, mention that above.” |
-| Permission to share files | When attaching files | “I have permission to share these files with SightSinger for this request.” Link to the privacy notice nearby. |
-| Your email | Yes | “We’ll use this to follow up about your request and send your quote.” |
+| Services | Optional | Multiple choices with short labels. Score conversion & repair · Rehearsal tracks & demos · Additional languages & voices · Part splitting & lyric fixes · Pronunciation & style · Other / unsure. |
+| Tell us what you need | Yes | Multiline free text for the deliverables, deadline, and any reference links. |
+| Lyric language & pronunciation | Optional | Single-line free text. Example placeholder “Hebrew with a German pronunciation approximation.” Store the text as entered, including dialects, multiple languages, and pronunciation instructions. |
+| Score & reference files | Optional | Multiple files, including scores, marked-up pages, lyrics, audio references, and existing renders. Show limits, filenames, upload progress, retry, and remove controls. |
+| Permission to share files | When attaching files | “I have permission to share these files with SightSinger for this request.” |
+| Your email | Yes | Address used for the receipt, follow-up, and quote. |
 
-The button reads **Submit request**. Show field-level validation and keep the entered brief when an upload fails. Let the customer retry the file or remove it and submit. Confirmation reads “Thanks, we’ve received your request. Your reference number is **{request ID}**. We’ll review what you sent and email you with a quote or any questions.” Show the reference immediately after the server saves the request.
+The button reads **Submit request**. Show field-level validation and keep the entered brief when an upload fails. Let the customer retry the file or remove it and submit. After the server saves the request, show **Request received**, the reference, and “We’ll follow up by email” in the same dialog.
 
 Proposed launch limits are 5,000 characters for the brief, 200 for lyric language and pronunciation, five files, 50 MiB per file, and 150 MiB total. Accept MusicXML/XML/MXL, PDF, common score images, MIDI, plain text lyrics, and common audio formats such as WAV, MP3, M4A, and FLAC. Display file limits before selection. Proprietary notation files and larger packages can be shared by link in the brief or arranged by email. Phase 1 accepts files for manual review, so it can accept formats Studio does not parse.
 
@@ -234,6 +234,7 @@ Provision storage, IAM, secrets, Firestore indexes, and the scheduler identity f
 
 Use the [Phase 1 deployment runbook](../runbooks/custom-services-phase-1.md) to configure App Hosting, Cloud Storage, the scheduler, and email.
 
+- Open **Request a custom quote** on desktop and mobile. Verify keyboard focus stays in the dialog, Escape returns focus to the CTA, and reopening preserves an entered brief.
 - Submit as a guest with just an email and brief, then submit with multiple files and `Hebrew with a German pronunciation approximation`. Check the receipt, owner notification, and exact text and original files in the owner view.
 - From a controlled owner inbox, reply to the request notification and check that the reply goes to the submitting customer. Set the request to **Awaiting customer** in the admin screen, reload the page, and verify the saved status in the request detail and owner list. Only the submission creates email outbox entries.
 - Try an oversized file, an interrupted upload, a repeat submission, and an abandoned session. Confirm the customer can recover, one finalized request exists, and cleanup preserves accepted originals.
@@ -246,7 +247,7 @@ Use the [Phase 1 deployment runbook](../runbooks/custom-services-phase-1.md) to 
 
 | Phase | Outcome |
 | --- | --- |
-| **2. Studio referrals** | Offer a contextual link when users ask for hands-off help or have a confirmed capability gap. Add an upload-screen entry for a PDF or a persistent file-specific parse problem. Use structured diagnostics for unresolved split and lyric coverage, and chat intent for requested finish work. Keep temporary errors and billing issues on their normal paths. Let the customer review any proposed brief and explicitly choose files to carry over. This phase affects the Studio SPA and assistant/backend routing. |
+| **2. Studio referrals** | Offer a contextual button that opens the request dialog directly from chat when users ask for hands-off help or have a confirmed capability gap. Add an upload-screen entry for a PDF or a persistent file-specific parse problem. Use structured diagnostics for unresolved split and lyric coverage, and chat intent for requested finish work. Keep temporary errors and billing issues on their normal paths. Let the customer review any proposed brief and explicitly choose files to carry over. This phase affects the Studio SPA and assistant/backend routing. |
 | **3. Assisted triage** | Derive reliable score facts where available and suggest **Small**, **Medium**, **Complex**, or **Needs review**, with reasons and up to two clarification questions. Review the results internally first. Once quotes and actual effort provide a baseline, optionally show customers complexity and owner-configured reference price and turnaround bands. The owner still confirms scope, usage terms, and the actual quote. |
 | **4. Quote and payment tracking** | Record quote versions, scope, sample approval, revisions, voice terms, and customer acceptance. Create a one-time Stripe payment link for the accepted quote and reconcile payment with signed, repeat-safe webhooks that verify the quote and payment status. The owner continues to check and deliver the finished files. |
 
