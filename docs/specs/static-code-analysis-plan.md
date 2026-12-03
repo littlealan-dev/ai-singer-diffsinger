@@ -129,7 +129,7 @@ Pinned versions (each ≥ 2 weeks old on 2026-12-03): ruff 0.17.6, semgrep 1.185
 | ruff block tier | 9 (incl. 2 × F821: finding F9, a real bug, and F10, safe today) | — |
 | ruff warn tier | 333 | — |
 | Semgrep (TS/React/Next packs) | — (CodeQL instead) | 0 ERROR / 1 WARNING |
-| gitleaks, full history | 3: 2 accepted in `.gitleaksignore`, 1 real (F11) | 1, accepted (localStorage key name) |
+| gitleaks, full history | 3: 2 accepted in `.gitleaksignore`, 1 real (F11, keys since disabled) | 1, accepted (localStorage key name) |
 | pip-audit (3 requirements files, 112 resolved) | 0 | — |
 | `npm audit --omit=dev` (ui) | 17: 2 critical, 5 high, 10 moderate (F12) | — |
 | OSV on lockfile | 18 packages | 31 packages, incl. `next` 15.2.8 with 36 advisories (F12) |
@@ -213,7 +213,7 @@ Other private repos on the account share the same $12. I only measured these two
 | F8 | `GET /sessions/{id}/audio` streamed any storage path signed into a playback token | With the key, any object in the bucket was readable | **Done:** 403 unless the path is the session's own job file (commit 7d3eae8 on `codex/custom-services-phase-1`) |
 | F9 | `src/backend/main.py:2898` uses `log`, which is not defined, in the `except` of the stopped-job credit release | When the release fails, the handler raises `NameError` and `mark_reservation_reconciliation_required` never runs: the reservation is left unreconciled | Use the module's logger; add a test that forces the release to fail |
 | F10 | `src/backend/orchestrator.py:2684`: a lambda inside `except SynthesisActionRequired as exc` uses `exc` (ruff F821, because Python unbinds `exc` when the block ends) | **Safe today:** `_await_billing_finalization` calls the lambda at once in `asyncio.create_task(operation())`, still inside the block. It would break only if that helper started deferring the call | Optional: bind `payload = exc.payload` before the lambda, so the old finding goes away |
-| F11 | An ElevenLabs API key (`sk_…`, 51 chars) is in commit `ddc1f96` (2026-03-13) on `feature/elevenlabs-hackathon`, which is pushed to the **public** repo | Anyone can use it until it is revoked | **Revoke it at ElevenLabs now**; optionally delete the remote branch (copies may already exist); then add its fingerprint to `.gitleaksignore` as "revoked" |
+| F11 | An ElevenLabs API key (`sk_…`, 51 chars) is in commit `ddc1f96` (2026-03-13) on `feature/elevenlabs-hackathon`, which is pushed to the **public** repo | Anyone can use it until it is revoked | **Done 2026-12-03:** all ElevenLabs keys disabled; fingerprint added to `.gitleaksignore`. Optional: delete the remote branch (copies may already exist) |
 | F12 | Known-vulnerable dependencies: ui prod deps 2 critical + 5 high (`npm audit`; OSV adds `react-router` 7.11.0, `vite` 5.4.21, …); marketing `next` 15.2.8 with 36 advisories (CVSS up to 9.5), `undici`, `tar`, `node-forge` | Exposure depends on which code paths use them; `next` is the marketing site's server | Upgrade in separate PRs, starting with `next` (marketing) and the ui criticals; Dependabot security PRs (S2/S4) will propose most of them |
 | F13 | `iconv-lite` and `safer-buffer` were stale entries in the marketing lockfile; `npm install` pruned them | None found: build passes | Included in the marketing commit; mentioned so the lock diff isn't a surprise |
 

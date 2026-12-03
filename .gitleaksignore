@@ -3,3 +3,5 @@
 0563314501968f678abcc04391edabdaed158728:env/prod.env:generic-api-key:103
 # Dev-only playback signing key; differs from prod (checked 2026-12-03), moved to env/local.env.
 48810a614f58995b76574e803bc3e9be027e5ec2:env/dev.env:generic-api-key:20
+# ElevenLabs API key on the public branch feature/elevenlabs-hackathon; all ElevenLabs keys disabled 2026-12-03.
+ddc1f96bb93dd576270a7f3ba6a66b4b7d631af0:env/dev.env:generic-api-key:50
