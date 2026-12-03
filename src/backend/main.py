@@ -2155,6 +2155,23 @@ def create_app() -> FastAPI:
                 raise HTTPException(status_code=400, detail="Invalid audio file name.")
             storage_path = claims.resource_path
             if settings.backend_use_storage and storage_path:
+                # Same rule as signing: only a job's file in this user's own session.
+                owned_path = songs.owned_job_path(
+                    storage_path,
+                    user_id=user_id,
+                    session_id=session_id,
+                    job_id=songs.job_folder_id(
+                        storage_path, user_id=user_id, session_id=session_id
+                    ),
+                )
+                if owned_path is None:
+                    get_logger("backend.api").warning(
+                        "playback_resource_rejected session_id=%s", session_id
+                    )
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Playback token does not allow this audio resource.",
+                    )
                 return await _stream_storage_audio(
                     request,
                     settings,

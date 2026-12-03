@@ -24,6 +24,7 @@ from src.api.score import parse_score
 from src.backend.main import (
     ExportMixTrackRequest,
     _is_noop_single_track_export,
+    _load_playback_token_secret,
     _require_app_check,
     _resolve_export_mix_source_path,
     create_app,
@@ -55,6 +56,7 @@ from src.backend.orchestrator import (
 )
 from src.backend.instrumental_midi_files import instrumental_midi_source_signature
 from src.backend.llm_prompt import LlmResponse, ToolCall
+from src.backend.playback_tokens import issue_playback_token
 from src.backend.quote_presentation import presentation_for_quote, presented_quote
 from src.backend.session import SessionStore
 from src.mcp.resolve import PROJECT_ROOT, resolve_project_path
@@ -9257,6 +9259,51 @@ def test_storage_backed_audio_uses_signed_resource_identity(client_with_env):
     replay_audio = test_client.get(audio_url)
     assert replay_audio.status_code == 200
     assert replay_audio.content == original_audio.content
+
+
+@pytest.mark.parametrize(
+    "client_with_env",
+    [{"BACKEND_USE_STORAGE": "true"}],
+    indirect=True,
+)
+@pytest.mark.parametrize(
+    ("resource_template", "allowed"),
+    [
+        ("sessions/test-user/{sid}/jobs/job-1/audio.mp3", True),
+        ("sessions/other-user/{sid}/jobs/job-1/audio.mp3", False),
+        ("sessions/test-user/other-session/jobs/job-1/audio.mp3", False),
+        ("sessions/test-user/{sid}/scores/score-1/upload/original.xml", False),
+        ("sessions/test-user/{sid}/jobs/job-1/../../../../other-user/x.mp3", False),
+        ("jobs/test-user/job-1/audio.mp3", False),
+    ],
+)
+def test_storage_backed_audio_serves_only_own_session_job_files(
+    client_with_env, resource_template, allowed
+):
+    test_client, app = client_with_env
+    session_id = _create_session(test_client)
+    _upload_score(test_client, session_id)
+    resource_path = resource_template.format(sid=session_id)
+    token = issue_playback_token(
+        _load_playback_token_secret(app.state.settings),
+        user_id="test-user",
+        session_id=session_id,
+        file_name="audio.mp3",
+        ttl_seconds=300,
+        resource_path=resource_path,
+    )
+
+    response = test_client.get(
+        f"/sessions/{session_id}/audio",
+        params={"file": "audio.mp3", "playback_token": token},
+    )
+
+    if allowed:
+        assert response.status_code == 200
+        assert response.content == f"storage:{resource_path}".encode("utf-8")
+    else:
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Playback token does not allow this audio resource."
 
 
 @pytest.mark.parametrize(
