@@ -36,7 +36,7 @@ Scope: the app repo `littlealan-dev/ai-singer-diffsinger` (Python `src/`, React/
 | With **no payment method on file**, usage is **blocked** once the allowance is used up, not billed | Hard cost cap: keep no card on the account (or a $0 budget) | GitHub billing docs |
 | Code scanning (CodeQL), secret scanning and dependency review are free on **public** repos. On private repos they need GitHub Code Security ($30) or Secret Protection ($19) per active committer per month on Team/Enterprise | CodeQL and GitHub secret scanning for the app repo only. Marketing uses CLI tools instead | third-party pricing summaries (consistent); GitHub's pricing page not fetched |
 | Dependabot alerts and security updates are free on all repos | Turn on for both repos | as above |
-| GitHub Free: protected branches and rulesets work on **public** repos only. Private repos need Pro ($4/month) | Required checks can block merges in the app repo. In marketing a failing check shows red but cannot block a merge unless Alan has Pro | GitHub plans docs (from memory; recheck before relying on it) |
+| GitHub Free: protected branches and rulesets work on **public** repos only. Private repos need Pro ($4/month) | Required checks could block merges in the app repo, but they also reject direct pushes to the protected branch, so this setup uses none (S7). In marketing a failing check shows red only | GitHub plans docs (from memory; recheck before relying on it) |
 | SonarQube Cloud Free: unlimited public projects. Private: **50k LOC per org**, **max 5 members**, main-branch analysis only, PRs analysed only when they target `main`, no custom quality gates or profiles | Fits both repos (marketing has 9.3k LOC), but adds little beyond the tools below. Optional | sonarsource.com pricing and docs |
 | Semgrep **Community Edition** CLI is free (LGPL), single-file analysis, no contributor cap. The Semgrep AppSec Platform free tier is capped at 10 contributors / 10 private repos | Use the CE CLI for marketing. The platform is optional | third-party summaries of semgrep.dev pricing |
 | Ruff, ESLint, `tsc`, gitleaks (CLI), OSV-Scanner, pip-audit, Bandit, basedpyright, mypy: all open source | No licence cost. Use the gitleaks **CLI**, not `gitleaks-action` (that action needs a licence key for org accounts; personal accounts are free today, but the CLI removes the question) | project licences |
@@ -78,7 +78,7 @@ How code reaches `main` (last 30 days): app, 107 first-parent commits of which o
 | # | Trigger | Where | What runs | Gate? |
 |---|---|---|---|---|
 | T1 | `git push` (opt-in hook, `scripts/git-hooks/pre-push`) | your machine, ~10–30 s | ruff ratchet, `tsc`, ESLint on changed files, gitleaks on the pushed commits; marketing adds the OSV check when the lockfile changed | **refuses the push** on new blocking findings; bypass `git push --no-verify` or `SKIP_STATIC_CHECKS=1` |
-| T2 | PR opened or updated, **any base branch** (Codex PRs into feature branches too) | GitHub Actions | app: `Static checks` (4 jobs) + `CodeQL`; marketing: `Static checks` (1 job) | red check; blocks merge only where a ruleset requires it (app only; marketing is private on Free) |
+| T2 | PR opened or updated, **any base branch** (Codex PRs into feature branches too) | GitHub Actions | app: `Static checks` (4 jobs) + `CodeQL`; marketing: `Static checks` (1 job) | red check; nothing blocks merges (no ruleset, see S7). On Codex PRs, the updated Codex prompt picks up a failed `Static checks` run and fixes it |
 | T3 | push to `main` | GitHub Actions | same as T2 | can't block (already on `main`); red + email |
 | T4 | `scripts/deploy_*_prod.sh` (app) | your machine, before `gcloud` | `scripts/lib/require_green_ci.sh`: is `Static checks` green for this exact commit, and are tracked files clean? | **refuses the deploy** in enforce mode; override `ALLOW_RED_CI=1`; `DRY_RUN=1` only reports |
 | T5 | Mondays ~04:45 UTC | GitHub Actions | `Weekly audit` + CodeQL scheduled run: whole repo, full history | red run (email) for secrets or vulnerable dependencies; lint counts are information |
@@ -172,7 +172,7 @@ How to accept a false positive, per tool: ruff `# noqa: CODE  reason`; ESLint `/
 | S4 | Marketing repo: enable Dependabot alerts and security updates | Settings → Code security |
 | S5 | Optional hook, per machine: `scripts/install_git_hooks.sh --apply` in each repo; `.venv310/bin/pip install -r requirements-dev.txt`; `brew install gitleaks osv-scanner` | terminal |
 | S6 | After 1–2 weeks of report mode: set repo variable `STATIC_CHECKS_MODE=enforce` in each repo | Settings → Secrets and variables → Actions → Variables |
-| S7 | Then (app): a ruleset on `main` requiring the `Static checks` jobs and CodeQL, **without** "require a pull request", so your direct pushes keep working | Settings → Rules |
+| S7 | **Skip: no ruleset on `main`.** Required status checks also reject direct pushes: GitHub accepts a push to `main` only if that exact commit already passed the checks elsewhere, and here the checks run after the push. A bypass for you would switch the rule off, and Codex never merges into `main`, so it would protect nothing. The pre-push hook (T1) and the deploy guard (T4, enforce mode) are the gates | — |
 | S8 | Update the Codex task automation prompt (the full text is in the hand-over) | Codex app |
 
 ## 5. CI minutes budget
