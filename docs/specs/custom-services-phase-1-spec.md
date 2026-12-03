@@ -12,16 +12,16 @@ The first section shows the **Solutions** headline, “Send us your score. We’
 
 The second and third sections use a perspective effect as they scroll into view in browsers that support scroll-driven animations. Respect the visitor’s reduced-motion preference. Keep the footer docked to the bottom of the screen and the quote CTA visible at the top as the visitor scrolls.
 
-**Request a custom quote** opens a dialog with the guest form. The dialog supports the close button and Escape, returns focus to the CTA when closed, and preserves the draft when reopened on the same page. Place a short privacy notice and policy link before the fields.
+**Request a custom quote** opens a dialog with the guest form. The dialog supports the close button and Escape, returns focus to the CTA when closed, and preserves the draft when reopened on the same page. Place a short privacy notice, “Used only for your request.”, and policy link before the fields. Keep labels, hints, and errors short.
 
 | Field | Required | Design and copy |
 | --- | --- | --- |
-| Services | Optional | Multiple choices with short labels. Score conversion & repair · Rehearsal tracks & demos · Additional languages & voices · Part splitting & lyric fixes · Pronunciation & style · Other / unsure. |
-| Tell us what you need | Yes | Multiline free text for the deliverables, deadline, and any reference links. |
-| Lyric language & pronunciation | Optional | Single-line free text. Example placeholder “Hebrew with a German pronunciation approximation.” Store the text as entered, including dialects, multiple languages, and pronunciation instructions. |
-| Score & reference files | Optional | Multiple files, including scores, marked-up pages, lyrics, audio references, and existing renders. Show limits, filenames, upload progress, retry, and remove controls. |
-| Permission to share files | When attaching files | “I have permission to share these files with SightSinger for this request.” |
-| Your email | Yes | Address used for the receipt, follow-up, and quote. |
+| Services | Optional | Multiple choices with short labels. Score conversion · Rehearsal tracks · Languages & voices · Parts & lyrics · Pronunciation · Other. |
+| What do you need? | Yes | Multiline free text for the deliverables, deadline, and any reference links. Example placeholder “e.g. SATB tracks from a PDF by 15 Jan.” |
+| Lyric language | Optional | Single-line free text. Example placeholder “e.g. Hebrew.” Store the text as entered, including dialects, multiple languages, and pronunciation instructions. |
+| Files | Optional | Multiple files, including scores, marked-up pages, lyrics, audio references, and existing renders. Show limits, filenames, upload progress, retry, and remove controls. |
+| Permission to share files | When attaching files | “I have permission to share these files.” |
+| Email | Yes | Address used for the receipt, follow-up, and quote. |
 
 The button reads **Submit request**. Show field-level validation and keep the entered brief when an upload fails. Let the customer retry the file or remove it and submit. After the server saves the request, show **Request received**, the reference, and “We’ll follow up by email” in the same dialog. **Send another request** opens a blank form with a fresh verification challenge.
 
