@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 UI_DIR="${ROOT_DIR}/ui"
 FRONTEND_ENV_FILE="${UI_DIR}/.env.production"

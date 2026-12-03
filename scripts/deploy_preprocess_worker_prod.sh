@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 # Deploy the CPU-only line-preparation worker: the backend built by
 # Dockerfile.preprocess-worker (no CUDA, no vocoder), without a GPU, billed per
 # request, reachable only by the Cloud Tasks invoker. Each job runs inside one

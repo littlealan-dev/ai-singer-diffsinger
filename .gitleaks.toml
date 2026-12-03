@@ -1,0 +1,12 @@
+# gitleaks: default rules, minus generated or vendored paths.
+# Accepted historical findings are listed by fingerprint in .gitleaksignore.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Vendored code, generated test artefacts and lockfiles"
+paths = [
+    '''^third_party/''',
+    '''^tests/output/''',
+    '''(^|/)package-lock\.json$''',
+]

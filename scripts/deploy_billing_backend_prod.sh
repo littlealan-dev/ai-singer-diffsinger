@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 : "${GCP_PROJECT:=sightsinger-app}"
 : "${GCP_REGION:=us-east4}"
 : "${BILLING_BACKEND_IMAGE:=gcr.io/${GCP_PROJECT}/sightsinger-billing-api:latest}"

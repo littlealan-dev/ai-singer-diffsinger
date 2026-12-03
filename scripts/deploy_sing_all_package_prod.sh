@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 # Deploy the Sing All package job (Cloud Run Job, us-east4): one execution per Sing All job
 # renders the instruments, makes the mixes and the zip. Build the image first with
 # scripts/build_sing_all_package_prod.sh.

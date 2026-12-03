@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 # Deploy the GPU synthesis worker and grant the existing Cloud Tasks invoker
 # access in one script. Build the API GPU image first with build_backend_prod.sh.
 # DRY_RUN=1 prints commands without contacting Google Cloud or deploying.

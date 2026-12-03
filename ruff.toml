@@ -1,0 +1,22 @@
+# Ruff settings shared by editors and scripts/static_checks.sh.
+# Which rules block and which only warn is set in scripts/static_checks.sh
+# (RUFF_BLOCK / RUFF_WARN); see docs/specs/static-code-analysis-plan.md.
+target-version = "py311"
+extend-exclude = [
+    "third_party",
+    "marketing",
+    "ui",
+    "bundled_assets",
+    "output",
+    "outputs",
+    "tmp",
+    "logs",
+    "data",
+    "reports",
+    "reviews",
+    "tests/output",
+]
+
+[lint.per-file-ignores]
+# Tests may use assert, fixed temp paths and fake credentials.
+"tests/**" = ["S101", "S105", "S106", "S107", "S108"]

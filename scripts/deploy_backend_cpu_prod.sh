@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 # Prepare only: run this production deploy after the synthesis worker has been
 # deployed and verified. Build the CPU image first with build_cpu_backend_prod.sh.
 #

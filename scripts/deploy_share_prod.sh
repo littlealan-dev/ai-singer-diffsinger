@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 # Deploy the share service (Cloud Run service sightsinger-share, us-east4): public share links,
 # their data, score, MIDI, takes and preview image (src/backend/share_app.py). Build the image
 # first with scripts/build_share_prod.sh.

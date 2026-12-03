@@ -1,0 +1,3 @@
+# Static-check tools for scripts/static_checks.sh (CI and the pre-push hook).
+ruff==0.17.6
+pip-audit==2.10.1

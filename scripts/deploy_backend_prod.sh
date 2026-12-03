@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 BACKEND_CONCURRENCY="${BACKEND_CONCURRENCY:-2}"
 BACKEND_MAX_INSTANCES="${BACKEND_MAX_INSTANCES:-3}"
 DRY_RUN="${DRY_RUN:-0}"

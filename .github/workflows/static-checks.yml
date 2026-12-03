@@ -1,0 +1,95 @@
+# Static checks on every PR (any base branch) and on every push to main.
+# Only NEW findings fail a job. Report-only until the repo variable
+# STATIC_CHECKS_MODE is set to "enforce"; tsc and ESLint errors block from day one.
+# See docs/specs/static-code-analysis-plan.md.
+name: Static checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: static-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # PR: the base branch commit; push: the previous tip of main.
+  STATIC_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+
+jobs:
+  python:
+    name: python (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements-dev.txt
+      - name: ruff (new findings only)
+        continue-on-error: ${{ vars.STATIC_CHECKS_MODE != 'enforce' }}
+        run: scripts/static_checks.sh ci python
+
+  ui:
+    name: ui (tsc, eslint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci --prefix ui --no-audit --no-fund
+      - name: tsc and ESLint errors (blocking)
+        run: scripts/static_checks.sh ci ui
+
+  secrets:
+    name: secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks
+        run: |
+          curl -sSfL -o "${RUNNER_TEMP}/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/gitleaks.tgz" -C "${RUNNER_TEMP}" gitleaks
+          echo "GITLEAKS=${RUNNER_TEMP}/gitleaks" >> "${GITHUB_ENV}"
+      - name: gitleaks (new commits only)
+        continue-on-error: ${{ vars.STATIC_CHECKS_MODE != 'enforce' }}
+        run: scripts/static_checks.sh ci secrets
+
+  dependencies:
+    name: dependencies (new, high and above)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        continue-on-error: ${{ vars.STATIC_CHECKS_MODE != 'enforce' }}
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: never

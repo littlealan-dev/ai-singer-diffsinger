@@ -1,0 +1,5 @@
+# Reviewed gitleaks findings (commit:file:rule:line). Each line needs a reason.
+# Stripe publishable key: public by design, it ships in the frontend bundle.
+0563314501968f678abcc04391edabdaed158728:env/prod.env:generic-api-key:103
+# Dev-only playback signing key; differs from prod (checked 2026-12-03), moved to env/local.env.
+48810a614f58995b76574e803bc3e9be027e5ec2:env/dev.env:generic-api-key:20

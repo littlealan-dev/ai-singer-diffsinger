@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Refuses (enforce mode) or warns when CI is not green for this commit.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/require_green_ci.sh"
+require_green_ci
+
 # Deploy the premium synthesis worker on one NVIDIA RTX PRO 6000 Blackwell in
 # us-central1, and grant the Cloud Tasks invoker access. Build the image first
 # with build_synthesis_worker_blackwell_prod.sh. The API sends jobs here only

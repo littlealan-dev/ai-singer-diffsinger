@@ -1,0 +1,11 @@
+name: SightSinger CodeQL config
+paths-ignore:
+  - third_party
+  - tests
+  - ui/e2e
+  - ui/tests
+  - ui/public
+  - ui/dist
+  - output
+  - outputs
+  - bundled_assets

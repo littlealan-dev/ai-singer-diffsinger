@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Runs the static checks on what is being pushed; blocks the push on NEW
+# blocking-tier findings. Bypass once with: git push --no-verify
+# Installed by scripts/install_git_hooks.sh.
+set -euo pipefail
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+if [[ "${SKIP_STATIC_CHECKS:-0}" == "1" ]]; then
+  echo "static-checks: skipped (SKIP_STATIC_CHECKS=1)" >&2
+  exit 0
+fi
+if [[ ! -x "${ROOT_DIR}/scripts/static_checks.sh" ]]; then
+  exit 0   # an older branch without the checks
+fi
+exec "${ROOT_DIR}/scripts/static_checks.sh" pre-push
