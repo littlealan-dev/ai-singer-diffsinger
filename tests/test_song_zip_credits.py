@@ -265,3 +265,154 @@ def test_guarded_settlement_rejects_amount_above_reserved(workspace):
     assert _balance(w) == (100, 1)
     assert _reservations(w)[hold]["status"] == "pending"
     assert list(_ledger(w)) == [f"reserve_{hold}"]
+
+
+
+
+def test_long_song_zip_stays_live_as_each_step_completes(workspace, monkeypatch):
+    w = workspace
+    w.instruments()
+    soprano, alto = w.take("Soprano", "P1"), w.take("Alto", "P2")
+    w.parent([soprano, alto], mixes="all")
+    w.take("Tenor", "P3")
+    w.take("Bass", "P4")
+    clock = SimpleNamespace(now=datetime(2026, 12, 4, 16, tzinfo=timezone.utc))
+    monkeypatch.setattr(song_zip, "_now", lambda: clock.now)
+    started_at = clock.now
+    observed = []
+    quotes = []
+    original_take = song_zip.package._take_wav
+    original_instruments = song_zip.package.render_instruments
+    original_write_mix = song_zip.package._write_mix
+    original_read_mix = song_zip._read_mix
+    original_archive = song_zip.package._write_archive
+    original_upload = song_zip._upload
+
+    async def scenario():
+        quote = await w.quote()
+        assert quote["credits"] == 3
+        assert (await w.start(quote))[0] == 202
+        export = w.export(quote["export_id"])
+
+        def advance(stage):
+            observed.append((stage, export.get().to_dict()["updatedAt"], clock.now))
+            clock.now += timedelta(minutes=4)
+
+        async def take(*args):
+            advance("take")
+            quotes.append(await w.quote())
+            return await original_take(*args)
+
+        def accompaniment(*args):
+            advance("accompaniment")
+            return original_instruments(*args)
+
+        async def write_mix(*args):
+            advance("new mix")
+            quotes.append(await w.quote())
+            return await original_write_mix(*args)
+
+        async def read_mix(*args):
+            advance("reused mix")
+            return await original_read_mix(*args)
+
+        def write_archive(*args):
+            advance("archive")
+            return original_archive(*args)
+
+        async def upload(path, key, content_type, settings):
+            if content_type == "application/zip":
+                observed.append(("zip upload", export.get().to_dict()["updatedAt"], clock.now))
+            await original_upload(path, key, content_type, settings)
+
+        monkeypatch.setattr(song_zip.package, "_take_wav", take)
+        monkeypatch.setattr(song_zip.package, "render_instruments", accompaniment)
+        monkeypatch.setattr(song_zip.package, "_write_mix", write_mix)
+        monkeypatch.setattr(song_zip, "_read_mix", read_mix)
+        monkeypatch.setattr(song_zip.package, "_write_archive", write_archive)
+        monkeypatch.setattr(song_zip, "_upload", upload)
+
+        record = await w.work(quote)
+        assert clock.now - started_at > timedelta(minutes=10)
+        assert sorted(stage for stage, _, _ in observed) == sorted(
+            ["take"] * 4 + ["accompaniment"] + ["new mix"] * 3 + ["reused mix"] * 2
+            + ["archive", "zip upload"])
+        for stage, last_progress, expected in observed:
+            assert last_progress == expected, stage
+        assert all(item["state"] == "building" for item in quotes)
+        assert _balance(w) == (97, 0)
+        reservation = _reservations(w)[record["reservationId"]]
+        assert reservation["status"] == "settled" and reservation["actualCredits"] == 3
+        assert sorted(entry["type"] for entry in _ledger(w).values()) == ["reserve", "settle"]
+
+    asyncio.run(scenario())
+
+
+def test_heartbeat_stops_worker_after_stale_sweep_releases_hold(workspace, monkeypatch, caplog):
+    w = workspace
+    take = w.take("Soprano", "P1")
+    w.take("Alto", "P2")
+    w.parent([take], mixes="full", version=2)
+    clock = SimpleNamespace(now=datetime(2026, 12, 4, 16, tzinfo=timezone.utc))
+    monkeypatch.setattr(song_zip, "_now", lambda: clock.now)
+    original_take = song_zip.package._take_wav
+    original_finish = song_zip._finish
+    finishes = []
+    fetched = 0
+
+    async def read_take(*args):
+        nonlocal fetched
+        fetched += 1
+        if fetched == 2:
+            # The worker stopped after the first take long enough for a quote
+            # on another request to commit the stale sweep.
+            clock.now += timedelta(minutes=11)
+            stale = await w.quote()
+            assert (stale["state"], stale["error"]) == ("failed", "stale")
+        return await original_take(*args)
+
+    def finish(db, ref, attempt, fields, *args, **kwargs):
+        finishes.append((fields["state"], fields.get("error")))
+        return original_finish(db, ref, attempt, fields, *args, **kwargs)
+
+    async def mix(*_):
+        pytest.fail("The superseded worker should stop before rendering or publishing a mix")
+
+    monkeypatch.setattr(song_zip.package, "_take_wav", read_take)
+    monkeypatch.setattr(song_zip, "_finish", finish)
+    monkeypatch.setattr(song_zip.package, "_write_mix", mix)
+
+    async def scenario():
+        quote = await w.quote()
+        assert (await w.start(quote))[0] == 202
+        assert _balance(w) == (100, 1)
+        await song_zip.run_song_zip(quote["export_id"], w.orchestrator)
+        record = w.export(quote["export_id"]).get().to_dict()
+        assert record["state"] == "failed" and record["error"] == "stale"
+        assert record["zipPath"] is None
+        assert finishes == [("failed", "stale")]
+        assert _reservations(w)[record["reservationId"]]["status"] == "released"
+        assert sorted(entry["type"] for entry in _ledger(w).values()) == ["release", "reserve"]
+        assert _balance(w) == (100, 0)
+        assert "Song ZIP build superseded; stopping." in caplog.text
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("changes", [{"attempt": 2}, {"reservationId": "another-attempt-hold"}])
+def test_heartbeat_cannot_touch_superseded_attempt(workspace, monkeypatch, changes):
+    w = workspace
+    w.parent([w.take("Soprano", "P1")], mixes="none")
+
+    async def scenario():
+        quote = await w.quote()
+        assert (await w.start(quote))[0] == 202
+        ref = w.export(quote["export_id"])
+        attempt = ref.get().to_dict()
+        ref.update(changes)
+        after = ref.get().to_dict()
+        monkeypatch.setattr(song_zip, "_now", lambda: after["updatedAt"] + timedelta(minutes=2))
+        assert not song_zip._touch(w.db, ref, attempt)
+        assert ref.get().to_dict() == after
+
+    asyncio.run(scenario())
