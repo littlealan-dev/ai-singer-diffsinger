@@ -8,6 +8,7 @@ import re
 import tempfile
 import unicodedata
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,7 @@ from src.backend.audio_mix import _read_audio
 from src.backend.firebase_app import get_firestore_client
 from src.backend.sing_all_mix import (
     FULL_INSTRUMENTS_DB, PART_DOMINANT_INSTRUMENTS_DB, Stem, TakeRef, _file_part_name,
-    TrackSound, balanced_mix, plan_mixes, render_instruments, write_mp3,
+    PlannedMix, TrackSound, balanced_mix, plan_mixes, render_instruments, write_mp3,
 )
 from src.backend.storage_client import download_bytes, upload_file
 
@@ -168,6 +169,104 @@ def _credit_file(voice: str, voice_name: str) -> tuple[str, bytes]:
     return "character.txt", f"Name: {voice_name}\n".encode()
 
 
+@dataclass(frozen=True)
+class PackageTake:
+    part_id: str
+    name: str
+    mode: str
+    voice: str
+    voice_name: str
+    verse: str
+    readme_name: str | None = None
+
+    @property
+    def mode_label(self) -> str:
+        return "solfège" if self.mode == "solfege" else self.mode
+
+
+def _package_voices(takes: list[PackageTake]) -> dict[str, str]:
+    voices: dict[str, str] = {}
+    for take in takes:
+        if take.voice:
+            voices.setdefault(take.voice, take.voice_name or take.voice)
+    return voices
+
+
+def _package_readme(title: str, song_info: Any, mode: str, repeats: bool,
+                    takes: list[PackageTake]) -> bytes:
+    verses = {take.verse for take in takes}
+    shared_verse = len(verses) == 1
+    lines = ["Sing All package", "1 Solo vocals: original WAV takes",
+             "2 Part-dominant mixes: one voice ahead of instruments",
+             "3 Full mixes: all voices and instruments",
+             "4 Instrumentals: source MIDI", "5 Voicebank credits: voicebank authors",
+             f"Title: {title}", *_song_info_lines(song_info, list(_package_voices(takes).values())),
+             f"Modes: {mode}"]
+    if shared_verse:
+        lines.append(f"Verse: {next(iter(verses))}")
+    lines.append("with repeats" if repeats else "as written")
+    for take in takes:
+        line = (f"Take: {take.readme_name or take.name} / "
+                f"{take.voice_name or take.voice} / {take.mode_label}")
+        lines.append(line if shared_verse else f"{line} / verse {take.verse}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _package_take(item: dict, row: dict, verse: Any) -> PackageTake:
+    part_id = str(row.get("partId") or item["rowId"])
+    return PackageTake(part_id, str(row.get("name") or part_id), item["mode"],
+                       str(row.get("voice") or ""), str(row.get("voiceName") or ""),
+                       str(verse), str(row.get("name") or item["rowId"]))
+
+
+def _write_archive(zip_file: Path, title: str, readme: bytes,
+                   takes: list[tuple[PackageTake, bytes]],
+                   mixes: list[tuple[PlannedMix, Path]], midi: Path | None) -> list[dict]:
+    root = f"{title} - Sing All"
+    files: list[dict] = []
+    with zipfile.ZipFile(zip_file, "w") as archive:
+        def add(name: str, data: bytes, kind: str, mode: str | None = None,
+                part_id: str | None = None, *, stored: bool = False) -> None:
+            archive.writestr(f"{root}/{name}", data,
+                             compress_type=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED)
+            files.append({"name": name, "kind": kind, "mode": mode, "partId": part_id})
+
+        for take, original in takes:
+            name = _file_part_name(take.name, take.part_id)
+            add(f"1 Solo vocals/{name} ({take.mode_label}).wav", original,
+                "solo", take.mode, take.part_id, stored=True)
+        for mix, output in mixes:
+            folder = "3 Full mixes" if mix.kind == "full" else "2 Part-dominant mixes"
+            add(f"{folder}/{mix.file_name}", output.read_bytes(),
+                "full_mix" if mix.kind == "full" else "part_mix",
+                mix.mode, mix.part_id, stored=True)
+        if midi:
+            add(f"4 Instrumentals/{title}.mid", midi.read_bytes(), "midi")
+        for voice, voice_name in sorted(_package_voices([take for take, _ in takes]).items()):
+            credit_name, credit = _credit_file(voice, voice_name)
+            add(f"5 Voicebank credits/{_safe_name(voice_name)}/{credit_name}", credit, "credits")
+        add("README.txt", readme, "readme")
+    return files
+
+
+def _mix_level(kind: str) -> float:
+    return FULL_INSTRUMENTS_DB if kind == "full" else PART_DOMINANT_INSTRUMENTS_DB
+
+
+async def _write_mix(mix: PlannedMix, vocals: list[Stem], instruments: np.ndarray | None,
+                     rate: int, path: Path) -> dict:
+    audio, stats = await asyncio.to_thread(
+        balanced_mix, vocals, instruments, _mix_level(mix.kind), rate)
+    await asyncio.to_thread(write_mp3, audio, rate, path)
+    return stats
+
+
+async def _decode_take(path: Path, rate: int | None) -> tuple[np.ndarray, int]:
+    audio, source_rate = await asyncio.to_thread(_read_wav, path)
+    target_rate = rate if rate is not None else source_rate
+    return await asyncio.to_thread(_resample, audio, source_rate, target_rate), target_rate
+
+
 async def run_package(job_id: str, orchestrator: Any) -> None:
     """Build one deterministic package; only the package submap is written."""
     package: dict[str, Any] = {}
@@ -210,10 +309,7 @@ async def run_package(job_id: str, orchestrator: Any) -> None:
                 child = {**child, "jobId": item["childJobId"]}
                 error_code = "missing_wav"
                 local, original = await _take_wav(child, job, orchestrator, work_dir)
-                audio, source_rate = await asyncio.to_thread(_read_wav, local)
-                if rate is None:
-                    rate = source_rate
-                audio = await asyncio.to_thread(_resample, audio, source_rate, rate)
+                audio, rate = await _decode_take(local, rate)
                 row = rows.get(str(item.get("rowId"))) or {}
                 records.append((item, row, original, Stem(str(row.get("name") or item["rowId"]), audio)))
             assert rate is not None
@@ -250,12 +346,8 @@ async def run_package(job_id: str, orchestrator: Any) -> None:
                             (mix.kind == "full" or str(row.get("partId") or item["rowId"]) == mix.part_id)]
                 if mix.kind == "part":
                     selected = selected[:1]
-                audio, stats = await asyncio.to_thread(
-                    balanced_mix, selected, instruments,
-                    FULL_INSTRUMENTS_DB if mix.kind == "full" else PART_DOMINANT_INSTRUMENTS_DB,
-                    rate)
                 output = work_dir / mix.file_name
-                await asyncio.to_thread(write_mp3, audio, rate, output)
+                stats = await _write_mix(mix, selected, instruments, rate, output)
                 mix_outputs.append((mix, output))
                 mix_stats.append({"file_name": mix.file_name, **stats})
                 package["mixes"]["done"] += 1
@@ -263,52 +355,15 @@ async def run_package(job_id: str, orchestrator: Any) -> None:
                 await asyncio.to_thread(_package_write, job_id, package)
             package.update(state="zipping", updatedAt=datetime.now(timezone.utc))
             await asyncio.to_thread(_package_write, job_id, package)
-            files: list[dict] = []
+            choices = job.get("choices") or {}
+            archive_takes = [(_package_take(item, row, choices.get("verse", "")), original)
+                             for item, row, original, _ in records]
+            readme = _package_readme(
+                job.get("title") or title, snapshot.get("song_info"), choices.get("mode", ""),
+                bool(choices.get("repeats")), [take for take, _ in archive_takes])
             zip_file = work_dir / "package.zip"
-            with zipfile.ZipFile(zip_file, "w") as archive:
-                def add(name: str, data: bytes, kind: str, mode: str | None = None,
-                        part_id: str | None = None, *, stored: bool = False) -> None:
-                    archive.writestr(f"{root}/{name}", data,
-                                     compress_type=zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED)
-                    files.append({"name": name, "kind": kind, "mode": mode, "partId": part_id})
-
-                for item, row, original, _ in records:
-                    part_id = str(row.get("partId") or item["rowId"])
-                    file_mode = "solfège" if item["mode"] == "solfege" else item["mode"]
-                    part_name = _file_part_name(str(row.get("name") or part_id), part_id)
-                    name = f"1 Solo vocals/{part_name} ({file_mode}).wav"
-                    add(name, original, "solo", item["mode"], part_id, stored=True)
-                for mix, output in mix_outputs:
-                    folder = "3 Full mixes" if mix.kind == "full" else "2 Part-dominant mixes"
-                    add(f"{folder}/{mix.file_name}", output.read_bytes(),
-                        "full_mix" if mix.kind == "full" else "part_mix",
-                        mix.mode, mix.part_id, stored=True)
-                if midi:
-                    add(f"4 Instrumentals/{title}.mid", midi.read_bytes(), "midi")
-                voices: dict[str, str] = {}
-                for _, row, _, _ in records:
-                    voice = str(row.get("voice") or "")
-                    if voice and voice not in voices:
-                        voices[voice] = str(row.get("voiceName") or voice)
-                for voice, voice_name in sorted(voices.items()):
-                    credit_name, credit = await asyncio.to_thread(
-                        _credit_file, voice, voice_name)
-                    add(f"5 Voicebank credits/{_safe_name(voice_name)}/{credit_name}",
-                        credit, "credits")
-                readme = ["Sing All package", "1 Solo vocals: original WAV takes",
-                          "2 Part-dominant mixes: one voice ahead of instruments",
-                          "3 Full mixes: all voices and instruments",
-                          "4 Instrumentals: source MIDI", "5 Voicebank credits: voicebank authors",
-                          f"Title: {job.get('title') or title}",
-                          *_song_info_lines(snapshot.get("song_info"), list(voices.values())),
-                          f"Modes: {(job.get('choices') or {}).get('mode', '')}",
-                          f"Verse: {(job.get('choices') or {}).get('verse', '')}",
-                          "with repeats" if (job.get("choices") or {}).get("repeats") else "as written"]
-                readme.extend(f"Take: {row.get('name') or item['rowId']} / "
-                              f"{row.get('voiceName') or row.get('voice') or ''} / "
-                              f"{'solfège' if item['mode'] == 'solfege' else item['mode']}"
-                              for item, row, _, _ in records)
-                add("README.txt", ("\n".join(readme) + "\n").encode(), "readme")
+            files = await asyncio.to_thread(
+                _write_archive, zip_file, title, readme, archive_takes, mix_outputs, midi)
             error_code = "upload_failed"
             for mix, output in mix_outputs:
                 path = f"{base}/mixes/{mix.file_name}"
@@ -345,11 +400,11 @@ async def run_package(job_id: str, orchestrator: Any) -> None:
             await orchestrator._enqueue_sing_all_reconcile(job_id, wait=True)
 
 
-async def start_package(job_id: str, settings: Any) -> None:
-    """Start one inline package task or one Cloud Run Job execution."""
+async def _start_package(settings: Any, env_key: str, identifier: str, worker: Any) -> None:
+    """Start an inline package task or one Cloud Run Job execution."""
     if settings.sing_all_package_transport == "inline":
         from src.backend.main import app
-        task = asyncio.create_task(run_package(job_id, app.state.orchestrator))
+        task = asyncio.create_task(worker(identifier, app.state.orchestrator))
         _package_tasks.add(task)
         task.add_done_callback(_package_tasks.discard)
         return
@@ -361,19 +416,22 @@ async def start_package(job_id: str, settings: Any) -> None:
         response = AuthorizedSession(credentials).post(
             f"https://run.googleapis.com/v2/{settings.sing_all_package_job}:run",
             json={"overrides": {"containerOverrides": [{"env": [
-                {"name": "SING_ALL_JOB_ID", "value": job_id},
+                {"name": env_key, "value": identifier},
             ]}]}}, timeout=30)
         response.raise_for_status()
 
     await asyncio.to_thread(start)
 
 
+async def start_package(job_id: str, settings: Any) -> None:
+    await _start_package(settings, "SING_ALL_JOB_ID", job_id, run_package)
+
+
 async def _main() -> None:
     from src.backend.main import app
 
-    job_id = os.environ["SING_ALL_JOB_ID"]
     async with app.router.lifespan_context(app):
-        await run_package(job_id, app.state.orchestrator)
+        await run_package(os.environ["SING_ALL_JOB_ID"], app.state.orchestrator)
 
 
 if __name__ == "__main__":
