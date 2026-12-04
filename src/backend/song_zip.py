@@ -632,12 +632,35 @@ async def _worker_inputs(db, record: dict, orchestrator) -> tuple[Build, dict]:
     return build, jobs
 
 
+def _touch(db, ref, attempt: dict) -> bool:
+    """Record progress only while the worker still owns this export attempt."""
+    @firestore.transactional
+    def touch(txn):
+        current = ref.get(transaction=txn).to_dict() or {}
+        if (current.get("state") != "building"
+                or not _same_export(current, attempt)
+                or current.get("attempt") != attempt["attempt"]
+                or current.get("reservationId") != attempt.get("reservationId")):
+            return False
+        txn.update(ref, {"updatedAt": _now()})
+        return True
+
+    return touch(db.transaction())
+
+
 async def run_song_zip(export_id: str, orchestrator) -> None:
     db = get_firestore_client()
     ref = _export_ref(db, export_id)
     record = await asyncio.to_thread(lambda: ref.get().to_dict())
     if not record or record.get("state") != "building":
         return
+
+    async def heartbeat() -> bool:
+        if await asyncio.to_thread(_touch, db, ref, record):
+            return True
+        _LOGGER.warning("Song ZIP build superseded; stopping.")
+        return False
+
     settings = orchestrator._settings
     indexes = []
     outputs = []
@@ -657,6 +680,8 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
                 archive_takes.append((take, wav))
                 if source_id in needs_audio:
                     vocals[source_id] = await asyncio.to_thread(package._read_wav, local)
+                if not await heartbeat():
+                    return
             midi_path = None
             accompaniment = {}
             if build.midi is not None:
@@ -670,16 +695,21 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
                 else:
                     rate = vocals[mix.source_ids[0]][1]
                     if rate not in accompaniment:
-                        accompaniment[rate] = (
-                            await asyncio.to_thread(package.render_instruments, midi_path,
-                                                    Path(settings.sing_all_soundfont_path), rate, build.sounds)
-                            if midi_path and any(sound is not None for sound in build.sounds) else None)
+                        accompaniment[rate] = None
+                        if midi_path and any(sound is not None for sound in build.sounds):
+                            accompaniment[rate] = await asyncio.to_thread(
+                                package.render_instruments, midi_path,
+                                Path(settings.sing_all_soundfont_path), rate, build.sounds)
+                            if not await heartbeat():
+                                return
                     selected = []
                     for source_id in mix.source_ids:
                         audio, source_rate = vocals[source_id]
                         data = await asyncio.to_thread(package._resample, audio, source_rate, rate)
                         selected.append(Stem(build.takes[source_id].name, data))
                     await package._write_mix(mix.plan, selected, accompaniment[rate], rate, path)
+                if not await heartbeat():
+                    return
                 mix_files.append((mix.plan, path))
                 published = mix.reusable_path or f"{base}/mixes/{mix.identity}.mp3"
                 if not mix.reusable_path:
@@ -691,6 +721,8 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
             zip_path = directory / "package.zip"
             files = await asyncio.to_thread(
                 package._write_archive, zip_path, build.title, build.readme, archive_takes, mix_files, midi_path)
+            if not await heartbeat():
+                return
             zip_key = f"{base}/{export_id}/{build.title} - Sing All.zip"
             await _upload(zip_path, zip_key, "application/zip", settings)
         await asyncio.to_thread(_finish, db, ref, record,
