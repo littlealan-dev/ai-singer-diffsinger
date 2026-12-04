@@ -13,7 +13,7 @@ import pytest
 import soundfile
 from google.cloud import firestore
 
-from src.backend import main, sing_all_package as package, song_zip, songs
+from src.backend import credits, main, sing_all_package as package, song_zip, songs
 from src.backend.sing_all_mix import FULL_INSTRUMENTS_DB, Stem, balanced_mix
 
 
@@ -21,7 +21,7 @@ class Workspace:
     def __init__(self, db, directory):
         self.db = db
         self.directory = directory
-        self.uid = "song-zip-owner"
+        self.uid = f"song-zip-owner-{uuid4().hex}"
         self.sid = f"song-{uuid4().hex}"
         self.state = SimpleNamespace(
             id=self.sid, user_id=self.uid, song=lambda: {"title": "Practice"},
@@ -146,6 +146,8 @@ def workspace(monkeypatch, tmp_path, firestore_emulator):
     db = firestore.Client(project="demo-project")
     workspace = Workspace(db, tmp_path)
     monkeypatch.setattr(song_zip, "get_firestore_client", lambda: db)
+    monkeypatch.setattr(credits, "get_firestore_client", lambda: db)
+    db.collection("users").document(workspace.uid).set({"credits": {"balance": 100, "reserved": 0}})
     monkeypatch.setattr(song_zip, "start_song_zip", workspace.dispatch)
     monkeypatch.setattr(package, "_credit_file", lambda *_: ("character.txt", b"Name: Synthetic"))
     monkeypatch.setattr(package, "render_instruments",

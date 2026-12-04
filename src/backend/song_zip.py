@@ -12,6 +12,8 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from random import uniform
+from time import sleep
 from typing import Any
 
 from google.api_core.exceptions import Aborted, AlreadyExists, FailedPrecondition, GoogleAPICallError
@@ -19,6 +21,9 @@ from google.cloud import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from src.backend import sing_all_package as package, songs, storage_client
+from src.backend.credits import (
+    ReservationItem, release_credits, reserve_credits_for_items, settle_mixes_reservation,
+)
 from src.backend.firebase_app import get_firestore_client
 from src.backend.instrumental_midi_files import (
     INSTRUMENTAL_MIDI_STORAGE_PATH_KEYS, instrumental_midi_storage_prefix,
@@ -319,72 +324,122 @@ def _summary(blocked: str | None, export_id: str | None, build: Build | None,
 
 
 def _sweep(db, ref, session_id: str, uid: str) -> dict | None:
-    @firestore.transactional
-    def sweep(txn):
-        record = ref.get(transaction=txn).to_dict()
-        if not record or not _belongs(record, session_id, uid):
-            return None
-        if record.get("state") == "building" and _now() - record["updatedAt"] > _STALE_AFTER:
-            # SIG-230: release the stale attempt's reservation.
-            fields = {"state": "failed", "error": "stale", "updatedAt": _now()}
-            txn.update(ref, fields)
-            return {**record, **fields}
-        return record
-
     record = ref.get().to_dict()
-    if record and _belongs(record, session_id, uid):
-        if record.get("state") != "building" or _now() - record["updatedAt"] <= _STALE_AFTER:
-            return record
-        return sweep(db.transaction())
-    return None
+    if not record or not _belongs(record, session_id, uid):
+        return None
+    stale_before = _now() - _STALE_AFTER
+    if record.get("state") == "building" and record["updatedAt"] < stale_before:
+        _finish(db, ref, record, {"state": "failed", "error": "stale"}, stale_before=stale_before)
+        record = ref.get().to_dict()
+    return record if record and _belongs(record, session_id, uid) else None
 
 
-async def _quote_with_build(session_id: str, uid: str, orchestrator) -> tuple[dict, Build | None]:
+async def _quote_with_build(session_id: str, uid: str, orchestrator) -> tuple[dict, Build | None, dict | None]:
     blocked, build = await _prepare(session_id, uid, orchestrator)
     if not build:
-        return _summary(blocked, None, None), None
+        return _summary(blocked, None, None), None, None
     db = get_firestore_client()
     export_id = f"{session_id}-{build.hash[:32]}"
     record = await asyncio.to_thread(_sweep, db, _export_ref(db, export_id), session_id, uid)
-    return _summary(None, export_id, build, record), build
+    return _summary(None, export_id, build, record), build, record
 
 
 async def quote(session_id: str, uid: str, orchestrator) -> dict:
-    summary, _ = await _quote_with_build(session_id, uid, orchestrator)
+    summary, _, _ = await _quote_with_build(session_id, uid, orchestrator)
     return summary
 
 
-def _start_record(db, ref, record: dict) -> tuple[dict, bool]:
-    @firestore.transactional
-    def write(txn, current, update_time):
-        if update_time is None:
-            txn.create(ref, current)
-        else:
-            txn.update(ref, current, db.write_option(last_update_time=update_time))
+def _retry_credit_transaction(run):
+    # The credit primitives return infra_error after Firestore exhausts its
+    # transaction retries. Back off independently so competing requests do
+    # not immediately repeat the same lock contention. The guard controls
+    # every attempt, including retries after an unknown commit outcome.
+    for maximum in (0.2, 0.4, 0.8):
+        result = run()
+        if result.status != "infra_error":
+            return result
+        sleep(uniform(maximum / 4, maximum))
+    return run()
 
-    # A version precondition arbitrates concurrent starts without taking two
-    # read locks that both need to become write locks on the same record.
+
+def _same_export(record: dict, expected: dict) -> bool:
+    return (_belongs(record, expected["sessionId"], expected["uid"])
+            and record.get("manifestHash") == expected["manifestHash"])
+
+
+@dataclass(frozen=True)
+class _StartExport:
+    ref: Any
+    record: dict
+
+    def can_start(self, current: dict) -> bool:
+        if current and not _same_export(current, self.record):
+            return False
+        return (current.get("state", "quote") in {"quote", "failed"}
+                and current.get("attempt", 0) + 1 == self.record["attempt"])
+
+    def read(self, transaction) -> str | None:
+        current = self.ref.get(transaction=transaction).to_dict() or {}
+        return None if self.can_start(current) else "export_busy"
+
+    def write(self, transaction) -> None:
+        transaction.set(self.ref, self.record)
+
+
+def _start_free_export(db, guard: _StartExport) -> bool:
+    @firestore.transactional
+    def write(txn, update_time):
+        if update_time is None:
+            txn.create(guard.ref, guard.record)
+        else:
+            txn.update(guard.ref, guard.record, db.write_option(last_update_time=update_time))
+
+    # Apply the same guard with a version precondition to avoid a read-lock
+    # upgrade when there is no accounting transaction to participate in.
     for _ in range(5):
-        snapshot = ref.get()
-        old = snapshot.to_dict()
-        if old and (not _belongs(old, record["sessionId"], record["uid"])
-                    or old["manifestHash"] != record["manifestHash"]):
-            raise ValueError("export_not_found")
-        if old and old.get("state") in {"ready", "building"}:
-            # SIG-230: release the reservation for the losing request.
-            return old, False
-        current = {**record, "attempt": (old or {}).get("attempt", 0) + 1,
-                   "downloads": (old or {}).get("downloads", 0)}
+        snapshot = guard.ref.get()
+        if not guard.can_start(snapshot.to_dict() or {}):
+            return False
         try:
-            write(db.transaction(), current, snapshot.update_time)
+            write(db.transaction(), snapshot.update_time)
         except (AlreadyExists, FailedPrecondition):
             continue
         except ValueError as exc:
             if isinstance(exc.__cause__, Aborted):
                 continue
             raise
-        return current, True
+        return True
     raise RuntimeError("Could not start Song ZIP export after concurrent writes.")
+
+
+def _start_record(db, ref, export_id: str, record: dict, old: dict | None) -> tuple[dict, bool, str | None]:
+    attempt = (old or {}).get("attempt", 0) + 1
+    amount = record["credits"]
+    reservation_id = f"song-zip-{export_id}-{attempt}" if amount else None
+    current = {**record, "attempt": attempt, "downloads": (old or {}).get("downloads", 0),
+               "reservationId": reservation_id}
+    guard = _StartExport(ref, current)
+    reserve_failed = False
+    if reservation_id is None:
+        if _start_free_export(db, guard):
+            return current, True, None
+    else:
+        item = ReservationItem(reservation_id, amount, ("mixes",), job_kind="song_zip")
+        result = _retry_credit_transaction(lambda: reserve_credits_for_items(
+            record["uid"], [item], guard=guard, session_id=record["sessionId"]))
+        if result.status == "reserved":
+            return current, True, None
+        if result.status not in {"refused", "infra_error"}:
+            code = "not_enough_credits" if result.status == "insufficient_balance" else result.status
+            return {}, False, code
+        reserve_failed = result.status == "infra_error"
+
+    # An exhausted accounting transaction can also race a successful commit.
+    # Report the infrastructure error only if there is no winning attempt.
+    latest = ref.get().to_dict()
+    if not latest or not _same_export(latest, current) or (reserve_failed and guard.can_start(latest)):
+        return {}, False, "infra_error"
+    return latest, False, None
 
 
 def _legacy_archive_matches(path: str, build: Build, orchestrator) -> bool:
@@ -438,7 +493,7 @@ def _shortcut(build: Build, orchestrator) -> tuple[str, list[dict]] | None:
 
 async def start_or_join(session_id: str, uid: str, manifest_hash: str, credits: int,
                         orchestrator) -> tuple[int, dict]:
-    current, build = await _quote_with_build(session_id, uid, orchestrator)
+    current, build, old = await _quote_with_build(session_id, uid, orchestrator)
     if not build:
         return 409, current
     if manifest_hash != current["manifest_hash"] or credits != current["credits"]:
@@ -451,35 +506,74 @@ async def start_or_join(session_id: str, uid: str, manifest_hash: str, credits: 
     shortcut = await asyncio.to_thread(_shortcut, build, orchestrator)
     legacy_path, legacy_mixes = shortcut if shortcut else (None, [])
     now = _now()
-    # SIG-230: reserve the user's quoted credits before the building transaction.
-    record, started = await asyncio.to_thread(_start_record, db, ref, {
+    record, started, error = await asyncio.to_thread(_start_record, db, ref, export_id, {
         "uid": uid, "sessionId": session_id, "manifestHash": build.hash, "manifest": build.manifest,
-        "state": "ready" if legacy_path else "building", "reservationId": None,
+        "state": "ready" if legacy_path else "building",
         "credits": current["credits"], "mixesToMake": current["mixes_to_make"],
         "zipPath": legacy_path, "files": build.recipe["package"].get("files") if legacy_path else [],
         "mixes": legacy_mixes, "error": None, "startedAt": now, "updatedAt": now,
         "legacySourceJobId": build.recipe["jobId"] if legacy_path else None,
-    })
+    }, old)
+    if error:
+        return 409, {"code": error}
     if not started or legacy_path:
         return 200, _summary(None, export_id, build, record)
     try:
         await start_song_zip(export_id, orchestrator._settings)
     except Exception:
         await asyncio.to_thread(_finish, db, ref, record, {"state": "failed", "error": "dispatch_failed"})
-        return 202, _summary(None, export_id, build, {**record, "state": "failed", "error": "dispatch_failed"})
+        after = await asyncio.to_thread(lambda: ref.get().to_dict())
+        return 202, _summary(None, export_id, build, after)
     return 202, _summary(None, export_id, build, record)
 
 
-def _finish(db, ref, attempt: dict, fields: dict, indexes: list[tuple[Any, dict]] | None = None) -> None:
+@dataclass(frozen=True)
+class _FinishExport:
+    ref: Any
+    attempt: dict
+    fields: dict
+    indexes: list[tuple[Any, dict]] | None
+    stale_before: datetime | None
+
+    def read(self, transaction) -> str | None:
+        current = self.ref.get(transaction=transaction).to_dict() or {}
+        if (current.get("state") != "building"
+                or not _same_export(current, self.attempt)
+                or current.get("attempt") != self.attempt["attempt"]
+                or current.get("reservationId") != self.attempt.get("reservationId")):
+            return "export_superseded"
+        if self.stale_before is not None and current["updatedAt"] >= self.stale_before:
+            return "export_active"
+        return None
+
+    def write(self, transaction) -> None:
+        for target, index in self.indexes or []:
+            transaction.set(target, index)
+        transaction.update(self.ref, {**self.fields, "updatedAt": _now()})
+
+
+def _finish(db, ref, attempt: dict, fields: dict, indexes: list[tuple[Any, dict]] | None = None,
+            *, stale_before: datetime | None = None) -> None:
+    guard = _FinishExport(ref, attempt, fields, indexes, stale_before)
+    reservation_id = attempt.get("reservationId")
+    if reservation_id:
+        if fields["state"] == "ready":
+            actual_credits = len(indexes or []) * MIX_CREDITS_PER_FILE
+            result = _retry_credit_transaction(lambda: settle_mixes_reservation(
+                attempt["uid"], reservation_id, actual_credits, guard=guard))
+            if result.status not in {"settled", "refused"}:
+                _LOGGER.warning("Song ZIP settlement did not publish the export (%s).", result.status)
+        else:
+            result = _retry_credit_transaction(lambda: release_credits(
+                attempt["uid"], reservation_id, guard=guard))
+            if result.status not in {"released", "refused"}:
+                _LOGGER.warning("Song ZIP reservation could not be released (%s).", result.status)
+        return
+
     @firestore.transactional
     def finish(txn):
-        current = ref.get(transaction=txn).to_dict() or {}
-        if current.get("state") != "building" or current.get("attempt") != attempt["attempt"]:
-            return
-        for target, index in indexes or []:
-            txn.set(target, index)
-        # SIG-230: settle for the mixes made on success and release on failure.
-        txn.update(ref, {**fields, "updatedAt": _now()})
+        if guard.read(txn) is None:
+            guard.write(txn)
 
     finish(db.transaction())
 

@@ -1025,6 +1025,11 @@ def create_app() -> FastAPI:
             return _song_error(404, "song_not_found", "song.not_found")
         if status != 409:
             return JSONResponse(status_code=status, content=quote)
+        code = quote.get("code")
+        if code:
+            message_key = ("song_zip.not_enough_credits" if code == "not_enough_credits"
+                           else "song_zip.reservation_failed")
+            return _song_error(409, code, message_key)
         code = quote["blocked"]
         if code:
             return _song_error(409, code, f"song_zip.{code}")
