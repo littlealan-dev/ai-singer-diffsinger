@@ -139,13 +139,27 @@ def _has_instrument_parts(score: dict) -> bool:
                for part in (score.get("performance_midi") or {}).get("instrumental_parts") or [])
 
 
-async def _midi(job: dict, snapshot: dict, orchestrator: Any) -> Path | None:
+async def _midi(job: dict, snapshot: dict, orchestrator: Any, *,
+                private_dir: Path | None = None) -> Path:
     files = snapshot.get("files") or {}
     expanded = bool((job.get("choices") or {}).get("repeats"))
     stored = files.get(_midi_key(expanded))
     if not isinstance(stored, str) or Path(stored).suffix.lower() not in {".mid", ".midi"}:
         raise ValueError("missing_midi")
-    path = orchestrator._sessions.session_dir(job["sessionId"]) / Path(stored).name
+    stored_path = Path(stored)
+    session_dir = orchestrator._sessions.session_dir(job["sessionId"])
+    path = session_dir / stored_path.name
+    if private_dir is not None:
+        settings = orchestrator._settings
+        if settings.backend_use_storage:
+            # Read the published object for this score, not a cached file with the same name.
+            path = private_dir / stored_path.name
+        else:
+            path = (stored_path if stored_path.is_absolute() else
+                    settings.project_root / stored_path).resolve()
+            if not path.is_relative_to(session_dir.resolve()) or not path.is_file():
+                raise ValueError("missing_midi")
+            return path
     restored = await orchestrator.restore_instrumental_midi(
         user_id=job["uid"], session_id=job["sessionId"], files=files,
         kind="expanded" if expanded else "written", local_path=path)

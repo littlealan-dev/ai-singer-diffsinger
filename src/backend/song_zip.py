@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import shutil
 import tempfile
 import zipfile
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ class Build:
     mixes: list[Mix]
     recipe: dict
     score_version: int
+    song_info: dict | None
 
     @property
     def hash(self) -> str:
@@ -137,15 +139,11 @@ async def _current_midi(state, repeats: bool, orchestrator) -> tuple[bytes | Non
     settings = orchestrator._settings
     if settings.backend_use_storage:
         path = state.files.get(INSTRUMENTAL_MIDI_STORAGE_PATH_KEYS[kind])
-        prefix = instrumental_midi_storage_prefix(state.user_id, state.id)
-        if not _under(path, prefix, ".mid"):
+        if not _under(path, instrumental_midi_storage_prefix(state.user_id, state.id), ".mid"):
             raise ValueError("missing_midi")
-        midi = await asyncio.to_thread(storage_client.download_bytes, settings.storage_bucket, path)
-    else:
-        saved = Path(state.files[local_key])
-        path = saved if saved.is_absolute() else settings.project_root / saved
-        if not path.resolve().is_relative_to(orchestrator._sessions.session_dir(state.id).resolve()):
-            raise ValueError("missing_midi")
+    job = {"uid": state.user_id, "sessionId": state.id, "choices": {"repeats": repeats}}
+    with tempfile.TemporaryDirectory(prefix="song-zip-midi-") as scratch:
+        path = await package._midi(job, {"files": state.files}, orchestrator, private_dir=Path(scratch))
         midi = await asyncio.to_thread(path.read_bytes)
     return midi, package.track_sounds(score)
 
@@ -260,7 +258,7 @@ async def _build_inputs(db, state, repeats: bool, source_tracks: dict, recipe: d
               and bool((job.get("choices") or {}).get("repeats")) == repeats]
     mixes = await asyncio.to_thread(_plan, db, state, orchestrator, manifest, sources, legacy)
     return Build(_json(manifest), title, readme, sources, midi, sounds, mixes,
-                 recipe, state.current_score_version)
+                 recipe, state.current_score_version, state.song_info)
 
 
 async def _prepare(session_id: str, uid: str, orchestrator) -> tuple[str | None, Build | None]:
@@ -391,7 +389,15 @@ def _shortcut(build: Build, orchestrator) -> str | None:
     path = recipe["package"].get("zipPath")
     if not _under(path, _legacy_dir(orchestrator, recipe) + "/", ".zip"):
         return None
-    if Path(path).name != f"{build.title} - Sing All.zip":
+    legacy_title = recipe.get("title") or package._safe_name(None)
+    if (Path(path).name != f"{build.title} - Sing All.zip"
+            or package._safe_name(legacy_title) != build.title):
+        return None
+    legacy_takes = [package._package_take(item, row, choices.get("verse", ""))
+                    for item, row in _done_takes(recipe)]
+    candidate = package._package_readme(
+        legacy_title, build.song_info, choices["mode"], manifest["repeats"], legacy_takes)
+    if candidate != build.readme:
         return None
     return path if _legacy_archive_matches(path, build, orchestrator) else None
 
@@ -456,7 +462,13 @@ async def _upload(path: Path, key: str, content_type: str, settings) -> None:
         def copy():
             target = Path(key)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(path.read_bytes())
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as handle:
+                temporary = Path(handle.name)
+            try:
+                shutil.copyfile(path, temporary)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
 
         await asyncio.to_thread(copy)
 
