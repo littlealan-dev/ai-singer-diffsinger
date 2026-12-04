@@ -1,5 +1,6 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { firebaseIdToken, signInAsE2EUser } from "../auth";
 
@@ -242,6 +243,14 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   expect(mutedVocals.every((vocal: { volume?: number }) => vocal.volume === undefined)).toBe(true);
   expect(mutedVocals.find((vocal: { key: string }) => vocal.key === twoVocals[1].key).muted).toBe(true);
 
+  // A new title requires repacking the current Song ZIP, even when its
+  // audio mixes are reusable. This exercises the real worker and polling.
+  const rename = await request.patch(`${API_BASE}/songs/${songId}`, {
+    headers: { Authorization: `Bearer ${await firebaseIdToken(page)}` },
+    data: { title: "Song ZIP practice" },
+  });
+  expect(rename.ok()).toBe(true);
+
   const barButton = page.locator(".score-zoom-group").getByTestId("sing-all-download");
   const cardButton = card(page).getByTestId("sing-all-download");
   await expect(barButton).toHaveText("Download Zip (3 cr)");
@@ -254,6 +263,7 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   expect(changedResponse.request().postDataJSON()).toEqual({ manifest_hash: displayedManifest, credits: 3 });
   expect(changedResponse.status()).toBe(409);
   const changedQuote = (await changedResponse.json()).quote;
+  expect(changedQuote.state).toBe("quote");
   await expect(card(page)).toContainText("The price changed. Click again to download.");
   const updatedLabel = changedQuote.credits ? `Download Zip (${changedQuote.credits} cr)` : "Download Zip";
   await expect(cardButton).toHaveText(updatedLabel);
@@ -265,10 +275,12 @@ test("Sing All runs from the chat button to its receipt, with every response in 
     new URL(response.url()).pathname.endsWith("/download"));
   const fileDownload = page.waitForEvent("download");
   const linkResponse = downloadResponse();
+  const startedExport = postResponse();
   await barButton.click({ timeout: 15_000 });
   await expect(barButton).toBeDisabled();
   await expect(cardButton).toHaveText("Preparing…");
   releaseStart();
+  expect((await startedExport).status()).toBe(202);
   const link = await (await linkResponse).json();
   expect(link.file_name).toMatch(/ - Sing All\.zip$/);
   const zipPath = test.info().outputPath("sing-all.zip");
@@ -286,11 +298,14 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   await expect(cardButton).toHaveText("Download Zip");
   const cached = postResponse();
   const again = page.waitForEvent("download");
+  const againLink = downloadResponse();
   await cardButton.click({ timeout: 15_000 });
   const joined = await cached;
   expect(joined.status()).toBe(200);
   expect(await joined.json()).toMatchObject({ state: "ready", credits: 0, export_id: changedQuote.export_id });
-  expect((await again).suggestedFilename()).toBe(link.file_name);
+  expect(await (await againLink).json()).toMatchObject({ file_name: link.file_name });
+  const reusedPath = await (await again).path();
+  expect(await readFile(reusedPath)).toEqual(await readFile(zipPath));
   await page.unroute(zipApi, interceptZip);
   expect((await api(page, request, "/sing-all/active")).job).toBeNull();
 
