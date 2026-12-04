@@ -2227,7 +2227,7 @@ export default function MainApp() {
   // Goes up whenever the mix on screen is, by definition, the saved one: a
   // Song was just opened, or its score was just replaced.
   const [mixBaselineEpoch, setMixBaselineEpoch] = useState(0);
-  const vocalVolumeEditsRef = useRef(new Map<string, number>());
+  const vocalVolumeEditsRef = useRef(new Map<string, { revision: number; pending: boolean }>());
   const vocalVolumeRevisionRef = useRef(0);
   const mixSaveRef = useRef<MixSaveState>({
     epoch: -1,
@@ -3293,7 +3293,7 @@ export default function MainApp() {
 
   const updateMultiTrackVolume = useCallback((trackKey: string, volume: number) => {
     const normalized = Math.max(0, Math.min(1.2, volume));
-    vocalVolumeEditsRef.current.set(trackKey, ++vocalVolumeRevisionRef.current);
+    vocalVolumeEditsRef.current.set(trackKey, { revision: ++vocalVolumeRevisionRef.current, pending: true });
     setMultiTrackAudioTracks((current) =>
       current.map((track) => (track.key === trackKey ? { ...track, volume: normalized } : track))
     );
@@ -3680,7 +3680,8 @@ export default function MainApp() {
     const sentEdits = new Map<string, number>();
     const vocals = pending.body.vocals.map(({ volume, ...vocal }) => {
       const revision = pending.volumeEdits.get(vocal.key);
-      if (revision === undefined || edits.get(vocal.key) !== revision || volume === undefined) {
+      const edit = edits.get(vocal.key);
+      if (revision === undefined || !edit?.pending || edit.revision !== revision || volume === undefined) {
         return vocal;
       }
       sentEdits.set(vocal.key, revision);
@@ -3695,7 +3696,8 @@ export default function MainApp() {
         if (state.songId === pending.songId && state.epoch === pending.epoch) {
           state.saved = pending.signature;
           sentEdits.forEach((revision, key) => {
-            if (edits.get(key) === revision) edits.delete(key);
+            const edit = edits.get(key);
+            if (edit?.revision === revision) edit.pending = false;
           });
         }
       })
@@ -3739,18 +3741,21 @@ export default function MainApp() {
       return;
     }
     const volumeEdits = new Map<string, number>();
-    const mix: Omit<PlayerMixRequest, "score_id"> = JSON.parse(mixSignature);
     const editedVolumes = new Map<string, number>();
     for (const track of multiTrackAudioTracks) {
-      const revision = vocalVolumeEditsRef.current.get(track.key);
-      if (revision !== undefined) {
-        volumeEdits.set(track.key, revision);
+      const edit = vocalVolumeEditsRef.current.get(track.key);
+      if (edit?.pending) {
+        volumeEdits.set(track.key, edit.revision);
         editedVolumes.set(track.key, track.volume);
       }
     }
     if (state.structure !== structure) {
       // A new take or freshly built instrument rows, not a change by the user.
       state.structure = structure;
+      const keys = new Set(multiTrackAudioTracks.map((track) => track.key));
+      for (const key of vocalVolumeEditsRef.current.keys()) {
+        if (!keys.has(key)) vocalVolumeEditsRef.current.delete(key);
+      }
       if (!state.pending && !volumeEdits.size) {
         state.saved = mixSignature;
         return;
@@ -3762,6 +3767,7 @@ export default function MainApp() {
     }
     const scoreId = activeScoreIdRef.current;
     if (!scoreId) return;
+    const mix: Omit<PlayerMixRequest, "score_id"> = JSON.parse(mixSignature);
     state.pending = {
       songId,
       epoch: mixBaselineEpoch,
@@ -4522,6 +4528,9 @@ export default function MainApp() {
     const landed = [...ids].filter((id) => !previous.ids.has(id));
     if (!landed.length) return;
     const generation = workspaceGenerationRef.current;
+    const revision = vocalVolumeRevisionRef.current;
+    const pendingAtReload = new Set([...vocalVolumeEditsRef.current]
+      .filter(([, edit]) => edit.pending).map(([key]) => key));
     let cancelled = false;
     void (async () => {
       // A completed job can be visible just before its take is recorded.
@@ -4534,8 +4543,9 @@ export default function MainApp() {
           if (landed.every((id) => byJob.has(id))) {
             setMultiTrackAudioTracks((tracks) => tracks.map((track) => {
               const saved = byJob.get(track.sourceJobId);
+              const edit = vocalVolumeEditsRef.current.get(track.key);
               if (!saved || track.key !== saved.key || track.volume === saved.volume ||
-                  vocalVolumeEditsRef.current.has(track.key)) return track;
+                  pendingAtReload.has(track.key) || (edit?.revision ?? 0) > revision) return track;
               return { ...track, volume: saved.volume };
             }));
             return;
