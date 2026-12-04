@@ -12,6 +12,8 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from random import uniform
+from time import sleep
 from typing import Any
 
 from google.api_core.exceptions import Aborted, AlreadyExists, FailedPrecondition, GoogleAPICallError
@@ -347,9 +349,22 @@ async def quote(session_id: str, uid: str, orchestrator) -> dict:
     return summary
 
 
+def _retry_credit_transaction(run):
+    # The credit primitives return infra_error after Firestore exhausts its
+    # transaction retries. Back off independently so competing requests do
+    # not immediately repeat the same lock contention. The guard controls
+    # every attempt, including retries after an unknown commit outcome.
+    for maximum in (0.2, 0.4, 0.8):
+        result = run()
+        if result.status != "infra_error":
+            return result
+        sleep(uniform(maximum / 4, maximum))
+    return run()
+
+
 def _same_export(record: dict, expected: dict) -> bool:
     return (_belongs(record, expected["sessionId"], expected["uid"])
-            and record["manifestHash"] == expected["manifestHash"])
+            and record.get("manifestHash") == expected["manifestHash"])
 
 
 @dataclass(frozen=True)
@@ -404,27 +419,25 @@ def _start_record(db, ref, export_id: str, record: dict, old: dict | None) -> tu
     current = {**record, "attempt": attempt, "downloads": (old or {}).get("downloads", 0),
                "reservationId": reservation_id}
     guard = _StartExport(ref, current)
+    reserve_failed = False
     if reservation_id is None:
         if _start_free_export(db, guard):
             return current, True, None
     else:
         item = ReservationItem(reservation_id, amount, ("mixes",), job_kind="song_zip")
-        result = reserve_credits_for_items(
-            record["uid"], [item], guard=guard, session_id=record["sessionId"])
+        result = _retry_credit_transaction(lambda: reserve_credits_for_items(
+            record["uid"], [item], guard=guard, session_id=record["sessionId"]))
         if result.status == "reserved":
             return current, True, None
         if result.status not in {"refused", "infra_error"}:
             code = "not_enough_credits" if result.status == "insufficient_balance" else result.status
             return {}, False, code
-        if result.status == "infra_error":
-            # The credit primitive reports exhausted transaction retries as an
-            # infrastructure error. A concurrent commit may still be joinable.
-            latest = ref.get().to_dict()
-            if not latest or not _same_export(latest, current) or guard.can_start(latest):
-                return {}, False, "infra_error"
+        reserve_failed = result.status == "infra_error"
 
+    # An exhausted accounting transaction can also race a successful commit.
+    # Report the infrastructure error only if there is no winning attempt.
     latest = ref.get().to_dict()
-    if not latest or not _same_export(latest, current):
+    if not latest or not _same_export(latest, current) or (reserve_failed and guard.can_start(latest)):
         return {}, False, "infra_error"
     return latest, False, None
 
@@ -546,11 +559,13 @@ def _finish(db, ref, attempt: dict, fields: dict, indexes: list[tuple[Any, dict]
     if reservation_id:
         if fields["state"] == "ready":
             actual_credits = len(indexes or []) * MIX_CREDITS_PER_FILE
-            result = settle_mixes_reservation(attempt["uid"], reservation_id, actual_credits, guard=guard)
+            result = _retry_credit_transaction(lambda: settle_mixes_reservation(
+                attempt["uid"], reservation_id, actual_credits, guard=guard))
             if result.status not in {"settled", "refused"}:
                 _LOGGER.warning("Song ZIP settlement did not publish the export (%s).", result.status)
         else:
-            result = release_credits(attempt["uid"], reservation_id, guard=guard)
+            result = _retry_credit_transaction(lambda: release_credits(
+                attempt["uid"], reservation_id, guard=guard))
             if result.status not in {"released", "refused"}:
                 _LOGGER.warning("Song ZIP reservation could not be released (%s).", result.status)
         return
