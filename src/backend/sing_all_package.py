@@ -130,11 +130,19 @@ async def _take_wav(child: dict, job: dict, orchestrator: Any, work_dir: Path) -
     return local, data
 
 
+def _midi_key(expanded: bool) -> str:
+    return "instrumental_midi_expanded_path" if expanded else "instrumental_midi_original_path"
+
+
+def _has_instrument_parts(score: dict) -> bool:
+    return any(part.get("eligible")
+               for part in (score.get("performance_midi") or {}).get("instrumental_parts") or [])
+
+
 async def _midi(job: dict, snapshot: dict, orchestrator: Any) -> Path | None:
     files = snapshot.get("files") or {}
     expanded = bool((job.get("choices") or {}).get("repeats"))
-    stored = files.get("instrumental_midi_expanded_path" if expanded
-                       else "instrumental_midi_original_path")
+    stored = files.get(_midi_key(expanded))
     if not isinstance(stored, str) or Path(stored).suffix.lower() not in {".mid", ".midi"}:
         raise ValueError("missing_midi")
     path = orchestrator._sessions.session_dir(job["sessionId"]) / Path(stored).name
@@ -287,10 +295,8 @@ async def run_package(job_id: str, orchestrator: Any) -> None:
         rows = {str(row.get("rowId")): row for row in job.get("rows") or []}
         snapshot = await orchestrator._sessions.get_snapshot(job["sessionId"], job["uid"])
         score = snapshot.get("score_summary") or {}
-        performance = score.get("performance_midi") or {}
         has_instrument_parts = (
-            job.get("instrumentalsAvailable") is not False
-            and any(part.get("eligible") for part in performance.get("instrumental_parts") or [])
+            job.get("instrumentalsAvailable") is not False and _has_instrument_parts(score)
         )
         sounds = track_sounds(score) if has_instrument_parts else []
         title = _safe_name(job.get("title"))
@@ -431,7 +437,13 @@ async def _main() -> None:
     from src.backend.main import app
 
     async with app.router.lifespan_context(app):
-        await run_package(os.environ["SING_ALL_JOB_ID"], app.state.orchestrator)
+        export_id = os.environ.get("SONG_ZIP_EXPORT_ID")
+        if export_id:
+            from src.backend.song_zip import run_song_zip
+
+            await run_song_zip(export_id, app.state.orchestrator)
+        else:
+            await run_package(os.environ["SING_ALL_JOB_ID"], app.state.orchestrator)
 
 
 if __name__ == "__main__":
