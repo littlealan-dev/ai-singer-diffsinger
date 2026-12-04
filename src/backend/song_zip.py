@@ -169,14 +169,26 @@ def _legacy_dir(orchestrator, job: dict) -> str:
 def _legacy_path(plan: PlannedMix, source_ids: tuple[str, ...], legacy: list[dict],
                  orchestrator) -> str | None:
     for job in legacy:
-        inputs = [(item, row) for item, row in _done_takes(job) if item["mode"] == plan.mode
-                  and (plan.kind == "full" or
-                       (row.get("partId") and f"id:{row['partId']}" == plan.part_id))]
-        if sorted(item["childJobId"] for item, _ in inputs) != sorted(source_ids):
+        inputs = [(item, str(row.get("partId") or item["rowId"]))
+                  for item, row in _done_takes(job) if item["mode"] == plan.mode]
+        legacy_part = None
+        if plan.kind == "full":
+            actual_ids = [item["childJobId"] for item, _ in inputs]
+        else:
+            # A legacy row can lack partId, in which case the old package used
+            # rowId for its file metadata. The source job locates that row.
+            legacy_part = next((part for item, part in inputs
+                                if item["childJobId"] in source_ids), None)
+            if not legacy_part:
+                continue
+            if plan.part_id.startswith("id:") and plan.part_id != f"id:{legacy_part}":
+                continue
+            actual_ids = [item["childJobId"] for item, part in inputs if part == legacy_part][:1]
+        if sorted(actual_ids) != sorted(source_ids):
             continue
         kind = f"{plan.kind}_mix"
         for entry in job["package"].get("files") or []:
-            part_matches = plan.kind == "full" or f"id:{entry.get('partId')}" == plan.part_id
+            part_matches = plan.kind == "full" or entry.get("partId") == legacy_part
             if (entry.get("kind") == kind and entry.get("mode") == plan.mode and part_matches):
                 file_name = Path(entry["name"]).name
                 return f"{_legacy_dir(orchestrator, job)}/mixes/{file_name}"
@@ -375,7 +387,7 @@ def _legacy_archive_matches(path: str, build: Build, orchestrator) -> bool:
         return False
 
 
-def _shortcut(build: Build, orchestrator) -> str | None:
+def _shortcut(build: Build, orchestrator) -> tuple[str, list[dict]] | None:
     recipe = build.recipe
     choices = recipe["choices"]
     parent_ids = [item["childJobId"] for item, _ in _done_takes(recipe)]
@@ -399,7 +411,14 @@ def _shortcut(build: Build, orchestrator) -> str | None:
         legacy_title, build.song_info, choices["mode"], manifest["repeats"], legacy_takes)
     if candidate != build.readme:
         return None
-    return path if _legacy_archive_matches(path, build, orchestrator) else None
+    mixes = []
+    for mix in build.mixes:
+        stored = _legacy_path(mix.plan, mix.source_ids, [recipe], orchestrator)
+        if stored is None:
+            return None
+        mixes.append({"fileName": mix.plan.file_name, "identityHash": mix.identity,
+                      "path": stored, "reused": True})
+    return (path, mixes) if _legacy_archive_matches(path, build, orchestrator) else None
 
 
 async def start_or_join(session_id: str, uid: str, manifest_hash: str, credits: int,
@@ -414,7 +433,8 @@ async def start_or_join(session_id: str, uid: str, manifest_hash: str, credits: 
     db = get_firestore_client()
     export_id = current["export_id"]
     ref = _export_ref(db, export_id)
-    legacy_path = await asyncio.to_thread(_shortcut, build, orchestrator)
+    shortcut = await asyncio.to_thread(_shortcut, build, orchestrator)
+    legacy_path, legacy_mixes = shortcut if shortcut else (None, [])
     now = _now()
     # SIG-230: reserve the user's quoted credits before the building transaction.
     record, started = await asyncio.to_thread(_start_record, db, ref, {
@@ -422,7 +442,7 @@ async def start_or_join(session_id: str, uid: str, manifest_hash: str, credits: 
         "state": "ready" if legacy_path else "building", "reservationId": None,
         "credits": current["credits"], "mixesToMake": current["mixes_to_make"],
         "zipPath": legacy_path, "files": build.recipe["package"].get("files") if legacy_path else [],
-        "mixes": [], "error": None, "startedAt": now, "updatedAt": now,
+        "mixes": legacy_mixes, "error": None, "startedAt": now, "updatedAt": now,
         "legacySourceJobId": build.recipe["jobId"] if legacy_path else None,
     })
     if not started or legacy_path:
@@ -601,4 +621,3 @@ async def download(session_id: str, uid: str, export_id: str, orchestrator) -> t
     except GoogleAPICallError:
         _LOGGER.warning("Could not count Song ZIP download.")
     return 200, {"url": url, "file_name": file_name, "expires_at": expires.isoformat()}
-

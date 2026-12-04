@@ -75,7 +75,7 @@ class Workspace:
         return key
 
     def parent(self, take_ids, *, mode="lyrics", mixes="none", state="done",
-               status="completed", repeats=False, version=3):
+               status="completed", repeats=False, version=3, part_ids=True):
         key = uuid4().hex
         take_items, rows = [], []
         for source_id in take_ids:
@@ -109,6 +109,9 @@ class Workspace:
             "package": {"state": state, "files": package_files,
                         "zipPath": str(folder / "Practice - Sing All.zip")},
         }
+        if not part_ids:
+            for row in record["rows"]:
+                row.pop("partId")
         self.db.collection("singAllJobs").document(key).set(record)
         return record
 
@@ -370,11 +373,13 @@ def test_quote_and_post_routes_map_blocked_and_changed_quotes(workspace, monkeyp
 
 def test_quote_filters_out_changed_signatures_and_supports_part_index(workspace):
     w = workspace
+    w.instruments()
     invalid = w.take("Old soprano", "P1")
     w.player["vocals"][0]["takeSignature"] = "original notes"
     w.state.score_summary["parts"] = [{"part_id": "P1", "take_signature": "edited notes"}]
     w.parent([invalid])
     fallback = w.take("Unnumbered bass", "P2")
+    w.parent([fallback], mixes="all", part_ids=False)
     audio_track = w.jobs[fallback]["audioTrack"]
     audio_track.update(part_id=None, part_index=4, key="index:4:lyrics")
     w.player["vocals"].pop()
@@ -384,6 +389,8 @@ def test_quote_filters_out_changed_signatures_and_supports_part_index(workspace)
         quote = await w.quote()
         assert (await w.start(quote))[0] == 202
         record = await w.work(quote)
+        assert quote["credits"] == 0
+        assert all(mix["reused"] for mix in record["mixes"])
         assert json.loads(record["manifest"])["takes"] == [
             {"part_key": "index:4", "mode": "lyrics", "source_job_id": fallback}]
         with zipfile.ZipFile(record["zipPath"]) as archive:
@@ -392,4 +399,3 @@ def test_quote_filters_out_changed_signatures_and_supports_part_index(workspace)
             assert all("Old soprano" not in name for name in archive.namelist())
 
     asyncio.run(scenario())
-
