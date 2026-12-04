@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from google.api_core.exceptions import GoogleAPICallError
+from google.api_core.exceptions import Aborted, AlreadyExists, FailedPrecondition, GoogleAPICallError
 from google.cloud import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
@@ -356,8 +356,17 @@ async def quote(session_id: str, uid: str, orchestrator) -> dict:
 
 def _start_record(db, ref, record: dict) -> tuple[dict, bool]:
     @firestore.transactional
-    def start(txn):
-        old = ref.get(transaction=txn).to_dict()
+    def write(txn, current, update_time):
+        if update_time is None:
+            txn.create(ref, current)
+        else:
+            txn.update(ref, current, db.write_option(last_update_time=update_time))
+
+    # A version precondition arbitrates concurrent starts without taking two
+    # read locks that both need to become write locks on the same record.
+    for _ in range(5):
+        snapshot = ref.get()
+        old = snapshot.to_dict()
         if old and (not _belongs(old, record["sessionId"], record["uid"])
                     or old["manifestHash"] != record["manifestHash"]):
             raise ValueError("export_not_found")
@@ -366,10 +375,16 @@ def _start_record(db, ref, record: dict) -> tuple[dict, bool]:
             return old, False
         current = {**record, "attempt": (old or {}).get("attempt", 0) + 1,
                    "downloads": (old or {}).get("downloads", 0)}
-        txn.set(ref, current)
+        try:
+            write(db.transaction(), current, snapshot.update_time)
+        except (AlreadyExists, FailedPrecondition):
+            continue
+        except ValueError as exc:
+            if isinstance(exc.__cause__, Aborted):
+                continue
+            raise
         return current, True
-
-    return start(db.transaction())
+    raise RuntimeError("Could not start Song ZIP export after concurrent writes.")
 
 
 def _legacy_archive_matches(path: str, build: Build, orchestrator) -> bool:
