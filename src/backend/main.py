@@ -42,7 +42,7 @@ from src.backend.orchestrator import (
     SynthesisChatResponse,
     _job_progress_url,
 )
-from src.backend import songs
+from src.backend import song_zip, songs
 from src.backend.audio_mix import MixTrackSource, get_audio_duration_seconds, render_mix_to_wav
 from src.backend.job_store import JobStore, build_progress_payload
 from src.backend.job_dispatch import (
@@ -417,6 +417,11 @@ class ChatRequest(BaseModel):
         default=None,
         pattern=r"^[a-z]{2,3}(?:-[a-z0-9]+)*$",
     )
+
+
+class SongZipRequest(BaseModel):
+    manifest_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+    credits: int = Field(ge=0, strict=True)
 
 
 class SingAllQuoteRequest(BaseModel):
@@ -908,6 +913,47 @@ def create_app() -> FastAPI:
         rows = await sessions.list_songs(user_id, max(1, min(int(limit), 200)))
         return {"songs": await _with_song_status(request.app.state.job_store, rows)}
 
+    def build_song_player(request, session_id, user_id, state, player, session_jobs):
+        player_payload = songs.player_response(player, score_id=state.score_id)
+        tracks = list(songs.usable_vocals(
+            player,
+            score_id=state.score_id,
+            score_summary=state.score_summary,
+            jobs_by_id=dict(session_jobs),
+        ))
+        for track, job in tracks:
+            job_id = str(track.get("sourceJobId"))
+            # The same signing, and the same audio path check, as the job's own progress.
+            signed = _build_signed_progress_payload(request, job_id=job_id, data=job, user_id=user_id)
+            if not signed.get("audio_url"):
+                continue
+            player_payload["vocals"].append({
+                **songs.vocal_response(track),
+                "audio_url": signed["audio_url"],
+                "progress_url": _job_progress_url(session_id, job_id),
+            })
+        return player_payload, tracks
+
+    @app.get("/songs/{session_id}/player")
+    async def get_song_player(session_id: str, request: Request) -> Any:
+        """Reload the owner's player without loading chat or the score file."""
+        sessions: SessionStore = request.app.state.sessions
+        user_id = await _get_user_id_or_401(request)
+        try:
+            state = await sessions.get_session(session_id, user_id)
+            if state.song() is None:
+                raise KeyError(session_id)
+            player = await sessions.get_player(session_id, user_id)
+        except (KeyError, PermissionError):
+            return _song_error(404, "song_not_found", "song.not_found")
+        job_ids = [str(track["sourceJobId"]) for track in (player or {}).get("vocals") or []
+                   if track.get("sourceJobId")]
+        jobs = await asyncio.to_thread(request.app.state.job_store.get_jobs, job_ids)
+        owned_jobs = ((key, job) for key, job in jobs.items()
+                      if job.get("userId") == user_id and job.get("sessionId") == session_id)
+        payload, _ = build_song_player(request, session_id, user_id, state, player, owned_jobs)
+        return payload
+
     @app.get("/songs/{session_id}/workspace")
     async def get_song_workspace(session_id: str, request: Request) -> Any:
         """Everything needed to open a Song: chat, score, jobs and player."""
@@ -942,25 +988,7 @@ def create_app() -> FastAPI:
             for job_id, data in songs.workspace_jobs(session_jobs)
             if not data.get("parentJobId")
         ]
-        player_payload = songs.player_response(player, score_id=state.score_id)
-        # A list, not the generator: the tracks are read twice, for the player and the voices.
-        tracks = list(songs.usable_vocals(
-            player,
-            score_id=state.score_id,
-            score_summary=state.score_summary,
-            jobs_by_id=dict(session_jobs),
-        ))
-        for track, job in tracks:
-            job_id = str(track.get("sourceJobId"))
-            # The same signing, and the same audio path check, as the job's own progress.
-            signed = _build_signed_progress_payload(request, job_id=job_id, data=job, user_id=user_id)
-            if not signed.get("audio_url"):
-                continue
-            player_payload["vocals"].append({
-                **songs.vocal_response(track),
-                "audio_url": signed["audio_url"],
-                "progress_url": _job_progress_url(session_id, job_id),
-            })
+        player_payload, tracks = build_song_player(request, session_id, user_id, state, player, session_jobs)
         song["info"] = songs.song_info_response(
             state.song_info, title=state.title,
             voices=songs.voice_names(track for track, _ in tracks),
@@ -978,6 +1006,50 @@ def create_app() -> FastAPI:
             "jobs": jobs,
             "player": player_payload,
         }
+
+    @app.get("/songs/{session_id}/zip")
+    async def get_song_zip(session_id: str, request: Request) -> Any:
+        uid = await _get_user_id_or_401(request)
+        try:
+            return await song_zip.quote(session_id, uid, request.app.state.orchestrator)
+        except (KeyError, PermissionError):
+            return _song_error(404, "song_not_found", "song.not_found")
+
+    @app.post("/songs/{session_id}/zip")
+    async def start_song_zip(session_id: str, payload: SongZipRequest, request: Request) -> Response:
+        uid = await _get_user_id_or_401(request)
+        try:
+            status, quote = await song_zip.start_or_join(
+                session_id, uid, payload.manifest_hash, payload.credits, request.app.state.orchestrator)
+        except (KeyError, PermissionError):
+            return _song_error(404, "song_not_found", "song.not_found")
+        if status != 409:
+            return JSONResponse(status_code=status, content=quote)
+        code = quote.get("code")
+        if code:
+            message_key = ("song_zip.not_enough_credits" if code == "not_enough_credits"
+                           else "song_zip.reservation_failed")
+            return _song_error(409, code, message_key)
+        code = quote["blocked"]
+        if code:
+            return _song_error(409, code, f"song_zip.{code}")
+        return JSONResponse(status_code=409, content={
+            "code": "quote_changed", "message": backend_message("song_zip.quote_changed"),
+            "quote": quote,
+        })
+
+    @app.get("/songs/{session_id}/zip/{export_id}/download")
+    async def download_song_zip(session_id: str, export_id: str, request: Request) -> Any:
+        uid = await _get_user_id_or_401(request)
+        try:
+            status, result = await song_zip.download(
+                session_id, uid, export_id, request.app.state.orchestrator)
+        except (KeyError, PermissionError):
+            return _song_error(404, "song_not_found", "song.not_found")
+        if status != 200:
+            code = result["code"]
+            return _song_error(status, code, f"song_zip.{code}")
+        return result
 
     @app.get("/songs/{session_id}/thumbnail.png")
     async def get_song_thumbnail(session_id: str, request: Request, size: str = "small") -> Response:
