@@ -3,7 +3,6 @@ import clsx from "clsx";
 import {
   ApiError,
   answerSingAllDecision,
-  fetchSingAllDownload,
   fetchSingAllRetryQuote,
   isSingAllQuote,
   requestSingAllQuote,
@@ -23,7 +22,7 @@ import {
 import {
   singAllCardOpen, singAllDecision, singAllQuoteChanged, singAllQuoteShown, singAllRetryStart,
   singAllStart, singAllStartRefused, singAllTopupClick, singAllUpgradeClick,
-  singAllZipDownload, singAllZipDownloadFailed, type SingAllQuoteField,
+  type SingAllQuoteField,
 } from "../analytics";
 import type { BillingPlanKey } from "../billing/plans";
 import "./SingAllCard.css";
@@ -50,6 +49,8 @@ type SingAllCardProps = {
   demoSong: boolean;
   // Changes when the owner's plan or available credits change, e.g. "plus:42".
   billingKey?: string;
+  zipDownload: SongZipButtonState;
+  onZipDownload: () => void;
   // Step 6: a decision or retry answered with fresh progress, a retry started, a job opened by id.
   onJobUpdated?: (job: SingAllProgress) => void;
   onRetryStarted?: (job: SingAllProgress) => void;
@@ -1244,49 +1245,40 @@ function RetryPanel({
   );
 }
 
-/** The job's zip: on its card, and in the score bar for the Song's latest zip. */
-export function SingAllDownloadButton({ jobId, compact = false }: { jobId: string; compact?: boolean }) {
-  const [downloading, setDownloading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+export type SongZipButtonState = {
+  hidden: boolean;
+  label: string;
+  disabled: boolean;
+  message: string | null;
+};
 
-  const download = async () => {
-    setDownloading(true);
-    setError(null);
-    try {
-      const { url } = await fetchSingAllDownload(jobId);
-      singAllZipDownload(compact ? "score_bar" : "card");
-      window.location.assign(url);
-    } catch (err) {
-      const code = err instanceof ApiError ? err.code : undefined;
-      singAllZipDownloadFailed(code);
-      setError(
-        code === "zip_unavailable" || code === "job_not_found"
-          ? "The zip isn't available."
-          : "Couldn't get the zip. Try again."
-      );
-    } finally {
-      setDownloading(false);
-    }
-  };
-
+export function SingAllDownloadButton({
+  state,
+  onClick,
+  compact = false,
+}: {
+  state: SongZipButtonState;
+  onClick: () => void;
+  compact?: boolean;
+}) {
+  if (state.hidden) return null;
   const button = (
     <button
       type="button"
       className="selection-send"
       data-testid="sing-all-download"
       data-tour={compact ? "sing-all-zip" : undefined}
-      disabled={downloading}
-      // The score bar has no room for a message line; the reason shows on hover there.
-      title={compact ? error ?? undefined : undefined}
-      onClick={() => void download()}
+      disabled={state.disabled}
+      title={compact ? state.message ?? undefined : undefined}
+      onClick={onClick}
     >
-      {downloading ? "Preparing…" : "Download zip"}
+      {state.label}
     </button>
   );
   if (compact) return button;
   return (
     <>
-      {error ? <p className="sing-all-warning">{error}</p> : <span />}
+      {state.message ? <p className="sing-all-warning">{state.message}</p> : <span />}
       {button}
     </>
   );
@@ -1303,6 +1295,8 @@ function SingAllJobView({
   onJobUpdated,
   onRetryStarted,
   onOpenJob,
+  zipDownload,
+  onZipDownload,
 }: SingAllCardProps & { jobId: string }) {
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -1524,7 +1518,7 @@ function SingAllJobView({
           )}
           {pack?.state === "done" && (
             <div className="sing-all-actions">
-              <SingAllDownloadButton jobId={job.jobId} />
+              <SingAllDownloadButton state={zipDownload} onClick={onZipDownload} />
             </div>
           )}
           {job.retriedBy ? (
