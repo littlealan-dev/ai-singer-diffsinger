@@ -908,6 +908,47 @@ def create_app() -> FastAPI:
         rows = await sessions.list_songs(user_id, max(1, min(int(limit), 200)))
         return {"songs": await _with_song_status(request.app.state.job_store, rows)}
 
+    def build_song_player(request, session_id, user_id, state, player, session_jobs):
+        player_payload = songs.player_response(player, score_id=state.score_id)
+        tracks = list(songs.usable_vocals(
+            player,
+            score_id=state.score_id,
+            score_summary=state.score_summary,
+            jobs_by_id=dict(session_jobs),
+        ))
+        for track, job in tracks:
+            job_id = str(track.get("sourceJobId"))
+            # The same signing, and the same audio path check, as the job's own progress.
+            signed = _build_signed_progress_payload(request, job_id=job_id, data=job, user_id=user_id)
+            if not signed.get("audio_url"):
+                continue
+            player_payload["vocals"].append({
+                **songs.vocal_response(track),
+                "audio_url": signed["audio_url"],
+                "progress_url": _job_progress_url(session_id, job_id),
+            })
+        return player_payload, tracks
+
+    @app.get("/songs/{session_id}/player")
+    async def get_song_player(session_id: str, request: Request) -> Any:
+        """Reload the owner's player without loading chat or the score file."""
+        sessions: SessionStore = request.app.state.sessions
+        user_id = await _get_user_id_or_401(request)
+        try:
+            state = await sessions.get_session(session_id, user_id)
+            if state.song() is None:
+                raise KeyError(session_id)
+            player = await sessions.get_player(session_id, user_id)
+        except (KeyError, PermissionError):
+            return _song_error(404, "song_not_found", "song.not_found")
+        job_ids = [str(track["sourceJobId"]) for track in (player or {}).get("vocals") or []
+                   if track.get("sourceJobId")]
+        jobs = await asyncio.to_thread(request.app.state.job_store.get_jobs, job_ids)
+        owned_jobs = ((key, job) for key, job in jobs.items()
+                      if job.get("userId") == user_id and job.get("sessionId") == session_id)
+        payload, _ = build_song_player(request, session_id, user_id, state, player, owned_jobs)
+        return payload
+
     @app.get("/songs/{session_id}/workspace")
     async def get_song_workspace(session_id: str, request: Request) -> Any:
         """Everything needed to open a Song: chat, score, jobs and player."""
@@ -942,25 +983,7 @@ def create_app() -> FastAPI:
             for job_id, data in songs.workspace_jobs(session_jobs)
             if not data.get("parentJobId")
         ]
-        player_payload = songs.player_response(player, score_id=state.score_id)
-        # A list, not the generator: the tracks are read twice, for the player and the voices.
-        tracks = list(songs.usable_vocals(
-            player,
-            score_id=state.score_id,
-            score_summary=state.score_summary,
-            jobs_by_id=dict(session_jobs),
-        ))
-        for track, job in tracks:
-            job_id = str(track.get("sourceJobId"))
-            # The same signing, and the same audio path check, as the job's own progress.
-            signed = _build_signed_progress_payload(request, job_id=job_id, data=job, user_id=user_id)
-            if not signed.get("audio_url"):
-                continue
-            player_payload["vocals"].append({
-                **songs.vocal_response(track),
-                "audio_url": signed["audio_url"],
-                "progress_url": _job_progress_url(session_id, job_id),
-            })
+        player_payload, tracks = build_song_player(request, session_id, user_id, state, player, session_jobs)
         song["info"] = songs.song_info_response(
             state.song_info, title=state.title,
             voices=songs.voice_names(track for track, _ in tracks),
