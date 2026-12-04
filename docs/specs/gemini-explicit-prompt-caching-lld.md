@@ -442,6 +442,12 @@ Add settings:
 
 - `BACKEND_BUILD_ID`
 - `GEMINI_PROMPT_CACHE_ENABLED` default `true` in prod, `false` in dev
+
+  > **2026-12-04: caching was turned off in `env/prod.env` and `env/dev.env`** (`GEMINI_PROMPT_CACHE_ENABLED=false`). The code default above is unchanged. Each cache is stored for every hour it exists, whether or not it is used. On Gemini 3.1 Flash-Lite, storage costs $1.00 per 1M tokens per hour. Input costs $0.25 per 1M tokens normally and $0.025 when cached. A cache therefore pays for itself only above about 4.4 calls per hour (about 107 per day), whatever its size.
+  >
+  > In the week to 2026-12-04, prod held 6 Flash-Lite caches (68,369 tokens) for about 93 calls a day. The busiest cache had 60 calls a day. Storage cost about $1.64 a day, while the cached-input discount saved about $0.30.
+  >
+  > Turn caching back on only when a single prompt passes about 107 calls a day, and with a TTL that lapses when the prompt is idle.
 - `GEMINI_PROMPT_CACHE_TTL_DAYS` default `3650`
 - optional `GEMINI_PROMPT_CACHE_TTL_MINUTES` overrides the day setting when set; dev sets it to `30`
 - optional `GEMINI_PROMPT_CACHE_DELETE_STALE` default `true`
