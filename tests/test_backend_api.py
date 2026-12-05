@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from fastapi import HTTPException
@@ -512,6 +512,47 @@ class _QuoteThenSynthesizeClient:
         )
 
 
+def _render_dummy_take(test_client, app, monkeypatch, session_id):
+    """Render the uploaded score's one part with the Dummy voicebank, as a user would.
+
+    The fake parse_score part has no notes or lyrics, so give it a length to
+    price and one verse, and treat it as ready to sing: these renders test the
+    audio files a take produces, not pricing or the lyric rules. Then quote on
+    one turn, confirm on the next, and wait for the finished job.
+    """
+    verse = {"id": "lyr_1", "number": "1", "name": "Verse 1"}
+    snapshot = asyncio.run(app.state.sessions.get_snapshot(session_id, "test-user"))
+    score_summary = dict(snapshot["score_summary"])
+    score_summary["duration_seconds"] = 10.0
+    score_summary["parts"] = [
+        {**part, "lyric_selections": [verse]} for part in score_summary["parts"]
+    ]
+    # Already the selected verse, so quoting it does not reparse the score.
+    score = {**snapshot["current_score"]["score"], "selected_lyric_selection": verse}
+    asyncio.run(app.state.sessions.set_score(session_id, score, summary=score_summary))
+    monkeypatch.setattr(
+        "src.backend.orchestrator.synthesize_preflight_action_required",
+        lambda score, part_index: None,
+    )
+    llm_client = _QuoteThenSynthesizeClient(
+        {"part_index": 0, "voicebank": "Dummy", "lyric_selection": verse}
+    )
+    app.state.llm_client = llm_client
+    app.state.orchestrator._llm_client = llm_client
+    quote_response = test_client.post(
+        f"/sessions/{session_id}/chat", json={"message": "sing it"}
+    )
+    assert quote_response.status_code == 200
+    assert quote_response.json()["type"] != "chat_progress"
+    response = test_client.post(
+        f"/sessions/{session_id}/chat", json={"message": "yes, go ahead"}
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["type"] == "chat_progress"
+    return _wait_for_progress(test_client, payload["progress_url"])
+
+
 class _RecordingQuoteClient(_QuoteThenSynthesizeClient):
     """Also records each tool result the model receives, such as the quote."""
 
@@ -707,6 +748,22 @@ def _prepare_app(monkeypatch, overrides=None):
     monkeypatch.setattr(
         "src.backend.session.download_bytes",
         lambda bucket, storage_path: fake_score_storage[storage_path],
+    )
+    # Upload makes the Song's thumbnail. With storage on, keep it in memory
+    # rather than uploading it to the real bucket.
+    import src.backend.share_serving as share_serving
+    from src.backend.score_thumbnail import thumbnail_object_path
+
+    real_store_thumbnail = share_serving.store_thumbnail
+
+    def _fake_store_thumbnail(settings, session_dir, session_id, version, large, small):
+        if not settings.backend_use_storage:
+            return real_store_thumbnail(settings, session_dir, session_id, version, large, small)
+        for size, data in (("large", large), ("small", small)):
+            fake_score_storage[thumbnail_object_path(session_id, version, size)] = data
+
+    monkeypatch.setattr(
+        "src.backend.share_serving.store_thumbnail", _fake_store_thumbnail
     )
     monkeypatch.setattr("src.backend.orchestrator.upload_file", lambda *_, **__: None)
     monkeypatch.setattr("src.backend.orchestrator.copy_blob", lambda *_, **__: None)
@@ -911,6 +968,20 @@ def _create_session(test_client):
     payload = response.json()
     assert "session_id" in payload
     return payload["session_id"]
+
+
+def _signed_audio_url(app, session_id, file_name, resource_path):
+    """A playback URL signed for one stored file, as a finished render hands out."""
+    token = issue_playback_token(
+        _load_playback_token_secret(app.state.settings),
+        user_id="test-user",
+        session_id=session_id,
+        file_name=file_name,
+        ttl_seconds=300,
+        resource_path=resource_path,
+    )
+    query = urlencode({"file": file_name, "playback_token": token})
+    return f"/sessions/{session_id}/audio?{query}"
 
 
 def test_healthz_is_lightweight(client):
@@ -9222,37 +9293,26 @@ def test_audio_playback_token_rejects_tampering(client):
     indirect=True,
 )
 def test_storage_backed_audio_uses_signed_resource_identity(client_with_env):
+    """A playback link keeps serving the take it was signed for after a newer render."""
     test_client, app = client_with_env
     session_id = _create_session(test_client)
     _upload_score(test_client, session_id)
-    llm_client = StaticLlmClient(
-        response_text=(
-            '{"tool_calls":[{"name":"synthesize","arguments":{"voicebank":"Dummy"}}],'
-            '"final_message":"Rendered.","include_score":true}'
-        )
-    )
-    app.state.llm_client = llm_client
-    app.state.orchestrator._llm_client = llm_client
-    response = test_client.post(
-        f"/sessions/{session_id}/chat", json={"message": "render audio"}
-    )
-    assert response.status_code == 200
-    progress_payload = _wait_for_progress(test_client, response.json()["progress_url"])
-    audio_url = progress_payload["audio_url"]
+    signed_path = f"sessions/test-user/{session_id}/jobs/job-1/audio-job-1.mp3"
+    audio_url = _signed_audio_url(app, session_id, "audio-job-1.mp3", signed_path)
+
     original_audio = test_client.get(audio_url)
     assert original_audio.status_code == 200
-    assert original_audio.content.startswith(b"storage:")
-    assert b"/jobs/" in original_audio.content
+    assert original_audio.content == f"storage:{signed_path}".encode("utf-8")
 
-    snapshot = asyncio.run(app.state.sessions.get_snapshot(session_id, "test-user"))
-    current_audio = snapshot["current_audio"]
-    audio_path = app.state.settings.project_root / current_audio["path"]
+    # A newer render becomes the session's current audio.
+    newer_file = app.state.sessions.session_dir(session_id) / "audio-job-2.mp3"
+    newer_file.write_bytes(b"newer")
     asyncio.run(
         app.state.sessions.set_audio(
             session_id,
-            audio_path,
-            current_audio["duration_s"],
-            storage_path="jobs/test-user/other-job/newer.mp3",
+            newer_file,
+            1.0,
+            storage_path=f"sessions/test-user/{session_id}/jobs/job-2/audio-job-2.mp3",
         )
     )
 
@@ -9347,20 +9407,12 @@ def test_storage_backed_audio_download_returns_attachment(client_with_env):
     test_client, app = client_with_env
     session_id = _create_session(test_client)
     _upload_score(test_client, session_id)
-    llm_client = StaticLlmClient(
-        response_text=(
-            '{"tool_calls":[{"name":"synthesize","arguments":{"voicebank":"Dummy"}}],'
-            '"final_message":"Rendered.","include_score":true}'
-        )
+    audio_url = _signed_audio_url(
+        app,
+        session_id,
+        "audio-job-1.mp3",
+        f"sessions/test-user/{session_id}/jobs/job-1/audio-job-1.mp3",
     )
-    app.state.llm_client = llm_client
-    app.state.orchestrator._llm_client = llm_client
-    response = test_client.post(
-        f"/sessions/{session_id}/chat", json={"message": "render audio"}
-    )
-    assert response.status_code == 200
-    progress_payload = _wait_for_progress(test_client, response.json()["progress_url"])
-    audio_url = progress_payload["audio_url"]
     parts = urlsplit(audio_url)
     query = parse_qs(parts.query)
     query["download"] = ["1"]
@@ -13967,25 +14019,11 @@ def test_run_synthesis_job_can_inject_three_release_failures_before_ops_failure(
     [{"BACKEND_AUDIO_FORMAT": "mp3", "BACKEND_DEBUG": "0"}],
     indirect=True,
 )
-def test_chat_audio_outputs_mp3_and_lossless_wav_source(client_with_env):
+def test_chat_audio_outputs_mp3_and_lossless_wav_source(client_with_env, monkeypatch):
     test_client, app = client_with_env
     session_id = _create_session(test_client)
     _upload_score(test_client, session_id)
-    llm_client = StaticLlmClient(
-        response_text=(
-            '{"tool_calls":[{"name":"synthesize","arguments":{"voicebank":"Dummy"}}],'
-            '"final_message":"Rendered.","include_score":true}'
-        )
-    )
-    app.state.llm_client = llm_client
-    app.state.orchestrator._llm_client = llm_client
-    response = test_client.post(
-        f"/sessions/{session_id}/chat", json={"message": "render audio"}
-    )
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["type"] == "chat_progress"
-    progress_payload = _wait_for_progress(test_client, payload["progress_url"])
+    progress_payload = _render_dummy_take(test_client, app, monkeypatch, session_id)
     audio_url = progress_payload.get("audio_url", "")
     file_name = parse_qs(urlsplit(audio_url).query)["file"][0]
     audio_path = app.state.settings.sessions_dir / session_id / file_name
@@ -14008,25 +14046,11 @@ def test_chat_audio_outputs_mp3_and_lossless_wav_source(client_with_env):
     [{"BACKEND_AUDIO_FORMAT": "mp3", "BACKEND_DEBUG": "1"}],
     indirect=True,
 )
-def test_chat_audio_lossless_wav_source_is_not_debug_gated(client_with_env):
+def test_chat_audio_lossless_wav_source_is_not_debug_gated(client_with_env, monkeypatch):
     test_client, app = client_with_env
     session_id = _create_session(test_client)
     _upload_score(test_client, session_id)
-    llm_client = StaticLlmClient(
-        response_text=(
-            '{"tool_calls":[{"name":"synthesize","arguments":{"voicebank":"Dummy"}}],'
-            '"final_message":"Rendered.","include_score":true}'
-        )
-    )
-    app.state.llm_client = llm_client
-    app.state.orchestrator._llm_client = llm_client
-    response = test_client.post(
-        f"/sessions/{session_id}/chat", json={"message": "render audio"}
-    )
-    assert response.status_code == 200
-    payload = response.json()
-    assert payload["type"] == "chat_progress"
-    progress_payload = _wait_for_progress(test_client, payload["progress_url"])
+    progress_payload = _render_dummy_take(test_client, app, monkeypatch, session_id)
     audio_url = progress_payload.get("audio_url", "")
     file_name = parse_qs(urlsplit(audio_url).query)["file"][0]
     audio_path = app.state.settings.sessions_dir / session_id / file_name
