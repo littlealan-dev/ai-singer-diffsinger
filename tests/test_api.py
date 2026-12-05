@@ -410,46 +410,23 @@ class TestLinguisticLanguageMapSelection(unittest.TestCase):
             resolved = _find_dictionary(root, language="zh-yue")
             self.assertEqual(resolved, yue.resolve())
 
-    def test_preprocess_ready_with_warnings(self):
-        """Propagation with 90% coverage should return ready_with_warnings."""
-        notes = []
-        for idx in range(10):
-            notes.append(
-                {
-                    "offset_beats": float(idx),
-                    "duration_beats": 1.0,
-                    "pitch_midi": 64.0,
-                    "lyric": f"L{idx}" if idx < 9 else None,
-                    "syllabic": "single",
-                    "lyric_is_extended": False,
-                    "is_rest": False,
-                    "voice": "1",
-                    "measure_number": 1,
-                }
-            )
-            notes.append(
-                {
-                    "offset_beats": float(idx),
-                    "duration_beats": 1.0,
-                    "pitch_midi": 55.0,
-                    "lyric": None,
-                    "syllabic": None,
-                    "lyric_is_extended": False,
-                    "is_rest": False,
-                    "voice": "2",
-                    "measure_number": 1,
-                }
-            )
-        score = {
-            "parts": [
-                {
-                    "part_id": "P1",
-                    "part_name": "SOPRANO ALTO",
-                    "notes": notes,
-                }
-            ]
+    @staticmethod
+    def _note(offset, duration, pitch, lyric, voice):
+        return {
+            "offset_beats": offset,
+            "duration_beats": duration,
+            "pitch_midi": pitch,
+            "lyric": lyric,
+            "syllabic": "single" if lyric else None,
+            "lyric_is_extended": False,
+            "is_rest": False,
+            "voice": voice,
+            "measure_number": 1,
         }
-        result = preprocess_voice_parts(
+
+    def _propagate_soprano_words_to_alto(self, notes):
+        score = {"parts": [{"part_id": "P1", "part_name": "SOPRANO ALTO", "notes": notes}]}
+        return preprocess_voice_parts(
             score,
             part_index=0,
             voice_part_id="alto",
@@ -457,7 +434,39 @@ class TestLinguisticLanguageMapSelection(unittest.TestCase):
             source_part_index=0,
             source_voice_part_id="soprano",
         )
+
+    def test_preprocess_ready_with_warnings(self):
+        """A printed word the copy misses (10 of 11 notes worded) gives ready_with_warnings."""
+        notes = []
+        for idx in range(10):
+            notes.append(self._note(float(idx), 1.0, 64.0, f"L{idx}", "1"))
+            if idx < 9:
+                notes.append(self._note(float(idx), 1.0, 55.0, None, "2"))
+        # Alto splits beat 9 in two; the second half sounds under the soprano's printed
+        # word "L9" but starts on no soprano onset, so the copy leaves it without a word.
+        notes.append(self._note(9.0, 0.5, 55.0, None, "2"))
+        notes.append(self._note(9.5, 0.5, 57.0, None, "2"))
+
+        result = self._propagate_soprano_words_to_alto(notes)
+
         self.assertEqual(result.get("status"), "ready_with_warnings")
+        self.assertEqual(result["validation"]["missing_lyric_sung_note_count"], 1)
+        self.assertEqual(result["validation"]["no_printed_words_ranges"], [])
+
+    def test_preprocess_note_without_printed_word_is_not_a_copy_miss(self):
+        """A note no part prints a word for is information, not a warning (SIG-188)."""
+        notes = []
+        for idx in range(10):
+            notes.append(self._note(float(idx), 1.0, 64.0, f"L{idx}" if idx < 9 else None, "1"))
+            notes.append(self._note(float(idx), 1.0, 55.0, None, "2"))
+
+        result = self._propagate_soprano_words_to_alto(notes)
+
+        self.assertEqual(result.get("status"), "ready")
+        self.assertEqual(result["validation"]["lyric_coverage_ratio"], 1.0)
+        self.assertEqual(
+            result["validation"]["no_printed_words_ranges"], [{"start": 1, "end": 1}]
+        )
 
     def test_preprocess_repair_loop(self):
         """Repair loop should retry and annotate output when enabled."""
