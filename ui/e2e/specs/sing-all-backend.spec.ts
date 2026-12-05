@@ -1,6 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { firebaseIdToken, signInAsE2EUser } from "../auth";
 
@@ -26,23 +25,19 @@ async function signIn(page: Page, testId: string) {
   if (await releaseNotes.isVisible()) await releaseNotes.click({ force: true });
 }
 
-// Seed the emulator's paid entitlement once onboarding has fetched its test credits.
+// Every GET /credits re-seeds the e2e user on the free plan, which Sing All refuses.
+// The page asks a few times while it loads, so call this once the score is in, just before the quote.
 async function moveToAPaidPlan(page: Page) {
   // The auth emulator gives the user its own uid; read it from the ID token.
   const token = await firebaseIdToken(page);
   const uid: string = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()).user_id;
   const response = await fetch(
-    `${FIRESTORE}/users/${uid}?updateMask.fieldPaths=billing`,
+    `${FIRESTORE}/users/${uid}?updateMask.fieldPaths=billing.activePlanKey`,
     {
       method: "PATCH",
       headers: { Authorization: "Bearer owner", "Content-Type": "application/json" },
       body: JSON.stringify({
-        fields: { billing: { mapValue: { fields: {
-          activePlanKey: { stringValue: "solo_monthly" },
-          family: { stringValue: "solo" },
-          billingInterval: { stringValue: "month" },
-          stripeSubscriptionStatus: { stringValue: "active" },
-        } } } },
+        fields: { billing: { mapValue: { fields: { activePlanKey: { stringValue: "solo_monthly" } } } } },
       }),
     },
   );
@@ -132,48 +127,6 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   await expect(card(page)).toContainText("English · Warm and soft");
   await expect(card(page).getByRole("table", { name: "Parts & voices" }).getByRole("columnheader", { name: "Style" })).toBeVisible();
 
-  // Give the live player a known rebalanced level so the slider assertions
-  // do not depend on the waveform produced by the test voicebank.
-  const playerReads: Array<{ source_job_id: string; key: string; volume: number }[]> = [];
-  await page.route(`**/songs/${songId}/player`, async (route) => {
-    const response = await route.fetch();
-    if (!response.ok()) return route.fulfill({ response });
-    const player = await response.json();
-    player.vocals = player.vocals.map((vocal: { key: string }, index: number) => ({
-      ...vocal, volume: index === 0 ? 0.41 : 0.72,
-    }));
-    playerReads.push(player.vocals);
-    await route.fulfill({ response, json: player });
-  });
-
-  // Show a 3-credit quote in both places, then let the backend reject the
-  // stale manifest. Only the next click can start or reuse the export.
-  const displayedManifest = "0".repeat(64);
-  let showStalePrice = true;
-  let posts = 0;
-  let releaseStart: () => void = () => {};
-  const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
-  const zipApi = `**/songs/${songId}/zip`;
-  const interceptZip = async (route: import("@playwright/test").Route) => {
-    if (route.request().method() === "POST") {
-      posts += 1;
-      showStalePrice = false;
-      if (posts === 2) await startGate;
-      return route.continue();
-    }
-    if (showStalePrice) {
-      const response = await route.fetch();
-      const quote = await response.json();
-      const json = quote.state === "blocked" ? quote : {
-        ...quote, state: "quote", blocked: null, manifest_hash: displayedManifest,
-        credits: 3, mixes_to_make: 3, error: null,
-      };
-      return route.fulfill({ response, json });
-    }
-    return route.continue();
-  };
-  await page.route(zipApi, interceptZip);
-
   // Sing it answers the job's Progress.
   const started = page.waitForResponse(
     (response) => new URL(response.url()).pathname === "/sing-all/jobs" && response.request().method() === "POST",
@@ -215,78 +168,17 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   expect(ended.receipt).toContainEqual(expect.objectContaining(
     { type: "mixes", outcome: "charged", credits: 3, files: 3 }));
 
-  await expect.poll(() => playerReads.some((vocals) => vocals.length === 2)).toBe(true);
-  const twoVocals = playerReads.find((vocals) => vocals.length === 2)!;
-  const firstVocal = page.getByTestId(`score-vocal-track-${twoVocals[0].key}`);
-  const secondVocal = page.getByTestId(`score-vocal-track-${twoVocals[1].key}`);
-  const firstSlider = firstVocal.getByRole("slider");
-  await expect(firstSlider).toHaveValue("0.41");
-  await expect(secondVocal.getByRole("slider")).toHaveValue("0.72");
-
-  const mixSave = () => page.waitForResponse((response) =>
-    new URL(response.url()).pathname === `/songs/${songId}/player/mix` && response.request().method() === "PUT");
-  const moved = mixSave();
-  await firstSlider.focus();
-  await firstSlider.press("ArrowRight");
-  const movedResponse = await moved;
-  expect(movedResponse.ok()).toBe(true);
-  const movedVocals = movedResponse.request().postDataJSON().vocals;
-  expect(movedVocals.find((vocal: { key: string }) => vocal.key === twoVocals[0].key).volume).toBeCloseTo(0.42);
-  expect(movedVocals.find((vocal: { key: string }) => vocal.key === twoVocals[1].key)).not.toHaveProperty("volume");
-  const saved = await api(page, request, `/songs/${songId}/player`);
-  expect(saved.vocals.find((vocal: { key: string }) => vocal.key === twoVocals[0].key).volume).toBeCloseTo(0.42);
-  const muted = mixSave();
-  await secondVocal.getByTitle("Mute track").click();
-  const mutedResponse = await muted;
-  expect(mutedResponse.ok()).toBe(true);
-  const mutedVocals = mutedResponse.request().postDataJSON().vocals;
-  expect(mutedVocals.every((vocal: { volume?: number }) => vocal.volume === undefined)).toBe(true);
-  expect(mutedVocals.find((vocal: { key: string }) => vocal.key === twoVocals[1].key).muted).toBe(true);
-
-  // A new title requires repacking the current Song ZIP, even when its
-  // audio mixes are reusable. This exercises the real worker and polling.
-  const rename = await request.patch(`${API_BASE}/songs/${songId}`, {
-    headers: { Authorization: `Bearer ${await firebaseIdToken(page)}` },
-    data: { title: "Song ZIP practice" },
-  });
-  expect(rename.ok()).toBe(true);
-
-  const barButton = page.locator(".score-zoom-group").getByTestId("sing-all-download");
-  const cardButton = card(page).getByTestId("sing-all-download");
-  await expect(barButton).toHaveText("Download Zip (3 cr)");
-  await expect(cardButton).toHaveText("Download Zip (3 cr)");
-  const postResponse = () => page.waitForResponse((response) =>
-    new URL(response.url()).pathname === `/songs/${songId}/zip` && response.request().method() === "POST");
-  const changed = postResponse();
-  await cardButton.click({ timeout: 15_000 });
-  const changedResponse = await changed;
-  expect(changedResponse.request().postDataJSON()).toEqual({ manifest_hash: displayedManifest, credits: 3 });
-  expect(changedResponse.status()).toBe(409);
-  const changedQuote = (await changedResponse.json()).quote;
-  expect(changedQuote.state).toBe("quote");
-  await expect(card(page)).toContainText("The price changed. Click again to download.");
-  const updatedLabel = changedQuote.credits ? `Download Zip (${changedQuote.credits} cr)` : "Download Zip";
-  await expect(cardButton).toHaveText(updatedLabel);
-  await expect(barButton).toHaveText(updatedLabel);
-  expect(posts).toBe(1);
-
-  const downloadResponse = () => page.waitForResponse((response) =>
-    new URL(response.url()).pathname.startsWith(`/songs/${songId}/zip/`) &&
-    new URL(response.url()).pathname.endsWith("/download"));
+  // The zip: the card's Download zip, then the folders inside it.
+  const linkResponse = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === `/sing-all/jobs/${jobId}/download`);
   const fileDownload = page.waitForEvent("download");
-  const linkResponse = downloadResponse();
-  const startedExport = postResponse();
-  await barButton.click({ timeout: 15_000 });
-  await expect(barButton).toBeDisabled();
-  await expect(cardButton).toHaveText("Preparing…");
-  releaseStart();
-  expect((await startedExport).status()).toBe(202);
+  await card(page).getByTestId("sing-all-download").click();
   const link = await (await linkResponse).json();
-  expect(link.file_name).toMatch(/ - Sing All\.zip$/);
+  expect(link.fileName).toMatch(/ - Sing All\.zip$/);
   const zipPath = test.info().outputPath("sing-all.zip");
   await (await fileDownload).saveAs(zipPath);
   const entries = execFileSync("unzip", ["-Z1", zipPath], { encoding: "utf8" }).split("\n").filter(Boolean);
-  const root = link.file_name.replace(/\.zip$/, "");
+  const root = link.fileName.replace(/\.zip$/, "");
   expect(entries.every((entry) => entry.startsWith(`${root}/`))).toBe(true);
   const top = [...new Set(entries.map((entry) => entry.slice(root.length + 1).split("/")[0]))].sort();
   expect(top).toEqual(["1 Solo vocals", "2 Part-dominant mixes", "3 Full mixes", "4 Instrumentals",
@@ -294,19 +186,6 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   expect(entries.filter((entry) => entry.includes("/3 Full mixes/"))).toEqual([
     `${root}/3 Full mixes/Full mix (lyrics).mp3`]);
   expect(entries.filter((entry) => entry.includes("/1 Solo vocals/"))).toHaveLength(2);
-
-  await expect(cardButton).toHaveText("Download Zip");
-  const cached = postResponse();
-  const again = page.waitForEvent("download");
-  const againLink = downloadResponse();
-  await cardButton.click({ timeout: 15_000 });
-  const joined = await cached;
-  expect(joined.status()).toBe(200);
-  expect(await joined.json()).toMatchObject({ state: "ready", credits: 0, export_id: changedQuote.export_id });
-  expect(await (await againLink).json()).toMatchObject({ file_name: link.file_name });
-  const reusedPath = await (await again).path();
-  expect(await readFile(reusedPath)).toEqual(await readFile(zipPath));
-  await page.unroute(zipApi, interceptZip);
   expect((await api(page, request, "/sing-all/active")).job).toBeNull();
 
   // The Song: two lyrics tracks, the history ids, and no Sing All child among its jobs.
@@ -319,7 +198,7 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   expect(JSON.stringify(workspace.jobs ?? [])).not.toContain(jobId);
 
   // A reload shows the ended card again from the Song's history.
-  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.reload();
   await expect(card(page)).toContainText("Done: every part is sung");
 
   // The end queued one email to the signed-in address. The harness sends it to a closed

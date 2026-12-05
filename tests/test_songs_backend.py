@@ -116,7 +116,6 @@ def test_a_settled_take_fills_the_player_record(workspace):
             "label": "Part P1", "verseNumber": 1,
             "takeSignature": "sig-a", "sourceJobId": "take-1", "expandRepeats": False,
             "durationSeconds": 12.5, "voiceName": "Voice A",
-            "vocalGainDb": None, "volumeSetBy": "auto",
             "muted": False, "solo": False, "volume": 1.0,
         }
 

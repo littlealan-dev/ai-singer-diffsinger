@@ -104,7 +104,6 @@ def test_completed_child_is_counted_once_then_parent_finishes(monkeypatch):
     assert record["items"][0]["creditsCharged"] == 2
     assert events.count(("history", "parent-a")) == 1
     assert events.count(("start_package", "parent-a")) == 1
-    assert ("balance", "song-a") not in events
     assert not any(event[0] == "release" for event in events)
 
 

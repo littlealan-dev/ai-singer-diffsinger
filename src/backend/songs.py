@@ -8,7 +8,6 @@ session (memory). Fields are stored camelCase; the API answers snake_case.
 """
 
 from datetime import datetime
-from math import isfinite
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
@@ -195,7 +194,6 @@ def take_entry(job_id: str, job: Dict[str, Any]) -> Dict[str, Any]:
         "expandRepeats": bool(job.get("expandRepeats")),
         "durationSeconds": job.get("actualDurationSeconds"),
         "voiceName": job.get("voicebankName"),
-        "vocalGainDb": job.get("vocalGainDb"), "volumeSetBy": "auto",
         "muted": False, "solo": False, "volume": DEFAULT_VOCAL_VOLUME,
     }
 
@@ -216,8 +214,7 @@ def apply_take(player: Dict[str, Any], job_id: str, job: Dict[str, Any]) -> bool
                      if entry["partId"] else old.get("partIndex") == entry["partIndex"])
         if same_part and (old.get("mode") or "lyrics") == entry["mode"]:
             entry.update(muted=old.get("muted", False), solo=old.get("solo", False),
-                         volume=old.get("volume", DEFAULT_VOCAL_VOLUME),
-                         volumeSetBy=old.get("volumeSetBy", "auto"))
+                         volume=old.get("volume", DEFAULT_VOCAL_VOLUME))
             if old == entry and repeats == bool(player.get("repeats")):
                 return False
             vocals[index] = entry
@@ -229,71 +226,53 @@ def apply_take(player: Dict[str, Any], job_id: str, job: Dict[str, Any]) -> bool
     return True
 
 
-# Legacy source job -> (measured gain, volume assigned by that job's package).
-LegacyVocalBalances = Dict[str, Tuple[Optional[float], Optional[float]]]
+def apply_sing_all_opening_balance(player: Dict[str, Any], job: Dict[str, Any]) -> bool:
+    """Apply the package's balance between the voices to untouched Song mixer defaults.
 
-
-def package_vocal_balances(job: Dict[str, Any]) -> LegacyVocalBalances:
-    """Recover the gain and original slider level for each packaged take."""
+    The takes are the same WAV files the server mixed, so the gaps between the
+    voices carry over: in each mode sung, the voice with the largest gain opens
+    at 1 and the others sit under it. The instruments keep the player's own
+    defaults. The server's instrument gain makes up for FluidSynth's quiet render;
+    the browser plays the instruments with its own synth, at a level nothing measures.
+    """
+    if player.get("scoreId") != job.get("scoreId"):
+        return False
     stats = (job.get("package") or {}).get("stats") or {}
+    # A package made before each mode had its own balance saved only the first mode's.
     balances = stats.get("balances") or [stats.get("balance") or {}]
-    result: LegacyVocalBalances = {}
+    changed = False
     for balance in balances:
-        mode = balance.get("mode")
-        if mode not in {"lyrics", "solfege"}:
-            continue
-        vocals = (balance.get("stats") or {}).get("vocals") or []
-        gains = [_finite_gain(v.get("gain_db")) if not v.get("dropped") else None
-                 for v in vocals]
-        peak = max((gain for gain in gains if gain is not None), default=None)
-        done = (item for item in job.get("items") or []
-                if item.get("type") == "take" and item.get("status") == "done"
-                and item.get("mode") == mode and item.get("childJobId"))
-        for item, gain in zip(done, gains):
-            volume = _balanced_volume(gain, peak) if gain is not None and peak is not None else None
-            result[item["childJobId"]] = gain, volume
-    return result
+        changed = _apply_mode_balance(player, job, balance) or changed
+    return changed
 
 
-def _finite_gain(value: Any) -> Optional[float]:
-    return float(value) if isinstance(value, (int, float)) and isfinite(value) else None
-
-
-def _balanced_volume(gain: float, peak: float) -> float:
-    return 10 ** ((gain - peak) / 20)
-
-
-def needs_vocal_balance_backfill(track: Dict[str, Any]) -> bool:
-    return "volumeSetBy" not in track or "vocalGainDb" not in track
-
-
-def record_balanced_take(player: Dict[str, Any], job_id: str, job: Dict[str, Any],
-                         legacy: Optional[LegacyVocalBalances] = None) -> bool:
-    """Apply a take and rebalance its mode together in the caller's transaction."""
-    if not is_take_job(job) or player.get("scoreId") != job.get("scoreId"):
+def _apply_mode_balance(player: Dict[str, Any], job: Dict[str, Any], balance: Dict[str, Any]) -> bool:
+    stats = balance.get("stats") or {}
+    mode = balance.get("mode")
+    if mode not in {"lyrics", "solfege"}:
         return False
-    if not job["audioTrack"].get("key"):
+    vocals = stats.get("vocals") or []
+    gains = [float(value["gain_db"]) for value in vocals
+             if not value.get("dropped") and value.get("gain_db") is not None]
+    if not gains:
         return False
+    shift = max(gains)
+    done = [item for item in job.get("items") or []
+            if item.get("type") == "take" and item.get("status") == "done"
+            and item.get("mode") == mode]
+    by_job = {item.get("childJobId"): value for item, value in zip(done, vocals)
+              if not value.get("dropped") and value.get("gain_db") is not None}
+    changed = False
     for track in player.get("vocals") or []:
-        source_id = track.get("sourceJobId")
-        if legacy is None or source_id not in legacy or not needs_vocal_balance_backfill(track):
+        value = by_job.get(track.get("sourceJobId"))
+        # Per value: the owner's mute and solo stay; a volume still at Sing All's default is replaced.
+        if value is None or track.get("volume", DEFAULT_VOCAL_VOLUME) != DEFAULT_VOCAL_VOLUME:
             continue
-        gain, package_volume = legacy[source_id]
-        volume = track.get("volume", DEFAULT_VOCAL_VOLUME)
-        track.setdefault("vocalGainDb", gain)
-        track.setdefault("volumeSetBy", "auto" if volume == DEFAULT_VOCAL_VOLUME
-                         or volume == package_volume else "user")
-    if not apply_take(player, job_id, job):
-        return False
-    mode = job["audioTrack"].get("mode") or "lyrics"
-    mode_tracks = [(track, _finite_gain(track.get("vocalGainDb")))
-                   for track in player["vocals"] if (track.get("mode") or "lyrics") == mode]
-    peak = max((gain for _, gain in mode_tracks if gain is not None), default=None)
-    if peak is not None:
-        for track, gain in mode_tracks:
-            if track.get("volumeSetBy") == "auto" and gain is not None:
-                track["volume"] = _balanced_volume(gain, peak)
-    return True
+        volume = 10 ** ((float(value["gain_db"]) - shift) / 20)
+        if track.get("volume") != volume:
+            track["volume"] = volume
+            changed = True
+    return changed
 
 
 class MixVocal(BaseModel):
@@ -302,7 +281,7 @@ class MixVocal(BaseModel):
     muted: bool
     solo: bool
     # The player's vocal sliders go up to 1.2.
-    volume: Optional[float] = Field(default=None, ge=0, le=1.2)
+    volume: float = Field(ge=0, le=1.2)
 
 
 class MixInstrument(BaseModel):
@@ -339,9 +318,7 @@ def apply_mix(player: Dict[str, Any], mix: PlayerMix) -> None:
     for track in player.get("vocals") or []:
         saved = by_key.get(track.get("key"))
         if saved is not None:
-            track = {**track, "muted": saved.muted, "solo": saved.solo}
-            if saved.volume is not None and saved.volume != track.get("volume", DEFAULT_VOCAL_VOLUME):
-                track.update(volume=saved.volume, volumeSetBy="user")
+            track = {**track, "muted": saved.muted, "solo": saved.solo, "volume": saved.volume}
         vocals.append(track)
     player["vocals"] = vocals
     player["instruments"] = [

@@ -76,11 +76,6 @@ def lufs(audio: np.ndarray, sample_rate: int) -> float | None:
     return result if np.isfinite(result) else None
 
 
-def vocal_gain_db(measured_lufs: float | None) -> float | None:
-    """Return the reference-level gain for a measured vocal."""
-    return None if measured_lufs is None else min(VOCAL_REF_LUFS - measured_lufs, MAX_VOCAL_GAIN_DB)
-
-
 def limit(
     audio: np.ndarray, sample_rate: int, peak_db: float = PEAK_LIMIT_DB
 ) -> np.ndarray:
@@ -125,7 +120,9 @@ def balanced_mix(
     vocal_stats: list[dict] = []
     for stem, data in zip(vocals, vocal_data):
         measured = lufs(data, sample_rate)
-        gain_db = vocal_gain_db(measured)
+        gain_db = None if measured is None else min(
+            VOCAL_REF_LUFS - measured, MAX_VOCAL_GAIN_DB
+        )
         vocal_stats.append({
             "name": stem.name, "lufs": measured, "gain_db": gain_db,
             "dropped": gain_db is None,

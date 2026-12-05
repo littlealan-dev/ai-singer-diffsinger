@@ -24,6 +24,7 @@ from tests.conftest import _stop_emulator
 from tests.test_sing_all_reconcile import _job
 from tests.test_sing_all_progress import _job as progress_job
 from tests.test_sing_all_quote import _route as quote_route, _row
+from tests.test_score_job_history import workspace  # noqa: F401 - parametrized store fixture
 
 
 NOW = datetime(2026, 1, 2, tzinfo=timezone.utc)
@@ -324,26 +325,149 @@ def test_no_take_done_finishes_without_package():
     assert not any(action["kind"] == "start_package" for action in actions)
 
 
-def test_legacy_package_balances_pair_done_takes_by_mode():
-    job = {"items": [
+def test_opening_balance_preserves_owner_edits():
+    # A package saved before each mode had its own balance: one `balance`, for its first mode.
+    job = {"scoreId": "score", "items": [
         {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "a"},
-        {"type": "take", "status": "done", "mode": "solfege", "childJobId": "do"},
-        {"type": "take", "status": "failed", "mode": "lyrics", "childJobId": "b"},
+        {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "b"},
         {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "c"},
-        {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "d"},
-    ], "package": {"stats": {"balances": [
-        {"mode": "lyrics", "stats": {"vocals": [
-            {"gain_db": 2}, {"gain_db": -6}, {"gain_db": None, "dropped": True},
-        ], "instruments": {"gain_db": 9}}},
-        {"mode": "solfege", "stats": {"vocals": [{"gain_db": -3}]}},
-    ]}}}
-    assert songs.package_vocal_balances(job) == {
-        "a": (2.0, 1.0), "c": (-6.0, 10 ** (-8 / 20)), "d": (None, None),
-        "do": (-3.0, 1.0),
-    }
-    stats = job["package"]["stats"]
-    stats["balance"] = stats.pop("balances")[0]
-    assert "do" not in songs.package_vocal_balances(job)
+        {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "d"}],
+        "package": {"stats": {"balance": {"mode": "lyrics", "stats": {
+            "vocals": [{"gain_db": 2, "dropped": False},
+                       {"gain_db": -6, "dropped": False},
+                       {"gain_db": -12, "dropped": False},
+                       {"gain_db": -3, "dropped": False}],
+            "instruments": {"gain_db": -9}}}}}}
+    player = songs.empty_player("owner", "score")
+    player["vocals"] = [{"sourceJobId": "a", "volume": 1, "muted": False, "solo": False},
+                        {"sourceJobId": "b", "volume": 0.7, "muted": False, "solo": False},
+                        {"sourceJobId": "c", "volume": 1, "muted": False, "solo": False},
+                        {"sourceJobId": "d", "volume": 1, "muted": True, "solo": False}]
+    player["bus"]["muted"] = True
+    # shift = the largest vocal gain (+2): that part plays at 1, the rest under it.
+    assert songs.apply_sing_all_opening_balance(player, job)
+    assert player["vocals"][0]["volume"] == 1
+    assert player["vocals"][1]["volume"] == 0.7
+    assert player["vocals"][2]["volume"] == pytest.approx(10 ** (-14 / 20))
+    # A mute the owner set stays, and the volume under it still gets the balance.
+    assert player["vocals"][3]["volume"] == pytest.approx(10 ** (-5 / 20))
+    assert player["vocals"][3]["muted"] is True
+    # The instruments keep the player's defaults: the server's gain is for FluidSynth's render.
+    assert player["bus"]["levelDb"] == 0.0
+    assert player["bus"]["muted"] is True
+    assert not songs.apply_sing_all_opening_balance(player, job)
+
+
+def test_opening_balance_ignores_a_quiet_fluidsynth_render():
+    """Amazing Grace's numbers: the server boosted the quiet piano by +9.7 dB.
+
+    Taking the piano as the loudest track opened the voices at 9-29%. The voices'
+    own gaps start from the bass, the voice with the largest gain, at 1.
+    """
+    gains = [-11.64, -9.43, -9.49, -1.01]
+    job = {"scoreId": "score", "items": [
+        {"type": "take", "status": "done", "mode": "lyrics", "childJobId": f"take-{index}"}
+        for index in range(4)],
+        "package": {"stats": {"balance": {"mode": "lyrics", "stats": {
+            "vocals": [{"gain_db": gain, "dropped": False} for gain in gains],
+            "instruments": {"gain_db": 9.71}}}}}}
+    player = songs.empty_player("owner", "score")
+    player["vocals"] = [{"sourceJobId": f"take-{index}", "volume": 1, "muted": False,
+                         "solo": False} for index in range(4)]
+    assert songs.apply_sing_all_opening_balance(player, job)
+    volumes = [round(track["volume"], 2) for track in player["vocals"]]
+    assert volumes == [0.29, 0.38, 0.38, 1.0]
+    assert player["bus"] == songs.empty_player("owner", "score")["bus"]
+
+
+def _balance(mode, gains):
+    return {"mode": mode, "stats": {"vocals": [{"gain_db": gain, "dropped": False} for gain in gains]}}
+
+
+def test_opening_balance_sets_each_mode_from_its_own_balance():
+    """Each mode's loudest voice opens at 1, as in that mode's own mix; none stays at the default."""
+    job = {"scoreId": "score", "items": [
+        {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "lyrics-1"},
+        {"type": "take", "status": "done", "mode": "solfege", "childJobId": "solfege-1"},
+        {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "lyrics-2"},
+        {"type": "take", "status": "done", "mode": "solfege", "childJobId": "solfege-2"}],
+        "package": {"stats": {"balances": [_balance("lyrics", [-13.2, -5.1]),
+                                           _balance("solfege", [-13.9, -6.2])]}}}
+    player = songs.empty_player("owner", "score")
+    player["vocals"] = [{"sourceJobId": job_id, "volume": 1, "muted": False, "solo": False}
+                        for job_id in ("lyrics-1", "solfege-1", "lyrics-2", "solfege-2")]
+    assert songs.apply_sing_all_opening_balance(player, job)
+    volumes = {track["sourceJobId"]: track["volume"] for track in player["vocals"]}
+    assert volumes["lyrics-1"] == pytest.approx(10 ** (-8.1 / 20))
+    assert volumes["lyrics-2"] == 1
+    assert volumes["solfege-1"] == pytest.approx(10 ** (-7.7 / 20))
+    assert volumes["solfege-2"] == 1
+    assert not songs.apply_sing_all_opening_balance(player, job)
+
+
+def test_opening_balance_for_solfege_only():
+    job = {"scoreId": "score", "items": [
+        {"type": "take", "status": "done", "mode": "solfege", "childJobId": f"take-{index}"}
+        for index in range(2)],
+        "package": {"stats": {"balances": [_balance("solfege", [-3.0, -9.0])]}}}
+    player = songs.empty_player("owner", "score")
+    player["vocals"] = [{"sourceJobId": f"take-{index}", "volume": 1, "muted": False,
+                         "solo": False} for index in range(2)]
+    assert songs.apply_sing_all_opening_balance(player, job)
+    assert [round(track["volume"], 2) for track in player["vocals"]] == [1.0, 0.5]
+
+
+def test_player_store_persists_opening_balance_for_workspace(workspace):
+    store, _, _ = workspace
+
+    async def scenario():
+        session_id = (await store.create_session("owner")).id
+        source = store.session_dir(session_id) / "score.xml"
+        source.write_text("<score-partwise/>")
+        await store.commit_uploaded_score(
+            session_id, score_id="score-a", score={"source_musicxml_path": str(source)},
+            summary={"title": "Example tune", "parts": []},
+            files={"musicxml_path": str(source.relative_to(store._project_root))},
+            file_name="example.xml")
+        for child_id, part_id in (("take-a", "P1"), ("take-b", "P2")):
+            await store.record_take(session_id, child_id, {
+                "status": "completed", "scoreId": "score-a", "jobKind": "synthesis",
+                "audioTrack": {"key": f"id:{part_id}", "part_id": part_id}})
+        await store.save_mix(session_id, "owner", songs.PlayerMix.model_validate({
+            "score_id": "score-a", "vocals": [
+                {"key": "id:P1", "muted": False, "solo": False, "volume": 0.7},
+                {"key": "id:P2", "muted": False, "solo": False, "volume": 1}],
+            "instruments": [{"raw_part_id": "P3", "muted": False, "solo": False,
+                             "volume": 1}],
+            "bus": {"muted": False, "solo": False, "level_db": 0}}))
+        job = {"scoreId": "score-a", "items": [
+            {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "take-a"},
+            {"type": "take", "status": "done", "mode": "lyrics", "childJobId": "take-b"}],
+            "package": {"stats": {"balance": {"mode": "lyrics", "stats": {
+                "vocals": [{"gain_db": 0, "dropped": False},
+                           {"gain_db": -6, "dropped": False}],
+                "instruments": {"gain_db": -9}}}}}}
+        await store.set_sing_all_opening_balance(session_id, "owner", job)
+        player = await store.get_player(session_id, "owner")
+        assert player["vocals"][0]["volume"] == 0.7
+        assert player["vocals"][1]["volume"] == pytest.approx(10 ** (-6 / 20))
+        assert player["instruments"][0]["volume"] == 1
+        assert player["bus"]["levelDb"] == 0.0
+        revision = player["revision"]
+        await store.set_sing_all_opening_balance(session_id, "owner", job)
+        assert (await store.get_player(session_id, "owner"))["revision"] == revision
+
+    asyncio.run(scenario())
+
+
+def test_deleted_song_does_not_hold_up_package_completion():
+    async def deleted(*_):
+        raise KeyError("deleted")
+    runner = SingAllRunner(SimpleNamespace(_sessions=SimpleNamespace(
+        set_sing_all_opening_balance=deleted)))
+    job = {"uid": "owner", "sessionId": "song-a", "jobId": "parent-a"}
+    assert asyncio.run(runner._action(
+        job, {"kind": "set_opening_balance"}, {})) is None
 
 
 def test_progress_package_redacts_private_fields():

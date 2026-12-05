@@ -17,9 +17,6 @@ type Backend = {
   nextQuote: (answer: (choices: Json) => Answer) => void;
   nextStart: (answer: Answer) => void;
   setJob: (job: Json | null, { active }?: { active?: boolean }) => void;
-  // The Song ZIP (SIG-227): the POSTs that started or joined a build, and the next answers of
-  // its download route.
-  zipStarts: Json[];
   nextDownload: (answer: Answer) => void;
   downloads: number;
   workspaceReads: number;
@@ -134,7 +131,6 @@ async function mockBackend(page: Page): Promise<Backend> {
       job = next;
       jobActive = active;
     },
-    zipStarts: [],
     nextDownload: (answer) => downloadAnswers.push(answer),
     downloads: 0,
     workspaceReads: 0,
@@ -149,13 +145,6 @@ async function mockBackend(page: Page): Promise<Backend> {
   };
   let job: Json | null = null;
   let jobActive = false;
-  const zipQuote = (): Json => {
-    const none = { manifest_hash: null, mixes_to_make: 0, credits: 0, export_id: null, error: null };
-    const pack = (job?.package ?? null) as Json | null;
-    if (pack?.state !== "done") return { ...none, state: "blocked", blocked: "no_package" };
-    if (jobActive) return { ...none, state: "blocked", blocked: "sing_all_running" };
-    return { ...none, state: "ready", blocked: null, manifest_hash: "manifest-1", export_id: "export-1" };
-  };
   const summary = {
     duration_seconds: 30,
     available_verses: ["1", "2"],
@@ -196,17 +185,11 @@ async function mockBackend(page: Page): Promise<Backend> {
       return json(answer.body, answer.status ?? 200);
     }
     if (at === "/sing-all/active") return json({ job: jobActive ? job : null });
-    // The Song ZIP, as the backend's song_zip answers it: blocked until a Sing All package is
-    // done, blocked while a job runs, otherwise the made zip (no new mixes, so 0 credits).
-    if (at === `/songs/${SONG}/zip`) {
-      if (request.method() === "POST") backend.zipStarts.push(request.postDataJSON());
-      return json(zipQuote());
-    }
-    if (at === `/songs/${SONG}/zip/export-1/download`) {
+    if (at === "/sing-all/jobs/job-1/download") {
       backend.downloads += 1;
       const answer = downloadAnswers.shift() ?? {
-        body: { url: "http://127.0.0.1:8000/zips/test-hymn.zip", file_name: "Test Hymn - Sing All.zip",
-          expires_at: "2026-01-01T10:20:00Z" },
+        body: { url: "http://127.0.0.1:8000/zips/test-hymn.zip", fileName: "Test Hymn - Sing All.zip",
+          expiresAt: "2026-01-01T10:20:00Z" },
       };
       return json(answer.body, answer.status ?? 200);
     }
@@ -345,7 +328,7 @@ test("the contextual Sing All tips appear on the card and the finished score too
     counts: { splits: { done: 0, total: 0 }, takes: { done: 2, failed: 0, total: 2 } },
     package: { state: "done", mixes: { done: 1, total: 1 } },
   }), { active: false });
-  const zip = page.locator(".score-zoom-group").getByRole("button", { name: "Download Zip" });
+  const zip = page.locator(".score-zoom-group").getByRole("button", { name: "Download zip" });
   await expect(zip).toBeVisible();
   await zip.scrollIntoViewIfNeeded();
   await expect(tour.locator(".feature-tour-title")).toHaveText("Download zip");
@@ -734,7 +717,6 @@ test("packaging shows Mixing, then Packing the zip; the ended card downloads the
   await card(page).getByTestId("sing-all-download").click();
   expect((await download).suggestedFilename()).toBe("Test Hymn - Sing All.zip");
   expect(backend.downloads).toBe(1);
-  expect(backend.zipStarts).toEqual([{ manifest_hash: "manifest-1", credits: 0 }]);
 
   // The same zip from the score bar, left of the zoom control.
   const scoreBar = page.locator(".score-zoom-group");
@@ -799,7 +781,7 @@ test("a job that ends while the tab is in the background chimes once and marks t
   expect(await page.evaluate(() => (window as unknown as { chimeNotes: number[] }).chimeNotes.length)).toBe(2);
 });
 
-test("a failed package says so with no zip; a zip that can't be fetched says to try again", async ({ page }) => {
+test("a failed package says so with no zip; a zip that's gone says it isn't available", async ({ page }) => {
   const backend = await openSong(page, "sing-all-package-failed");
   const ended = (pack: Json, receipt: Json[] = []) => progress({
     status: "completed", stage: "done", endedAt: "2026-01-01T10:05:00Z", remainingS: null,
@@ -823,12 +805,11 @@ test("a failed package says so with no zip; a zip that can't be fetched says to 
   await expect(page.locator(".score-zoom-group").getByTestId("sing-all-download")).toHaveCount(0);
 
   backend.setJob(ended({ state: "done", mixes: { done: 3, total: 3 } }), { active: false });
-  backend.nextDownload({ status: 409, body: { code: "zip_unavailable", message: "The zip isn't available." } });
+  backend.nextDownload({ status: 409, body: { detail: { code: "zip_unavailable" } } });
   await page.reload();
   await goToSong(page);
   await card(page).getByTestId("sing-all-download").click();
-  await expect(card(page)).toContainText("Couldn't make the zip. Try again.");
-  expect(backend.downloads).toBe(1);
+  await expect(card(page)).toContainText("The zip isn't available.");
 });
 
 test("a backend from before step 4 shows no mixes choice and no packaging stages", async ({ page }) => {

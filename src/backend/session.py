@@ -610,8 +610,7 @@ class SessionStore(WorkspacePersistence):
                 raise PermissionError(session_id)
             return copy.deepcopy(state.player)
 
-    async def record_take(self, session_id: str, job_id: str, job: Dict[str, Any], *,
-                          legacy: Optional["songs.LegacyVocalBalances"] = None) -> None:
+    async def record_take(self, session_id: str, job_id: str, job: Dict[str, Any]) -> None:
         """Put a settled take in the Song's player record."""
         if not songs.is_take_job(job):
             return
@@ -620,7 +619,7 @@ class SessionStore(WorkspacePersistence):
             if state is None:
                 raise KeyError(session_id)
             player = copy.deepcopy(state.player) or songs.empty_player(state.user_id, state.score_id)
-            if songs.record_balanced_take(player, job_id, job, legacy):
+            if songs.apply_take(player, job_id, job):
                 player["revision"] = int(player.get("revision") or 0) + 1
                 state.player = self._stamped_player(player)
 
@@ -637,6 +636,15 @@ class SessionStore(WorkspacePersistence):
             player["revision"] = int(player.get("revision") or 0) + 1
             state.player = self._stamped_player(player)
             return player["revision"]
+
+    async def set_sing_all_opening_balance(self, session_id: str, user_id: str,
+                                           job: Dict[str, Any]) -> None:
+        async with self._lock:
+            state = self._song_locked(session_id, user_id)
+            player = copy.deepcopy(state.player)
+            if player and songs.apply_sing_all_opening_balance(player, job):
+                player["revision"] = int(player.get("revision") or 0) + 1
+                state.player = self._stamped_player(player)
 
     async def rename_song(self, session_id: str, user_id: str, title: str) -> Dict[str, Any]:
         return await self.update_song(session_id, user_id, title=title)
@@ -1264,8 +1272,7 @@ class FirestoreSessionStore(WorkspacePersistence):
 
         return await self._run_session_io(session_id, run)
 
-    async def record_take(self, session_id: str, job_id: str, job: Dict[str, Any], *,
-                          legacy: Optional["songs.LegacyVocalBalances"] = None) -> None:
+    async def record_take(self, session_id: str, job_id: str, job: Dict[str, Any]) -> None:
         """Put a settled take in the Song's player record, in one transaction."""
         if not songs.is_take_job(job):
             return
@@ -1283,7 +1290,7 @@ class FirestoreSessionStore(WorkspacePersistence):
                 player = (current.to_dict() or {}) if current.exists else songs.empty_player(
                     data.get("userId"), data.get("scoreId")
                 )
-                if songs.record_balanced_take(player, job_id, job, legacy):
+                if songs.apply_take(player, job_id, job):
                     player["revision"] = int(player.get("revision") or 0) + 1
                     txn.set(player_ref, self._stamped_player(player))
 
@@ -1352,6 +1359,26 @@ class FirestoreSessionStore(WorkspacePersistence):
             def commit(txn) -> None:
                 self._owned_song(session_ref.get(transaction=txn), session_id, user_id)
                 txn.update(session_ref, {"songListed": False, "deletedAt": firestore.SERVER_TIMESTAMP})
+
+            commit(self._client.transaction())
+
+        await self._run_session_io(session_id, run)
+
+    async def set_sing_all_opening_balance(self, session_id: str, user_id: str,
+                                           job: Dict[str, Any]) -> None:
+        def run() -> None:
+            session_ref, player_ref = self._doc_ref(session_id), self._player_ref(session_id)
+
+            @firestore.transactional
+            def commit(txn) -> None:
+                self._owned_song(session_ref.get(transaction=txn), session_id, user_id)
+                current = player_ref.get(transaction=txn)
+                if not current.exists:
+                    return
+                player = current.to_dict() or {}
+                if songs.apply_sing_all_opening_balance(player, job):
+                    player["revision"] = int(player.get("revision") or 0) + 1
+                    txn.set(player_ref, self._stamped_player(player))
 
             commit(self._client.transaction())
 

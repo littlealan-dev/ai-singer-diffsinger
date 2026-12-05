@@ -2815,71 +2815,12 @@ class Orchestrator:
         """Put a settled take in its Song's player record; a failure never fails the take."""
         try:
             job = await asyncio.to_thread(self._job_store.get_job, job_id)
-            from src.backend import songs
-
-            if not songs.is_take_job(job):
-                return
-            uid = job.get("userId")
-            if not isinstance(uid, str) or not uid or job.get("sessionId") != session_id:
-                return
-            player = await self._sessions.get_player(session_id, uid)
-            legacy = {}
-            if (player and player.get("scoreId") == job.get("scoreId")
-                    and bool(player.get("repeats")) == bool(job.get("expandRepeats"))):
-                ids = [track["sourceJobId"] for track in player.get("vocals") or []
-                       if track.get("sourceJobId") and songs.needs_vocal_balance_backfill(track)]
-                if ids:
-                    prior_jobs = await asyncio.to_thread(self._job_store.get_jobs, ids)
-                    packages = {}
-                    from src.backend.sing_all_store import load
-
-                    for source_id in ids:
-                        prior = prior_jobs.get(source_id) or {}
-                        if prior.get("userId") != uid or prior.get("sessionId") != session_id:
-                            continue
-                        parent_id = prior.get("parentJobId")
-                        if parent_id:
-                            if parent_id not in packages:
-                                parent = await asyncio.to_thread(load, parent_id)
-                                packages[parent_id] = songs.package_vocal_balances(parent) if (
-                                    parent and parent.get("uid") == uid
-                                    and parent.get("sessionId") == session_id
-                                ) else {}
-                            saved_gain = packages[parent_id].get(source_id, (None, None))
-                            legacy[source_id] = (prior.get("vocalGainDb", saved_gain[0]), saved_gain[1])
-                        else:
-                            legacy[source_id] = await self._ensure_vocal_gain(source_id, prior), None
-            job["vocalGainDb"] = await self._ensure_vocal_gain(job_id, job)
-            await self._sessions.record_take(session_id, job_id, job, legacy=legacy)
+            if job is not None:
+                await self._sessions.record_take(session_id, job_id, job)
         except Exception:
             self._logger.exception(
                 "player_record_update_failed session=%s job=%s", session_id, job_id
             )
-
-    async def _ensure_vocal_gain(self, job_id: str, job: Dict[str, Any]) -> Optional[float]:
-        """Measure the owned source WAV once and cache its result, including silence."""
-        if "vocalGainDb" in job:
-            return job["vocalGainDb"]
-        from tempfile import TemporaryDirectory
-
-        from src.backend.sing_all_mix import lufs, vocal_gain_db
-        from src.backend.sing_all_package import _read_wav, _take_wav
-
-        try:
-            owner = {"uid": job["userId"], "sessionId": job["sessionId"]}
-            with TemporaryDirectory(prefix="vocal-gain-") as directory:
-                path, _ = await _take_wav({**job, "jobId": job_id}, owner, self, Path(directory))
-
-                def measure() -> Optional[float]:
-                    audio, rate = _read_wav(path)
-                    return vocal_gain_db(lufs(audio, rate))
-
-                gain = await asyncio.to_thread(measure)
-        except Exception:
-            self._logger.debug("vocal_gain_unavailable job=%s", job_id, exc_info=True)
-            gain = None
-        await asyncio.to_thread(self._job_store.update_job, job_id, vocalGainDb=gain)
-        return gain
 
     async def _enqueue_sing_all_reconcile(self, job_id: str, *, wait: bool = False) -> None:
         """Wake the parent after a child ends, using the configured reconcile route.
