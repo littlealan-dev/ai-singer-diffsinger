@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 from music21 import chord, harmony, note, stream
 
 from src.musicxml.io import read_musicxml_content
+from src.musicxml.score_info import printed_title_from_musicxml
 from src.musicxml.part_reference import (
     load_musicxml_score,
     map_parser_part_indices_to_raw_part_ids,
@@ -118,7 +119,7 @@ def parse_musicxml(
     raw_single_voice_fallback = _build_raw_single_voice_fallback(source_path)
     if expand_repeats:
         score = _expand_repeat_navigation(score, source_path)
-    return _parse_score(
+    score_data = _parse_score(
         score,
         part_id=part_id,
         part_index=part_index,
@@ -130,6 +131,13 @@ def parse_musicxml(
         raw_single_voice_fallback=raw_single_voice_fallback,
         raw_part_ids_by_index=raw_part_ids_by_index,
     )
+    return _with_printed_title(score_data, source_path)
+
+
+def _with_printed_title(score_data: ScoreData, source_path: Path) -> ScoreData:
+    """Title the score as its page does; music21's title is the hidden <work-title>."""
+    title = printed_title_from_musicxml(source_path)
+    return replace(score_data, title=title) if title else score_data
 
 
 def parse_musicxml_with_summary(
@@ -155,6 +163,9 @@ def parse_musicxml_with_summary(
         raw_lyric_selections=raw_lyric_selections,
         raw_part_ids_by_index=raw_part_ids_by_index,
     )
+    printed_title = printed_title_from_musicxml(source_path)
+    if printed_title:
+        summary["title"] = printed_title
     selected_raw_part_ids = _validate_lyric_selection(
         raw_lyric_selections, lyric_selection
     )
@@ -183,6 +194,8 @@ def parse_musicxml_with_summary(
         raw_single_voice_fallback=raw_single_voice_fallback,
         raw_part_ids_by_index=raw_part_ids_by_index,
     )
+    if printed_title:
+        score_data = replace(score_data, title=printed_title)
     return score_data, summary
 
 

@@ -10,7 +10,7 @@ import pytest
 
 from src.backend import sing_all_package, songs
 from src.backend.message_catalog import backend_message
-from src.musicxml.score_info import score_info_from_musicxml
+from src.musicxml.score_info import printed_title_from_musicxml, score_info_from_musicxml
 from tests.test_backend_api import (  # noqa: F401 - pytest fixtures
     _create_session,
     _upload_score,
@@ -51,16 +51,17 @@ def test_score_info_reads_the_creators_and_rights_first(tmp_path):
         "<creator type='arranger'>Dan  Example</creator>"
         "<rights>Made-up rights 1</rights><rights>Made-up rights 2</rights>"
         "</identification>"
-        + _credit("composer", "Printed Composer") + _credit("subtitle", "For made-up voices")
+        + _credit("composer", "Music by Ann Example and Ben Example")
+        + _credit("subtitle", "For made-up voices")
     ))
-    # Typed creators fill the fields; the printed composer box differs from them, so it goes
-    # to credits as printed.
+    # Typed creators fill the fields. The printed composer box names them, so they stand,
+    # and its text goes to credits as printed.
     assert info == {
         "subtitle": "For made-up voices",
         "composer": "Ann Example, Ben Example",
         "lyricist": "Cat Example",
         "arranger": "Dan Example",
-        "credits": "Printed Composer",
+        "credits": "Music by Ann Example and Ben Example",
         "scoreCopyright": "Made-up rights 1; Made-up rights 2",
     }
 
@@ -73,15 +74,52 @@ def test_printed_credit_boxes_go_to_credits_as_printed(tmp_path):
         "<movement-title>Made-up Subtitle</movement-title>"
         "<identification><creator type='poet'>Eve Example</creator></identification>"
         + _credit("composer", "Arranged by Fay Example")
-        + _credit("lyricist", "Words and Music by Gus Example")
+        + _credit("lyricist", "Words and Music by Eve Example")
         + _credit("arranger", "Eve Example")  # repeats a typed creator: left out
         + _credit("rights", "Made-up printed rights")
     ))
     assert info == {
         "subtitle": "Made-up Subtitle", "composer": "", "lyricist": "Eve Example", "arranger": "",
-        "credits": "Arranged by Fay Example · Words and Music by Gus Example",
+        "credits": "Arranged by Fay Example · Words and Music by Eve Example",
         "scoreCopyright": "Made-up printed rights",
     }
+
+
+def test_a_creator_the_printed_box_contradicts_is_left_out(tmp_path):
+    """A file made from another score's file can keep that score's hidden creators, or a
+    template's ("Composer / arranger"), while its page prints the real names. A typed creator
+    the page's box of the same kind doesn't name is left out; the box goes to credits."""
+    info = _info(tmp_path, (
+        "<identification>"
+        "<creator type='composer'>Composer / arranger</creator>"
+        "<creator type='lyricist'>Jose Example</creator>"
+        "<creator type='arranger'>Kim Example</creator>"
+        "</identification>"
+        + _credit("composer", "Lee Example / arr. Max Example")
+        + _credit("lyricist", "Words by José Exámple")
+    ))
+    assert info["composer"] == ""
+    # Case and accents aside, the lyricist box names the typed lyricist.
+    assert info["lyricist"] == "Jose Example"
+    # No arranger box on the page: nothing contradicts the typed arranger.
+    assert info["arranger"] == "Kim Example"
+    assert info["credits"] == "Lee Example / arr. Max Example · Words by José Exámple"
+
+
+def test_printed_title_is_the_title_box_not_the_work_title(tmp_path):
+    body = (
+        "<work><work-title>Another Made-up Tune</work-title></work>"
+        + _credit("title", "Made-up", "Tune") + _credit("subtitle", "For made-up voices")
+    )
+    path = tmp_path / "titled.xml"
+    path.write_text(_xml(body), encoding="utf-8")
+    assert printed_title_from_musicxml(path) == "Made-up Tune"
+    untitled = tmp_path / "untitled.xml"
+    untitled.write_text(_xml("<work><work-title>Only Metadata</work-title></work>"), encoding="utf-8")
+    assert printed_title_from_musicxml(untitled) is None
+    bad = tmp_path / "bad.xml"
+    bad.write_text("<score-partwise>", encoding="utf-8")
+    assert printed_title_from_musicxml(bad) is None
 
 
 def test_score_info_is_empty_without_credits_or_for_a_bad_file(tmp_path):

@@ -603,6 +603,31 @@ class MusicXmlParserTests(unittest.TestCase):
         self.assertEqual(reference.raw_part_id, "P5")
         self.assertEqual(reference.parser_part_index, expanded_index)
 
+    def test_title_is_the_printed_title_not_the_hidden_work_title(self) -> None:
+        """A file made from another score's file can keep that score's <work-title>, while the
+        title box on its page shows the real title. The singer sees the printed one."""
+        def xml(credits: str) -> str:
+            return f"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <work><work-title>Another Made-up Tune</work-title></work>
+  {credits}
+  <part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>
+  <part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part>
+</score-partwise>"""
+
+        printed = ("<credit page='1'><credit-type>title</credit-type>"
+                   "<credit-words>Made-up Tune</credit-words></credit>")
+        for credits, title in ((printed, "Made-up Tune"), ("", "Another Made-up Tune")):
+            with self.subTest(title=title), tempfile.TemporaryDirectory() as temp_dir:
+                path = Path(temp_dir) / "titled.xml"
+                path.write_text(xml(credits), encoding="utf-8")
+                parsed = parse_musicxml(path, lyrics_only=False)
+                score_data, summary = parse_musicxml_with_summary(path, lyrics_only=False)
+
+                self.assertEqual(parsed.title, title)
+                self.assertEqual(score_data.title, title)
+                self.assertEqual(summary["title"], title)
+
     def test_duplicate_part_names_keep_distinct_raw_musicxml_ids(self) -> None:
         xml = """<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="3.1">
