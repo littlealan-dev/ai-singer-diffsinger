@@ -80,9 +80,9 @@ from src.backend.share_serving import (
 )
 from src.backend.score_thumbnail import load_thumbnail
 from src.backend.sing_all import (
-    ACTIVE_JOB_STATUSES, ENDED_ITEM_STATUSES, add_mixes_item, available_balance_from_user, build_items, choices_hash, mark_voice_ranges,
+    ACTIVE_JOB_STATUSES, ENDED_ITEM_STATUSES, available_balance_from_user, build_items, choices_hash, mark_voice_ranges,
     job_from_quote, materialize_rows, progress as sing_all_progress, quote_lines,
-    quoted_instruments_sound, wanted_takes, retry_items as sing_all_retry_items,
+    wanted_takes, retry_items as sing_all_retry_items,
     retry_job as sing_all_retry_job, retry_quote as sing_all_retry_quote,
     retryable as sing_all_retryable,
     quote_notes, singing_language_options, style_changes,
@@ -1627,9 +1627,6 @@ def create_app() -> FastAPI:
         mode = "solfege" if solfege_only else str(choices.get("mode") or "lyrics")
         if mode not in {"lyrics", "solfege", "both"}:
             raise HTTPException(status_code=422, detail={"code": "invalid_mode"})
-        mixes = choices.get("mixes", "all")
-        if not isinstance(mixes, str) or mixes not in {"all", "full", "none"}:
-            raise HTTPException(status_code=422, detail={"code": "invalid_mixes"})
         repeats_available = summary.get("repeat_expansion_available") is not False
         # Written order unless the user turns repeats on, and only when the score's repeats can be followed.
         repeats = bool(choices.get("repeats", False)) and repeats_available
@@ -1720,16 +1717,12 @@ def create_app() -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=503, detail={"code": "quote_unavailable"}) from exc
         has_instrumentals = score_has_instrumental_parts(priced_summary)
-        instruments_sound = quoted_instruments_sound(priced_summary)
-        effective_mixes = "full" if mixes == "all" and not instruments_sound else mixes
         charge_scope = instrumental_charge_scope(user_id, session_id, score_id)
         charge_required = (has_instrumentals and await asyncio.to_thread(
             get_instrumental_charge_state, charge_scope) != "paid")
         duration = selected_score_duration(summary, expand_repeats=repeats)
         items = build_items(rows, mode=mode, duration_seconds=duration,
                             instrumental_charge_required=charge_required)
-        mix_files = add_mixes_item(items, rows, mixes=effective_mixes,
-                                   instruments_sound=instruments_sound)
         total = sum(int(item["creditsReserved"]) for item in items)
         balance = available_balance_from_user(user_record)
         blocked = ("free_plan" if not has_active_paid_entitlement(user_record.get("billing"))
@@ -1743,7 +1736,7 @@ def create_app() -> FastAPI:
                       "voice": row["voice"], "voicePicked": row["voicePicked"]}
                      for row in rows],
             "language": language, "solfegeOnly": solfege_only, "mode": mode,
-            "verse": verse, "repeats": repeats, "mixes": effective_mixes,
+            "verse": verse, "repeats": repeats,
         }
         quote_record = await asyncio.to_thread(save_quote, db, {
             "uid": user_id, "sessionId": session_id, "scoreId": score_id,
@@ -1760,8 +1753,7 @@ def create_app() -> FastAPI:
                         "languages": singing_language_options(voicebanks),
                         "mode": mode, "verse": verse, "verses": verses,
                         "repeats": repeats, "repeatsAvailable": repeats_available,
-                        "solfegeOnly": solfege_only, "mixes": effective_mixes,
-                        "mixFiles": mix_files},
+                        "solfegeOnly": solfege_only},
             "lines": quote_lines(items, duration_seconds=duration, balance=balance),
             "total": total, "balance": balance, "blocked": blocked,
             "notes": notes, "style": style,
@@ -1826,8 +1818,6 @@ def create_app() -> FastAPI:
         duration = selected_score_duration(summary, expand_repeats=choices["repeats"])
         items = build_items(rows, mode=choices["mode"], duration_seconds=duration,
                             instrumental_charge_required=instrumental_required)
-        add_mixes_item(items, rows, mixes=choices.get("mixes") or "none",
-                       instruments_sound=quoted_instruments_sound(priced_summary))
         total = sum(int(item["creditsReserved"]) for item in items)
         if items != quote["items"] or total != quote["total"]:
             raise HTTPException(status_code=409, detail={"code": "quote_changed"})

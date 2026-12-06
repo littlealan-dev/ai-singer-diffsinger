@@ -463,31 +463,6 @@ def _mixes_receipt_rows(item: Mapping[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def add_mixes_item(
-    items: list[dict[str, Any]], rows: Sequence[Mapping[str, Any]], *,
-    mixes: str, instruments_sound: bool,
-) -> dict[str, int]:
-    """Count each mix choice's files for the priced takes, and price the chosen one as one item."""
-    from src.backend.sing_all_mix import TakeRef, plan_mixes
-
-    row_by_id = {row["rowId"]: row for row in rows}
-    refs = [TakeRef(str(row_by_id[item["rowId"]].get("partId") or item["rowId"]),
-                    str(row_by_id[item["rowId"]].get("name") or item["rowId"]),
-                    item["mode"])
-            for item in items if item["type"] == "take"]
-    mix_files = {choice: len(plan_mixes(refs, choice, instruments_sound))
-                 for choice in ("all", "full")}
-    files = mix_files.get(mixes, 0)
-    if files:
-        items.append({
-            "itemId": "mixes", "type": "mixes", "files": files,
-            "estimatedSeconds": 0, "unitSeconds": None, "range": None,
-            "creditsReserved": files * MIX_CREDITS_PER_FILE, "creditsCharged": 0,
-            "status": "queued", "reason": None,
-        })
-    return mix_files
-
-
 def _release_action(item: Mapping[str, Any]) -> dict[str, Any] | None:
     """The release of an item's own reservation; splits, carried takes and included mixes hold none."""
     if item.get("carried") or item.get("included"):
