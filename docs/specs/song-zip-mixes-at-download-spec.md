@@ -1,6 +1,6 @@
 # Song ZIP: mixes made at download, not by Sing All
 
-2026-12-05. Approved by Alan, 2026-12-05. Follows SIG-227 (Song ZIP from the player's takes).
+2026-12-05. Approved by Alan, 2026-12-05. §5 API fixed 2026-12-06 (SIG-239). Follows SIG-227 (Song ZIP from the player's takes).
 
 Parent branch: `claude/song-zip-mixes-at-download`, from `claude/sig-227-song-zip` at `aecc64d`.
 SIG-227 was reverted from local main until this change is ready (§12).
@@ -93,18 +93,135 @@ Only stored data needs care:
 
 ## 5. API
 
-`POST /sing-all/quote`
+Fixed 2026-12-06 (SIG-239). The backend task (SIG-240) and the UI task (SIG-241) build against
+these shapes. Only the parts that change are new; everything not named here keeps today's shape.
 
-- Request: `choices.mixes` is no longer read or validated (`invalid_mixes` goes).
-- Response: `options.mixes` and `options.mixFiles` are removed. `lines` has no `{kind: "mixes"}` entry.
-- The quote record's `choices` has no `mixes`; `items` has no mixes item.
+### 5.1 `POST /sing-all/quote`
 
-`POST /sing-all/jobs`: rebuilds the items without a mixes item, so it still matches the saved quote.
+Request: `{songId: string, choices: SingAllChoices}`.
 
-Job reads (`sing_all.py` `progress`): `options.mixes` stays in the response for old jobs, and
-reads "none" for new ones.
+```ts
+type SingAllChoices = {
+  language?: string; solfegeOnly?: boolean; mode?: "lyrics" | "solfege" | "both";
+  verse?: string; repeats?: boolean; rows?: SingAllRowChoice[]; styleNote?: string;
+  // no "mixes"
+};
+```
 
-`GET /songs/{id}/zip`: unchanged shape. `mixes_to_make` and `credits` follow §3.
+- The backend never reads `choices.mixes`. A request that still carries it (any value) is
+  accepted and the key is ignored; `422 invalid_mixes` no longer exists.
+
+Response (`200`, not blocked by `already_running` / `no_voice_for_language`, which are unchanged):
+
+```ts
+type SingAllQuote = {
+  quoteId: string;
+  blocked: null | "free_plan" | "nothing_to_sing" | "not_enough_credits" | "style_unavailable";
+  rows: SingAllRow[];
+  voices: Array<{ id: string; name: string }>;
+  options: {
+    language: string;
+    languages: Array<{ code: string; label: string | null }>;
+    solfegeOnly: boolean;
+    mode: "lyrics" | "solfege" | "both";
+    verse: string;
+    verses: string[];
+    repeats: boolean;
+    repeatsAvailable: boolean;
+    // removed: mixes, mixFiles
+  };
+  lines: SingAllLine[];
+  total: number;          // sum of the items' creditsReserved: takes + instrumentals
+  balance: number;
+  notes: SingAllNote[];
+  style: { ... };        // unchanged
+  choicesHash: string;
+};
+
+type SingAllLine =
+  | { kind: "singing"; parts: number; takes: number; secondsEach: number; credits: number }
+  | { kind: "preparing"; credits: number }
+  | { kind: "instrumentals"; credits: number }
+  | { kind: "total"; credits: number }
+  | { kind: "balance"; before: number; after: number };
+  // removed: { kind: "mixes"; files; credits }
+```
+
+Saved quote record (Firestore `sing_all_quotes`, not returned): `choices` is
+`{rows, language, solfegeOnly, mode, verse, repeats}` with no `mixes` key, and `choicesHash` is
+computed over that. `items` has no `type: "mixes"` item.
+
+### 5.2 `POST /sing-all/jobs`
+
+Request and response unchanged: `{quoteId}` → `SingAllProgress` (§5.4). The endpoint rebuilds the
+items without a mixes item, so they equal the saved quote's `items`. The new job's `choices` has no
+`mixes` key and its `items` no mixes item, so nothing is reserved, settled or released for mixes.
+
+### 5.3 Retry: `GET` and `POST /sing-all/jobs/{job_id}/retry`
+
+Shapes unchanged:
+
+```ts
+type SingAllRetryQuote = {
+  jobId: string;
+  takes: Array<{ rowId: string; name: string; mode: "lyrics" | "solfege"; voiceName: string; credits: number }>;
+  instrumentals: number;
+  mixes: null | { files: number; credits: number; included: boolean };
+  total: number;
+};
+```
+
+- A job made after this change has no mixes item, so its retry quote has `mixes: null` and the
+  retry job has none.
+- A stored job from before it keeps today's behaviour: the retry carries its mixes item
+  (`included` when the first job paid for its mixes), and `choices.mixes` is copied as today.
+
+### 5.4 Job reads: `GET /sing-all/jobs/{job_id}`, `GET /sing-all/active`, start and retry responses
+
+`SingAllProgress` keeps its shape. The mixes fields stay for stored jobs:
+
+| Field | Job from before the change | New job |
+|---|---|---|
+| `choices.mixes` | its stored choice: `"all"`, `"full"` or `"none"` | `"none"` (no stored key reads as "none", as today) |
+| `package.mixes` | `{done, total}` of its mixes | `{done: 0, total: 0}` |
+| `package.state` | `"mixing"` → `"zipping"` → `"done"` / `"failed"` | the same states; `"mixing"` lasts only until the zip step starts |
+| `receipt[]` with `type: "mixes"` | its charged / refunded / included rows | none |
+
+The card's existing `choices.mixes === "none"` handling (no Mixing step, the "zip couldn't be made"
+message without a refund line) covers new jobs; no new field is needed.
+
+### 5.5 `GET /songs/{session_id}/zip` and `POST /songs/{session_id}/zip`
+
+Shapes unchanged:
+
+```ts
+type SongZipQuote = {
+  state: "blocked" | "quote" | "building" | "ready" | "failed";
+  blocked: "no_package" | "sing_all_running" | "no_takes" | null;
+  manifest_hash: string | null;
+  mixes_to_make: number;   // mixes in §3's plan that can't be reused
+  credits: number;         // mixes_to_make × 1
+  export_id: string | null;
+  error: string | null;
+};
+```
+
+- `mixes_to_make` and `credits` follow the derived recipe (§3). The request
+  `{manifest_hash, credits}`, the `409` codes (`quote_changed` with the new quote,
+  `not_enough_credits`, `reservation_failed`, the blocked codes) and
+  `GET /songs/{session_id}/zip/{export_id}/download` are unchanged.
+- The response does not list which modes or mix kinds the zip will hold. The button keeps its
+  "Download Zip (N cr)" label and no tooltip (§10).
+
+### 5.6 Song ZIP manifest (stored, hashed into `manifest_hash`)
+
+```
+recipe: {"mode": "lyrics" | "solfege" | "both",   # derived from the player's usable takes (§3)
+         "mixes": "all"}                           # always; part mixes only when an instrument sounds
+```
+
+Every other manifest key and the mix identity are unchanged. The README's `Modes:` line uses
+`recipe.mode`.
 
 ## 6. UI
 
@@ -115,6 +232,8 @@ reads "none" for new ones.
 - `api.ts`: `SingAllMixes`, `options.mixes` and `options.mixFiles` go from the quote types; the job
   and receipt types keep their mixes fields for old jobs.
 - No change to the Download zip button: it already shows the zip's quote.
+- The job view keeps its `choices.mixes` handling: a new job reads `"none"` (§5.4), so the card
+  shows no Mixing step for it, and an old job shows its mixes as today.
 
 ## 7. Help text
 
@@ -159,6 +278,9 @@ reads "none" for new ones.
   zip has none) and its unlabelled "as written" line: found in the same check, waiting on Alan.
 - Download zip for a Song with no Sing All at all (only takes sung in chat): the button stays hidden
   (`no_package`), as today.
+- Telling the user which mixes the zip will hold (a tooltip or a line under the button, e.g.
+  "Full mixes (lyrics, solfège) and 8 part mixes"). It needs new fields on `GET /songs/{id}/zip`;
+  left out so this change stays as approved. Ask Alan.
 
 ## 11. Open for review
 
