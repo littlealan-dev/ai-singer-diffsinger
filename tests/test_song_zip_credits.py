@@ -217,12 +217,15 @@ def test_worker_frees_unused_hold_when_mix_becomes_reusable(workspace):
 
 def test_zero_credit_build_creates_no_hold(workspace):
     w = workspace
-    w.parent([w.take("Soprano", "P1")], mixes="none")
+    w.parent([w.take("Soprano", "P1")], mixes="full")
 
     async def scenario():
         q = await w.quote()
         assert q["credits"] == 0 and (await w.start(q))[0] == 202
-        assert (await w.work(q))["reservationId"] is None
+        record = await w.work(q)
+        assert record["reservationId"] is None
+        assert json.loads(record["manifest"])["recipe"] == {"mode": "lyrics", "mixes": "all"}
+        assert len(record["mixes"]) == 1 and record["mixes"][0]["reused"]
         assert _balance(w) == (100, 0)
         assert not _reservations(w) and not _ledger(w)
 
