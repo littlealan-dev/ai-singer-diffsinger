@@ -53,7 +53,7 @@ class Build:
     midi: bytes | None
     sounds: list[TrackSound | None]
     mixes: list[Mix]
-    recipe: dict
+    recipe_job: dict
     score_version: int
     song_info: dict | None
 
@@ -245,12 +245,14 @@ def _source_tracks(tracks: list[tuple[dict, dict]], mode: str) -> dict[tuple[str
             if mode == "both" or (track.get("mode") or "lyrics") == mode}
 
 
-async def _build_inputs(db, state, repeats: bool, source_tracks: dict, recipe: dict, parents: list[dict],
+async def _build_inputs(db, state, repeats: bool, source_tracks: dict, recipe_job: dict, parents: list[dict],
                         orchestrator) -> Build:
-    choices = recipe.get("choices") or {}
+    modes = {mode for mode, _ in source_tracks}
+    recipe = {"mode": "both" if modes == {"lyrics", "solfege"} else next(iter(modes)),
+              "mixes": "all"}
     midi, sounds = await _current_midi(state, repeats, orchestrator)
     meta = _source_metadata(parents)
-    legacy_order = {item["childJobId"]: i for i, (item, _) in enumerate(_done_takes(recipe))}
+    legacy_order = {item["childJobId"]: i for i, (item, _) in enumerate(_done_takes(recipe_job))}
     entries = []
     sources = {}
     for (mode, part_key), (track, job) in sorted(source_tracks.items()):
@@ -259,11 +261,11 @@ async def _build_inputs(db, state, repeats: bool, source_tracks: dict, recipe: d
         sources[source_id] = _take_for_zip(track, job, meta.get(source_id))
     sources = dict(sorted(sources.items(), key=lambda pair: legacy_order.get(pair[0], len(legacy_order))))
     readme = package._package_readme(state.title or songs.UNTITLED_SONG, state.song_info,
-                                     choices["mode"], repeats, list(sources.values()))
+                                     recipe["mode"], repeats, list(sources.values()))
     title = package._safe_name(state.title or songs.UNTITLED_SONG)
     manifest = {
         "v": 1, "score_id": state.score_id, "repeats": repeats,
-        "recipe": {"mode": choices["mode"], "mixes": choices.get("mixes") or "none"},
+        "recipe": recipe,
         "takes": entries, "midi_sha256": _hash(midi) if midi is not None else None,
         "sounds": [[sound.bank, sound.program] if sound else None for sound in sounds],
         "soundfont": Path(orchestrator._settings.sing_all_soundfont_path).name,
@@ -275,7 +277,7 @@ async def _build_inputs(db, state, repeats: bool, source_tracks: dict, recipe: d
               and bool((job.get("choices") or {}).get("repeats")) == repeats]
     mixes = await asyncio.to_thread(_plan, db, state, orchestrator, manifest, sources, legacy)
     return Build(_json(manifest), title, readme, sources, midi, sounds, mixes,
-                 recipe, state.current_score_version, state.song_info)
+                 recipe_job, state.current_score_version, state.song_info)
 
 
 async def _prepare(session_id: str, uid: str, orchestrator) -> tuple[str | None, Build | None]:
@@ -285,8 +287,8 @@ async def _prepare(session_id: str, uid: str, orchestrator) -> tuple[str | None,
         raise KeyError(session_id)
     db = get_firestore_client()
     parents = await asyncio.to_thread(_parent_jobs, db, session_id, uid)
-    recipe = next((job for job in parents if _package_state(job) == "done"), None)
-    if not recipe:
+    recipe_job = next((job for job in parents if _package_state(job) == "done"), None)
+    if not recipe_job:
         return "no_package", None
     if any(job.get("status") in ACTIVE_JOB_STATUSES
            or _package_state(job) in {"mixing", "zipping"} for job in parents):
@@ -300,12 +302,11 @@ async def _prepare(session_id: str, uid: str, orchestrator) -> tuple[str | None,
         player, score_id=state.score_id, score_summary=state.score_summary,
         jobs_by_id={key: job for key, job in jobs.items() if job.get("sessionId") == session_id
                     and job.get("userId") == uid}))
-    mode = recipe["choices"]["mode"]
-    source_tracks = _source_tracks(eligible, mode)
+    source_tracks = _source_tracks(eligible, "both")
     if not source_tracks:
         return "no_takes", None
     return None, await _build_inputs(
-        db, state, bool(player.get("repeats")), source_tracks, recipe, parents, orchestrator)
+        db, state, bool(player.get("repeats")), source_tracks, recipe_job, parents, orchestrator)
 
 
 def _summary(blocked: str | None, export_id: str | None, build: Build | None,
@@ -458,7 +459,7 @@ def _legacy_archive_matches(path: str, build: Build, orchestrator) -> bool:
 
 
 def _shortcut(build: Build, orchestrator) -> tuple[str, list[dict]] | None:
-    recipe = build.recipe
+    recipe = build.recipe_job
     choices = recipe["choices"]
     parent_ids = [item["childJobId"] for item, _ in _done_takes(recipe)]
     if sorted(parent_ids) != sorted(build.takes) or build.mixes_to_make:
@@ -478,7 +479,7 @@ def _shortcut(build: Build, orchestrator) -> tuple[str, list[dict]] | None:
     legacy_takes = [package._package_take(item, row, choices.get("verse", ""))
                     for item, row in _done_takes(recipe)]
     candidate = package._package_readme(
-        legacy_title, build.song_info, choices["mode"], manifest["repeats"], legacy_takes)
+        legacy_title, build.song_info, manifest["recipe"]["mode"], manifest["repeats"], legacy_takes)
     if candidate != build.readme:
         return None
     mixes = []
@@ -510,9 +511,9 @@ async def start_or_join(session_id: str, uid: str, manifest_hash: str, credits: 
         "uid": uid, "sessionId": session_id, "manifestHash": build.hash, "manifest": build.manifest,
         "state": "ready" if legacy_path else "building",
         "credits": current["credits"], "mixesToMake": current["mixes_to_make"],
-        "zipPath": legacy_path, "files": build.recipe["package"].get("files") if legacy_path else [],
+        "zipPath": legacy_path, "files": build.recipe_job["package"].get("files") if legacy_path else [],
         "mixes": legacy_mixes, "error": None, "startedAt": now, "updatedAt": now,
-        "legacySourceJobId": build.recipe["jobId"] if legacy_path else None,
+        "legacySourceJobId": build.recipe_job["jobId"] if legacy_path else None,
     }, old)
     if error:
         return 409, {"code": error}
@@ -606,6 +607,8 @@ async def _worker_inputs(db, record: dict, orchestrator) -> tuple[Build, dict]:
     uid, sid = record["uid"], record["sessionId"]
     manifest = json.loads(record["manifest"])
     ids = [take["source_job_id"] for take in manifest["takes"]]
+    if not ids:
+        raise ValueError("no_takes")
     jobs = await asyncio.to_thread(orchestrator._job_store.get_jobs, ids)
     tracks = {}
     for take in manifest["takes"]:
@@ -623,10 +626,10 @@ async def _worker_inputs(db, record: dict, orchestrator) -> tuple[Build, dict]:
     if state.user_id != uid or not state.song():
         raise ValueError("song_not_found")
     parents = await asyncio.to_thread(_parent_jobs, db, sid, uid)
-    recipe = next((job for job in parents if _package_state(job) == "done"), None)
-    if not recipe:
+    recipe_job = next((job for job in parents if _package_state(job) == "done"), None)
+    if not recipe_job:
         raise ValueError("no_package")
-    build = await _build_inputs(db, state, manifest["repeats"], tracks, recipe, parents, orchestrator)
+    build = await _build_inputs(db, state, manifest["repeats"], tracks, recipe_job, parents, orchestrator)
     if build.hash != record["manifestHash"] or build.mixes_to_make > record["mixesToMake"]:
         raise ValueError("quote_changed")
     return build, jobs

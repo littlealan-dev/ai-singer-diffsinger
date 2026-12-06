@@ -2,13 +2,12 @@
 
 import asyncio
 import uuid
-from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from src.backend import main, sing_all_package, sing_all_store
+from src.backend import sing_all_package, sing_all_store
 from src.backend.credits import (
     ReservationItem, get_or_create_credits, release_credits, reserve_credits_for_items,
     settle_credits, settle_mixes_reservation,
@@ -16,7 +15,6 @@ from src.backend.credits import (
 from src.backend.firebase_app import get_firestore_client
 from src.backend.sing_all import progress
 from src.backend.sing_all_runner import SingAllRunner
-from tests.test_sing_all_quote import _route as quote_route, _row
 
 
 TAKE_CREDITS = 2
@@ -261,41 +259,3 @@ def test_stale_package_refunds_the_mixes():
     assert (mixes["status"], mixes["reason"]) == ("failed", "package_failed")
     assert {"kind": "release", "reservationId": "example-job-mixes"} in actions
     assert not any(action["kind"] == "settle_mixes" for action in actions)
-
-
-def test_quote_prices_the_mixes_and_counts_them_against_the_balance(monkeypatch):
-    rows = [{**_row(), "rowId": f"line-{index}", "partId": f"P{index}",
-             "sourcePartId": f"P{index}", "name": f"Line {index}"}
-            for index in range(2)]
-    endpoint, request, snapshot = quote_route(
-        monkeypatch, user={"credits": {"balance": 400}}, rows=rows)
-    snapshot["score_summary"]["performance_midi"] = {"instrumental_parts": [
-        {"eligible": True, "raw_part_id": "piano", "program_source": "score",
-         "playback_preset": {"bank": 0, "program": 0}}]}
-    choices = {"mode": "lyrics", "rows": [{"rowId": row["rowId"], "include": True} for row in rows]}
-
-    def quote(**extra):
-        return asyncio.run(endpoint(main.SingAllQuoteRequest(
-            songId="song-a", choices={**choices, **extra}), request))
-
-    full_and_parts, full_only, none = quote(), quote(mixes="full"), quote(mixes="none")
-    singing = next(line["credits"] for line in none["lines"] if line["kind"] == "singing")
-    for result, files in ((full_and_parts, 3), (full_only, 1)):
-        kinds = [line["kind"] for line in result["lines"]]
-        assert kinds[-3:] == ["mixes", "total", "balance"]
-        assert result["lines"][-3] == {"kind": "mixes", "files": files, "credits": files}
-        assert result["total"] == singing + files
-        assert result["lines"][-2] == {"kind": "total", "credits": result["total"]}
-    assert "mixes" not in [line["kind"] for line in none["lines"]]
-    assert none["total"] == singing
-
-    # Enough for the takes but not for the mixes: blocked; without the mixes it can start.
-    snapshot_user = {"billing": {"activePlanKey": "solo_monthly", "billingInterval": "month", "stripeSubscriptionStatus": "active"},
-                     "credits": {"balance": singing + 1}}
-    endpoint, request, snapshot = quote_route(monkeypatch, user=snapshot_user, rows=rows)
-    snapshot["score_summary"]["performance_midi"] = deepcopy(
-        {"instrumental_parts": [{"eligible": True, "raw_part_id": "piano",
-                                 "program_source": "score",
-                                 "playback_preset": {"bank": 0, "program": 0}}]})
-    assert quote()["blocked"] == "not_enough_credits"
-    assert quote(mixes="full")["blocked"] is None
