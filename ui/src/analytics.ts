@@ -1,4 +1,4 @@
-import type { SingAllDecision, SingAllMixes, SingAllMode, SingAllStage, SingAllTakeMode, SongLicense } from "./api";
+import type { SingAllDecision, SingAllMode, SingAllStage, SingAllTakeMode, SongLicense } from "./api";
 import type { BillingPlanKey } from "./billing/plans";
 import { logAnalyticsEvent } from "./firebase";
 
@@ -35,17 +35,15 @@ type QuoteCounts = {
   splits: number;
   takes: number;
   mode: SingAllMode;
-  mixes: SingAllMixes;
   credits: number;
 };
 
-function quoteParams({ parts, splits, takes, mode, mixes, credits }: QuoteCounts) {
+function quoteParams({ parts, splits, takes, mode, credits }: QuoteCounts) {
   return {
     parts: countRange(parts),
     splits: countRange(splits),
     takes: countRange(takes),
     mode,
-    mixes,
     credits_range: creditsRange(credits),
   };
 }
@@ -69,7 +67,7 @@ export function singAllQuoteShown(
 }
 
 export type SingAllQuoteField =
-  | "voice" | "mode" | "verse" | "repeats" | "mixes"
+  | "voice" | "mode" | "verse" | "repeats"
   | "language" | "include_part" | "style" | "staff_layout";
 
 export function singAllQuoteChanged(field: SingAllQuoteField) {

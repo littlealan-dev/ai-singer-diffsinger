@@ -67,8 +67,6 @@ function quoteFor(choices: Json, overrides: Json = {}): Json {
       verses: ["1", "2"],
       repeats: choices.repeats ?? false,
       repeatsAvailable: true,
-      mixes: choices.mixes ?? "all",
-      mixFiles: { all: sung + 1, full: 1 },
     },
     lines: [
       { kind: "singing", parts: sung, takes: sung, secondsEach: 30, credits: sung },
@@ -639,49 +637,19 @@ test("from another Song the pill opens the running job's Song", async ({ page })
   await expect(page).toHaveURL(/\/app\/song\/song-other$/);
 });
 
-test("Customise offers the mixes; with no instrument sounding, only the full mix or none", async ({ page }) => {
-  const backend = await openSong(page, "sing-all-mixes-choice");
+test("the quote has no mixes: no Mixes choice, no mixes line, and none sent (SIG-238)", async ({ page }) => {
+  const backend = await openSong(page, "sing-all-no-mixes-choice");
   await goToSong(page);
-  backend.nextQuote((choices) => ({
-    body: quoteFor(choices, {
-      lines: [
-        { kind: "singing", parts: 2, takes: 2, secondsEach: 30, credits: 2 },
-        { kind: "mixes", files: 3, credits: 3 },
-        { kind: "total", credits: 5 },
-        { kind: "balance", before: 42, after: 37 },
-      ],
-      total: 5,
-    }),
-  }));
   await openCard(page);
-  await expect(card(page).locator(".sing-all-quote-table")).toContainText("Mixes 3 files");
-  await expect(page.getByTestId("sing-all-sing-it")).toHaveText("Sing it · 5 cr");
+  await expect(card(page).locator(".sing-all-quote-table")).not.toContainText("Mixes");
+  await expect(page.getByTestId("sing-all-sing-it")).toHaveText("Sing it · 3 cr");
 
   await card(page).getByRole("button", { name: /Customise/ }).click();
-  const mixes = card(page).getByRole("group", { name: "Mixes" });
-  await expect(mixes.getByRole("button")).toHaveText(["Full and part mixes (3)", "Full mix only (1)", "None"]);
-  await expect(mixes.getByRole("button", { name: "Full and part mixes (3)" })).toHaveAttribute("aria-pressed", "true");
-
-  await mixes.getByRole("button", { name: "Full mix only (1)" }).click();
-  await expect.poll(() => backend.quotes.length).toBe(2);
-  expect(backend.quotes[1]).toMatchObject({ mixes: "full" });
-  await expect(mixes.getByRole("button", { name: "Full mix only (1)" })).toHaveAttribute("aria-pressed", "true");
-
-  // A later change keeps the choice.
+  await expect(card(page).getByRole("group", { name: "Mixes" })).toHaveCount(0);
   await card(page).getByRole("button", { name: "Both" }).click();
-  await expect.poll(() => backend.quotes.length).toBe(3);
-  expect(backend.quotes[2]).toMatchObject({ mode: "both", mixes: "full" });
-
-  // No instrument sounds: part mixes would repeat the solo vocals, so they aren't offered.
-  backend.nextQuote((choices) => ({
-    body: quoteFor(choices, {
-      options: { ...(quoteFor(choices).options as Json), mixes: "full", mixFiles: { all: 1, full: 1 } },
-    }),
-  }));
-  await mixes.getByRole("button", { name: "None" }).click();
-  await expect.poll(() => backend.quotes.length).toBe(4);
-  await expect(mixes.getByRole("button")).toHaveText(["Full mix (1)", "None"]);
-  await expect(mixes.getByRole("button", { name: "Full mix (1)" })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => backend.quotes.length).toBe(2);
+  expect(backend.quotes[1]).toMatchObject({ mode: "both" });
+  expect(backend.quotes.every((choices) => !("mixes" in choices))).toBe(true);
 });
 
 test("packaging shows Mixing, then Packing the zip; the ended card downloads the zip", async ({ page }) => {

@@ -838,9 +838,9 @@ function CreditRatesTable() {
             <td>Once per uploaded score, regardless of the number of instrument tracks</td>
           </tr>
           <tr>
-            <th scope="row">Sing All mixes</th>
+            <th scope="row">Mixes in Download zip</th>
             <td>1 credit per mix file</td>
-            <td>For each full mix and part-dominant mix you choose, whatever its length</td>
+            <td>For each full mix and part-dominant mix the zip has to make, whatever its length. A mix already made from the same takes is free</td>
           </tr>
         </tbody>
       </table>

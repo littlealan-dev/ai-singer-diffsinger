@@ -10,7 +10,6 @@ import {
   startSingAllRetry,
   type SingAllChoices,
   type SingAllControls,
-  type SingAllMixes,
   type SingAllMode,
   type SingAllNote,
   type SingAllProgress,
@@ -188,7 +187,6 @@ function analyticsCounts(quote: SingAllQuote) {
     splits: new Set(quote.rows.filter((row) => row.include && row.split).map((row) => row.sourcePartId)).size,
     takes: singing?.takes ?? 0,
     mode: quote.options.mode,
-    mixes: quote.options.mixes ?? ("none" as const),
     credits: quote.total,
   };
 }
@@ -324,7 +322,6 @@ function SingAllQuoteView({
       mode: quote.options.mode,
       verse: quote.options.verse,
       repeats: quote.options.repeats,
-      ...(quote.options.mixes ? { mixes: quote.options.mixes } : {}),
       rows: quote.rows.map(({ rowId, include, voice, voicePicked }) => ({ rowId, include, voice, voicePicked })),
       ...patch,
     });
@@ -333,7 +330,7 @@ function SingAllQuoteView({
     if (!quote) return;
     if (field === "voice" || field === "include_part") {
       singAllQuoteChanged(field);
-    } else if (field === "mode" || field === "verse" || field === "repeats" || field === "mixes" || field === "language") {
+    } else if (field === "mode" || field === "verse" || field === "repeats" || field === "language") {
       if (patch[field] !== quote.options[field]) singAllQuoteChanged(field);
     }
     setUserChanged(true);
@@ -359,7 +356,7 @@ function SingAllQuoteView({
   const reset = () => {
     const initial = firstQuote.current;
     if (quote && initial) {
-      for (const field of ["mode", "verse", "repeats", "mixes", "language"] as const) {
+      for (const field of ["mode", "verse", "repeats", "language"] as const) {
         if (quote.options[field] !== initial.options[field]) singAllQuoteChanged(field);
       }
       if (quote.rows.some((row) => row.voicePicked === "user")) singAllQuoteChanged("voice");
@@ -571,20 +568,6 @@ function SingAllQuoteView({
                   <td className="sing-all-num">{line.credits} cr</td>
                 </tr>
               );
-            case "mixes":
-              return (
-                <tr key="mixes">
-                  <td>
-                    Mixes
-                    <span className="sing-all-muted sing-all-inline-note">
-                      {" "}
-                      {line.files} file{line.files === 1 ? "" : "s"}
-                    </span>
-                    <InfoTip text="Balanced MP3 mixes of the sung parts, in the zip you download when it's done." />
-                  </td>
-                  <td className="sing-all-num">{line.credits} cr</td>
-                </tr>
-              );
             case "total":
               return (
                 <tr key="total" className={clsx("sing-all-total", notEnough && "sing-all-short")}>
@@ -645,24 +628,6 @@ function SingAllQuoteView({
     );
 
   const languages = q.options.languages;
-  // With no instrument sounding, part mixes would repeat the solo vocals: only the full mix is offered.
-  // A backend from before step 4 sends no mix counts, and the card offers no mixes.
-  const mixFiles = q.options.mixFiles ?? null;
-  const allFiles = mixFiles?.all ?? 0;
-  const fullFiles = mixFiles?.full ?? 0;
-  const partMixesOffered = allFiles !== fullFiles;
-  const quotedMixes = q.options.mixes ?? "all";
-  const shownMixes: SingAllMixes = !partMixesOffered && quotedMixes === "all" ? "full" : quotedMixes;
-  const mixChoices: Array<[SingAllMixes, string]> = partMixesOffered
-    ? [
-        ["all", `Full and part mixes (${allFiles})`],
-        ["full", `Full mix only (${fullFiles})`],
-        ["none", "None"],
-      ]
-    : [
-        ["full", `Full mix (${fullFiles})`],
-        ["none", "None"],
-      ];
   const customiseRows = (
     <div className="sing-all-rows">
       <div className="sing-all-row">
@@ -795,26 +760,6 @@ function SingAllQuoteView({
           {seconds > 0 && <span className="sing-all-muted">{formatDuration(seconds)}</span>}
         </span>
       </div>
-
-      {mixFiles && (
-        <div className="sing-all-row">
-          <span className="sing-all-row-label">Mixes</span>
-          <div className="sing-all-segmented" role="group" aria-label="Mixes">
-            {mixChoices.map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={clsx(shownMixes === value && "active")}
-                aria-pressed={shownMixes === value}
-                disabled={pending}
-                onClick={() => customise({ mixes: value }, "mixes")}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
 
       <div className="sing-all-row-block">
         <div className="sing-all-row">
