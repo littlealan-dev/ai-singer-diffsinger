@@ -258,7 +258,12 @@ async function openAsViewer(browser: Browser, backend: Backend, link: string) {
 
 const shareBox = (page: Page) => page.getByRole("dialog", { name: "Share this song" });
 const row = (page: Page, key: string) => page.getByTestId(`share-row-${key}`);
-const rowSwitch = (page: Page, key: string) => row(page, key).getByRole("button");
+const rowSwitch = (page: Page, key: string) => row(page, key).getByRole("switch");
+/** The parts' switches and the Lyrics/Solfège choice are in the player's settings, behind the gear. */
+async function openSettings(page: Page) {
+  const gear = page.getByRole("button", { name: "Settings" });
+  if ((await gear.getAttribute("aria-expanded")) !== "true") await gear.click();
+}
 
 async function shareFromTheApp(page: Page): Promise<string> {
   await page.getByTestId("share-song").click();
@@ -354,25 +359,18 @@ test("start rows: the owner's mute, solo and bus decide where each row starts", 
   expect(result.noMidi).toEqual({ vocals: ["A:true"], instruments: [] });
 });
 
-test("part chips: initials, numbers kept, and clashing parts take more letters", async ({ page }) => {
+test("the instruments' one switch turns back on what the owner left on, or all if none", async ({ page }) => {
   await page.goto("/");
   const result = await page.evaluate(async () => {
-    const { partInitials } = await import("/src/share/partInitials.ts");
+    const { instrumentsToTurnOn } = await import("/src/share/startRows.ts");
+    const rows = (...on: boolean[]) => on.map((value, index) => ({ key: `inst-P${index + 3}`, on: value })) as never;
     return [
-      partInitials(["Soprano", "Alto", "Tenor", "Bass"]),
-      partInitials(["Soprano 1", "Soprano 2", "Part P3", "Mezzo-Soprano"]),
-      partInitials(["Bass", "Baritone", "Piano"]),
-      partInitials(["Soprano", "Soprano"]),
-      partInitials(["女高音", "", "Alto (solo)"]),
+      [...instrumentsToTurnOn(rows(true, false, true))],
+      [...instrumentsToTurnOn(rows(false, false))],
+      [...instrumentsToTurnOn(rows())],
     ];
   });
-  expect(result).toEqual([
-    ["S", "A", "T", "B"],
-    ["S1", "S2", "P3", "MS"],
-    ["Bas", "Bar", "P"],
-    ["Sop", "Sop"],  // the same name twice stays the same; the chip's label tells them apart
-    ["女", "?", "AS"],
-  ]);
+  expect(result).toEqual([["inst-P3", "inst-P5"], ["inst-P3", "inst-P4"], []]);
 });
 
 test("Share shows the notice the first time, then the link, and Copy copies it", async ({ page }) => {
@@ -477,11 +475,21 @@ test("the page, signed out: title, score, one row per sung part, and Play plays"
   await expect(viewer).toHaveTitle(`${TITLE} · SightSinger`);
   await expect(viewer.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
   await expect(viewer.locator(".share-song-score svg").first()).toBeVisible();
+  // The settings name the parts only; Song info carries the voices.
+  await openSettings(viewer);
   await expect(viewer.getByTestId(/^share-row-/)).toHaveCount(2);
-  // The chips name the parts by initials only; Song info carries the voices.
-  await expect(row(viewer, "P1:lyrics")).toHaveText("S");
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAccessibleName("Soprano: on");
+  await expect(row(viewer, "P1:lyrics")).toHaveText("Soprano");
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAccessibleName("Soprano");
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "true");
   await expect(viewer.getByText("Voice A", { exact: true })).toHaveCount(0);
+  await viewer.getByRole("button", { name: "Settings" }).click();
+  await expect(viewer.locator(".share-song-settings")).toHaveCount(0);
+  // Share is an icon with its name as a tooltip; Sign In for Free sits beside it, not in the header.
+  const titleRow = viewer.locator(".share-song-title-row");
+  await expect(titleRow.getByRole("button", { name: "Share" })).toHaveText("");
+  await expect(titleRow.getByRole("button", { name: "Share" })).toHaveAttribute("title", "Share");
+  await expect(titleRow.getByRole("link", { name: "Sign In for Free" })).toBeVisible();
+  await expect(viewer.locator(".share-page-header .share-page-cta")).toHaveCount(0);
   const info = viewer.locator(".share-song-info");
   await expect(info).toContainText("ComposerMade-up Composer");
   await expect(info).toContainText("VoicesVoice A");
@@ -597,13 +605,20 @@ test("the score comes first with the player over it; a laptop puts the details o
     expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width + 1);
     expect(button.y + button.height).toBeLessThanOrEqual(box.y + box.height + 1);
   };
-  const controls = ["Play", "Stop", "Zoom in", "Page view", "Soprano: on", "Tenor: on"];
+  const controls = ["Play", "Stop", "Zoom in", "Page view", "Settings"];
 
   // A phone: the score on top, the player's controls over it, the title and details below.
   await viewer.setViewportSize({ width: 375, height: 812 });
-  await expect(viewer.getByTestId(/^share-row-/)).toHaveText(["S", "A", "T"]);
   let score = await area(".share-song-stage");
   for (const name of controls) await inside(name, score);
+  // The settings open over the score too, with each part by its full name.
+  await openSettings(viewer);
+  await expect(viewer.getByTestId(/^share-row-/)).toHaveText(["Soprano", "Alto", "Tenor"]);
+  const settings = await area(".share-song-settings");
+  expect(settings.y).toBeGreaterThanOrEqual(score.y);
+  expect(settings.y + settings.height).toBeLessThanOrEqual(score.y + score.height);
+  await viewer.keyboard.press("Escape");
+  await expect(viewer.locator(".share-song-settings")).toHaveCount(0);
   expect((await area(".share-song-title")).y).toBeGreaterThanOrEqual(score.y + score.height);
   expect((await area(".share-song-info")).y).toBeGreaterThan(score.y + score.height);
 
@@ -661,18 +676,21 @@ test("the owner's mix: a muted part starts off, a soloed one alone starts on, an
   const link = await shareFromTheApp(page);
 
   const viewer = await openAsViewer(browser, backend, link);
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-pressed", "false");
-  await expect(rowSwitch(viewer, "P2:lyrics")).toHaveAttribute("aria-pressed", "true");
+  await openSettings(viewer);
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "false");
+  await expect(rowSwitch(viewer, "P2:lyrics")).toHaveAttribute("aria-checked", "true");
   await rowSwitch(viewer, "P1:lyrics").click();
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-pressed", "true");
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "true");
   await viewer.reload();
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-pressed", "false");
+  await openSettings(viewer);
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "false");
 
   backend.state.vocals[0].muted = false;
   backend.state.vocals[1].solo = true;
   await viewer.reload();
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-pressed", "false");
-  await expect(rowSwitch(viewer, "P2:lyrics")).toHaveAttribute("aria-pressed", "true");
+  await openSettings(viewer);
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "false");
+  await expect(rowSwitch(viewer, "P2:lyrics")).toHaveAttribute("aria-checked", "true");
   await viewer.context().close();
 });
 
@@ -688,6 +706,7 @@ test("takes in both modes open on lyrics, and the switch shows the solfège ones
   const link = await shareFromTheApp(page);
 
   const viewer = await openAsViewer(browser, backend, link);
+  await openSettings(viewer);
   const sungIn = viewer.getByRole("group", { name: "Sung in" });
   await expect(sungIn.getByRole("button", { name: "Lyrics" })).toHaveAttribute("aria-pressed", "true");
   await expect(viewer.getByTestId(/^share-row-/)).toHaveCount(2);
@@ -698,6 +717,7 @@ test("takes in both modes open on lyrics, and the switch shows the solfège ones
 
   backend.state.vocals.splice(2, 1);
   await viewer.reload();
+  await openSettings(viewer);
   await expect(viewer.getByTestId(/^share-row-/)).toHaveCount(2);
   await expect(viewer.getByRole("group", { name: "Sung in" })).toHaveCount(0);
   await viewer.context().close();
@@ -712,13 +732,16 @@ test("instruments: the soundfont loads only on the first Play with an instrument
   const link = await shareFromTheApp(page);
 
   const viewer = await openAsViewer(browser, backend, link);
-  await expect(row(viewer, "inst-P3")).toBeVisible();
-  await expect(row(viewer, "inst-P3")).toHaveText("P");
-  await expect(rowSwitch(viewer, "inst-P3")).toHaveAccessibleName("Piano: on");
-  await expect(rowSwitch(viewer, "inst-P3")).toHaveClass(/instrument/);
-  await rowSwitch(viewer, "inst-P3").click();
-  await expect(rowSwitch(viewer, "inst-P3")).toHaveAttribute("aria-pressed", "false");
-  await rowSwitch(viewer, "inst-P3").click();
+  // One switch for all the instruments, not one per instrument.
+  await openSettings(viewer);
+  await expect(row(viewer, "inst-P3")).toHaveCount(0);
+  await expect(row(viewer, "instruments")).toHaveText("Instruments");
+  await expect(rowSwitch(viewer, "instruments")).toHaveAttribute("aria-checked", "true");
+  await rowSwitch(viewer, "instruments").click();
+  await expect(rowSwitch(viewer, "instruments")).toHaveAttribute("aria-checked", "false");
+  await rowSwitch(viewer, "instruments").click();
+  await expect(rowSwitch(viewer, "instruments")).toHaveAttribute("aria-checked", "true");
+  await viewer.keyboard.press("Escape");
   await expect(viewer.getByRole("button", { name: "Play" })).toBeEnabled();
   await viewer.waitForTimeout(500);
   expect(backend.soundfontRequests()).toBe(0);

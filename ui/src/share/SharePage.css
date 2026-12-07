@@ -112,11 +112,35 @@
   overflow-wrap: anywhere;
 }
 
-.share-song-title-row .btn-secondary-inline {
-  display: inline-flex;
+/* Sign In for Free, smaller here than in the header, then Share as an icon. */
+.share-song-actions {
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.share-song-actions .share-page-cta {
+  padding: 7px 14px;
+  font-size: 0.85rem;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.share-song-share {
+  display: inline-grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e2e8f0;
+  cursor: pointer;
+}
+
+.share-song-share:hover {
+  background: rgba(255, 255, 255, 0.1);
 }
 
 /* The score on top with the player laid over it (as a video on YouTube); the title,
@@ -187,57 +211,10 @@
 
 .share-song-overlay-top {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   align-items: flex-start;
   gap: 8px;
   padding: 10px;
-}
-
-.share-song-chips {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-}
-
-/* A part's on/off switch: its initials in a round chip, filled when on. */
-.share-song-chip {
-  min-width: 36px;
-  height: 36px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1.5px dashed rgba(255, 255, 255, 0.55);
-  background: rgba(15, 12, 30, 0.62);
-  color: rgba(255, 255, 255, 0.6);
-  font: inherit;
-  font-weight: 700;
-  font-size: 0.9rem;
-  cursor: pointer;
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-}
-
-.share-song-chip[aria-pressed="false"] {
-  text-decoration: line-through;
-}
-
-.share-song-chip[aria-pressed="true"] {
-  border: 1.5px solid #c4b5fd;
-  background: rgba(124, 92, 255, 0.92);
-  color: #fff;
-}
-
-/* An instrument's chip is square-cornered and teal, so it reads apart from the sung parts. */
-.share-song-chip.instrument {
-  border-radius: 10px;
-}
-
-.share-song-chip.instrument[aria-pressed="true"] {
-  border-color: #99f6e4;
-  background: rgba(13, 148, 136, 0.92);
 }
 
 .share-song-view-tools {
@@ -340,10 +317,10 @@
  * the engine's seek box join this grid so its slider and time can sit on different lines. */
 .share-song-bar {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto 1fr auto auto;
   grid-template-areas:
-    "stop time volume"
-    "slider slider slider";
+    "stop time volume gear"
+    "slider slider slider slider";
   align-items: center;
   gap: 4px 10px;
   padding: 0 12px 8px;
@@ -387,6 +364,136 @@
   accent-color: #a78bfa;
 }
 
+.share-song-gear {
+  grid-area: gear;
+  width: 32px;
+  height: 32px;
+}
+
+.share-song-gear[aria-expanded="true"] svg {
+  transform: rotate(45deg);
+}
+
+.share-song-gear svg {
+  transition: transform 200ms ease;
+}
+
+/* The settings, as YouTube's: a dark sheet above the bottom bar, on the right. */
+.share-song-settings {
+  position: absolute;
+  right: 10px;
+  bottom: 64px;
+  width: min(300px, calc(100% - 20px));
+  max-height: calc(100% - 84px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 8px 0;
+  border-radius: 14px;
+  background: rgba(20, 18, 32, 0.92);
+  color: #fff;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: auto;
+}
+
+.share-song-stage.overlay-hidden .share-song-settings {
+  display: none;
+}
+
+.share-song-settings-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 16px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.share-song-settings-heading {
+  font-size: 0.9rem;
+}
+
+.share-song-mode {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.share-song-mode button {
+  padding: 5px 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.7);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
+.share-song-mode button[aria-pressed="true"] {
+  background: rgba(124, 92, 255, 0.9);
+  color: #fff;
+}
+
+.share-song-settings-parts {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 0;
+}
+
+.share-song-settings-parts .share-song-empty {
+  padding: 8px 16px;
+}
+
+.share-song-part {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 16px;
+}
+
+.share-song-part-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 0.92rem;
+  overflow-wrap: anywhere;
+}
+
+/* An on/off switch, as YouTube's: a pill with a knob that slides right when on. */
+.share-song-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+
+.share-song-switch span {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #fff;
+  transition: transform 150ms ease;
+}
+
+.share-song-switch[aria-checked="true"] {
+  background: #7c5cff;
+}
+
+.share-song-switch[aria-checked="true"] span {
+  transform: translateX(18px);
+}
+
 .share-song-statuses {
   display: flex;
   flex-direction: column;
@@ -401,10 +508,6 @@
 
 .share-song-status.error {
   color: #fca5a5;
-}
-
-.share-song .vocal-mode-switch {
-  max-width: 220px;
 }
 
 .share-song-parts-toggle {

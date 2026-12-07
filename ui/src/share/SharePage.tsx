@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import clsx from "clsx";
 import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { Link, useParams } from "react-router-dom";
-import { ChevronDown, Minus, Pause, Play, Plus, Share2, Square, Volume2 } from "lucide-react";
+import { Check, ChevronDown, Mic, Minus, Pause, Piano, Play, Plus, Settings, Share2, Square, Volume2 } from "lucide-react";
 import { getContext as getToneContext } from "tone";
 import {
   ApiError,
@@ -45,8 +45,7 @@ import {
   shareControlUse, shareCtaClick, shareLinkCopied, shareListenProgress, sharePageUnavailable,
   sharePageView, sharePlay, type ShareControl,
 } from "../analytics";
-import { partInitials } from "./partInitials";
-import { startRows, type ShareRows } from "./startRows";
+import { instrumentsToTurnOn, startRows, type ShareRows } from "./startRows";
 import "./SharePage.css";
 
 type Load =
@@ -121,8 +120,6 @@ function SharedLink({ token }: { token: string }) {
     });
   }, [load, user]);
 
-  const ownSongId = load.kind === "ready" && load.data.is_owner ? load.data.song_id : null;
-
   return (
     <div className="share-page">
       <header className="share-page-header">
@@ -131,24 +128,12 @@ function SharedLink({ token }: { token: string }) {
             <img className="brand-banner" src="/content/images/logo-hackaton-white.png" alt="" />
           </span>
         </Link>
-        <div className="share-page-header-actions">
-          {/* One button for everyone. A visitor may not know SightSinger yet, so it opens the
-              marketing site's home page rather than sign-in; a signed-in owner goes straight back
-              to this Song. */}
-          {ownSongId ? (
-            <Link
-              className="share-page-cta"
-              to={`/app/song/${ownSongId}`}
-              onClick={() => shareCtaClick("open_in_app")}
-            >
-              Sign in to sing your own song for free
-            </Link>
-          ) : (
-            <a className="share-page-cta" href={marketingUrl("/")} onClick={() => shareCtaClick("marketing_home")}>
-              Sign in to sing your own song for free
-            </a>
-          )}
-        </div>
+        {/* With a song shown, the button sits by its Share button instead. */}
+        {load.kind === "ready" ? null : (
+          <div className="share-page-header-actions">
+            <ShareCta ownSongId={null} />
+          </div>
+        )}
       </header>
       {load.kind === "loading" ? (
         <p className="share-page-message" role="status">Loading…</p>
@@ -214,6 +199,7 @@ function SharedSong({ data }: { data: SharePageData }) {
   );
   const hasInstrumentRows = rows.instruments.length > 0 && Boolean(data.player.midi_url);
   const anyInstrumentOn = hasInstrumentRows && rows.instruments.some((row) => row.on);
+  const [ownerInstrumentKeys] = useState(() => instrumentsToTurnOn(rows.instruments));
 
   const recordControl = useCallback((control: ShareControl) => {
     if (usedControls.current.has(control)) return;
@@ -472,14 +458,16 @@ function SharedSong({ data }: { data: SharePageData }) {
       vocals: current.vocals.map((row) => (row.key === key ? { ...row, on: !row.on } : row)),
     }));
   };
-  const toggleInstrument = (key: string) => {
+  // One switch for all the instruments (see instrumentsToTurnOn).
+  const toggleInstruments = () => {
     recordControl("part_toggle");
+    const turnOn = !anyInstrumentOn;
     setRows((current) => ({
       ...current,
-      instruments: current.instruments.map((row) => (row.key === key ? { ...row, on: !row.on } : row)),
+      instruments: current.instruments.map((row) => ({ ...row, on: turnOn && ownerInstrumentKeys.has(row.key) })),
     }));
-    // An instrument turned on after the first Play loads the instruments then.
-    if (playing && !instrumentsArmed) setInstrumentsArmed(true);
+    // Instruments turned on after the first Play load then.
+    if (turnOn && playing && !instrumentsArmed) setInstrumentsArmed(true);
   };
 
   const copyLink = async () => {
@@ -493,14 +481,32 @@ function SharedSong({ data }: { data: SharePageData }) {
   };
 
   const [overlayShown, setOverlayShown] = useState(true);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const hideTimer = useRef<number | undefined>();
   const playingRef = useRef(playing);
   playingRef.current = playing;
+  const settingsOpenRef = useRef(settingsOpen);
+  settingsOpenRef.current = settingsOpen;
   const wakeOverlay = useCallback(() => {
     setOverlayShown(true);
     window.clearTimeout(hideTimer.current);
-    if (playingRef.current) hideTimer.current = window.setTimeout(() => setOverlayShown(false), 3000);
+    // The controls stay while the settings are open.
+    if (playingRef.current && !settingsOpenRef.current) {
+      hideTimer.current = window.setTimeout(() => setOverlayShown(false), 3000);
+    }
   }, []);
+  useEffect(() => {
+    if (!settingsOpen) {
+      wakeOverlay();
+      return;
+    }
+    window.clearTimeout(hideTimer.current);
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSettingsOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [settingsOpen, wakeOverlay]);
   useEffect(() => {
     // Playing: the controls fade after 3 seconds. Paused or stopped: they come back.
     if (playing) wakeOverlay();
@@ -511,7 +517,11 @@ function SharedSong({ data }: { data: SharePageData }) {
   }, [playing, wakeOverlay]);
   useEffect(() => () => window.clearTimeout(hideTimer.current), []);
   const handleStageClick = (event: MouseEvent) => {
-    if ((event.target as Element).closest("button, input, label, a")) return;
+    if ((event.target as Element).closest("button, input, label, a, .share-song-settings")) return;
+    if (settingsOpen) {
+      setSettingsOpen(false);
+      return;
+    }
     if (overlayShown) {
       window.clearTimeout(hideTimer.current);
       setOverlayShown(false);
@@ -528,13 +538,6 @@ function SharedSong({ data }: { data: SharePageData }) {
       ? "Loading the instruments…"
       : null;
 
-  const chipLabels = partInitials([...shownVocalRows, ...(hasInstrumentRows ? rows.instruments : [])].map((row) => row.label));
-  const partChips = [
-    ...shownVocalRows.map((row) => ({ row, instrument: false, onToggle: () => toggleVocal(row.key) })),
-    ...(hasInstrumentRows
-      ? rows.instruments.map((row) => ({ row, instrument: true, onToggle: () => toggleInstrument(row.key) }))
-      : []),
-  ];
 
   return (
     <main className="share-song">
@@ -582,23 +585,6 @@ function SharedSong({ data }: { data: SharePageData }) {
 
         <div className="share-song-overlay" aria-label="Player">
           <div className="share-song-overlay-top">
-            <ul className="share-song-chips" aria-label="Parts">
-              {partChips.length === 0 ? <li className="share-song-empty">No sung parts yet</li> : null}
-              {partChips.map(({ row, instrument, onToggle }, index) => (
-                <li key={row.key} data-testid={`share-row-${row.key}`}>
-                  <button
-                    type="button"
-                    className={clsx("share-song-chip", { instrument })}
-                    aria-pressed={row.on}
-                    aria-label={`${row.label}: ${row.on ? "on" : "off"}`}
-                    title={`${row.label}: ${row.on ? "on" : "off"}`}
-                    onClick={onToggle}
-                  >
-                    {chipLabels[index]}
-                  </button>
-                </li>
-              ))}
-            </ul>
             <div className="share-song-view-tools">
               {/* The app's zoom control: 60–200% in steps of 10%. */}
               <div className="share-song-zoom" role="group" aria-label="Zoom">
@@ -680,7 +666,67 @@ function SharedSong({ data }: { data: SharePageData }) {
                 }}
               />
             </label>
+            <button
+              type="button"
+              className="share-song-overlay-icon share-song-gear"
+              aria-label="Settings"
+              title="Settings"
+              aria-expanded={settingsOpen}
+              aria-controls="share-song-settings"
+              onClick={() => setSettingsOpen((open) => !open)}
+            >
+              <Settings size={17} aria-hidden="true" />
+            </button>
           </div>
+
+          {/* As YouTube's settings: the sung mode, and each part's switch with its full name. */}
+          {settingsOpen ? (
+            <div id="share-song-settings" className="share-song-settings" role="group" aria-label="Settings">
+              {bothModes ? (
+                <div className="share-song-settings-section">
+                  <span className="share-song-settings-heading">Sung in</span>
+                  <div className="share-song-mode" role="group" aria-label="Sung in">
+                    {(["lyrics", "solfege"] as const).map((mode) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        aria-pressed={modeShown === mode}
+                        onClick={() => {
+                          if (mode !== modeShown) recordControl("mode_switch");
+                          handleStop();
+                          setModeShown(mode);
+                        }}
+                      >
+                        {mode === "lyrics" ? "Lyrics" : "Solfège"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              <ul className="share-song-settings-parts" aria-label="Parts">
+                {shownVocalRows.length === 0 ? <li className="share-song-empty">No sung parts yet</li> : null}
+                {shownVocalRows.map((row) => (
+                  <PartSwitch
+                    key={row.key}
+                    testId={`share-row-${row.key}`}
+                    icon={<Mic size={17} aria-hidden="true" />}
+                    label={row.label}
+                    on={row.on}
+                    onToggle={() => toggleVocal(row.key)}
+                  />
+                ))}
+                {hasInstrumentRows ? (
+                  <PartSwitch
+                    testId="share-row-instruments"
+                    icon={<Piano size={17} aria-hidden="true" />}
+                    label="Instruments"
+                    on={anyInstrumentOn}
+                    onToggle={toggleInstruments}
+                  />
+                ) : null}
+              </ul>
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -699,30 +745,19 @@ function SharedSong({ data }: { data: SharePageData }) {
             <h1 className="share-song-title">{data.title}</h1>
             {data.info?.subtitle ? <p className="share-song-subtitle">{data.info.subtitle}</p> : null}
           </div>
-          <button type="button" className="btn-secondary-inline" onClick={() => void copyLink()}>
-            <Share2 size={15} aria-hidden="true" /> {copied ? "Link copied" : "Share"}
-          </button>
-        </div>
-
-        {bothModes ? (
-          <div className="solfege-segmented-control vocal-mode-switch" role="group" aria-label="Sung in">
-            {(["lyrics", "solfege"] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                className={modeShown === mode ? "selected" : undefined}
-                aria-pressed={modeShown === mode}
-                onClick={() => {
-                  if (mode !== modeShown) recordControl("mode_switch");
-                  handleStop();
-                  setModeShown(mode);
-                }}
-              >
-                {mode === "lyrics" ? "Lyrics" : "Solfège"}
-              </button>
-            ))}
+          <div className="share-song-actions">
+            <ShareCta ownSongId={data.is_owner ? data.song_id : null} />
+            <button
+              type="button"
+              className="share-song-share"
+              aria-label={copied ? "Link copied" : "Share"}
+              title={copied ? "Link copied" : "Share"}
+              onClick={() => void copyLink()}
+            >
+              {copied ? <Check size={16} aria-hidden="true" /> : <Share2 size={16} aria-hidden="true" />}
+            </button>
           </div>
-        ) : null}
+        </div>
 
         {data.info ? (
           <ShareSongInfo info={data.info} onFold={() => recordControl("info_fold")} />
@@ -761,6 +796,38 @@ function SharedSong({ data }: { data: SharePageData }) {
 
 const noop = () => undefined;
 
+
+/** One button for everyone. A visitor may not know SightSinger yet, so it opens the marketing
+ * site's home page rather than sign-in; a signed-in owner goes straight back to this Song. */
+function ShareCta({ ownSongId }: { ownSongId: string | null }) {
+  return ownSongId ? (
+    <Link className="share-page-cta" to={`/app/song/${ownSongId}`} onClick={() => shareCtaClick("open_in_app")}>
+      Sign In for Free
+    </Link>
+  ) : (
+    <a className="share-page-cta" href={marketingUrl("/")} onClick={() => shareCtaClick("marketing_home")}>
+      Sign In for Free
+    </a>
+  );
+}
+
+function PartSwitch({ testId, icon, label, on, onToggle }: {
+  testId: string;
+  icon: ReactNode;
+  label: string;
+  on: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <li className="share-song-part" data-testid={testId}>
+      {icon}
+      <span className="share-song-part-name">{label}</span>
+      <button type="button" role="switch" aria-checked={on} aria-label={label} className="share-song-switch" onClick={onToggle}>
+        <span aria-hidden="true" />
+      </button>
+    </li>
+  );
+}
 
 function songInfoRows(info: SongInfoFields): Array<[string, string]> {
   return [

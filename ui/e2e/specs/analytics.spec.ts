@@ -200,7 +200,9 @@ test("Share tracks only one play, one of each listen mark, and one first-track r
   }]);
   expect(audio).toEqual([]);
 
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Solfège", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await page.getByRole("button", { name: "Pause", exact: true }).click();
   const seek = page.getByRole("slider", { name: "Seek playback position" });
