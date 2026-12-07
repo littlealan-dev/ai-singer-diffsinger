@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { Link, useParams } from "react-router-dom";
@@ -213,9 +213,6 @@ function SharedSong({ data }: { data: SharePageData }) {
   );
   const hasInstrumentRows = rows.instruments.length > 0 && Boolean(data.player.midi_url);
   const anyInstrumentOn = hasInstrumentRows && rows.instruments.some((row) => row.on);
-  const [partsOpen, setPartsOpen] = useState(true);
-  const listedRows = hasInstrumentRows ? [...shownVocalRows, ...rows.instruments] : shownVocalRows;
-  const rowsOn = listedRows.filter((row) => row.on).length;
 
   const recordControl = useCallback((control: ShareControl) => {
     if (usedControls.current.has(control)) return;
@@ -494,6 +491,34 @@ function SharedSong({ data }: { data: SharePageData }) {
     }
   };
 
+  const [overlayShown, setOverlayShown] = useState(true);
+  const hideTimer = useRef<number | undefined>();
+  const playingRef = useRef(playing);
+  playingRef.current = playing;
+  const wakeOverlay = useCallback(() => {
+    setOverlayShown(true);
+    window.clearTimeout(hideTimer.current);
+    if (playingRef.current) hideTimer.current = window.setTimeout(() => setOverlayShown(false), 3000);
+  }, []);
+  useEffect(() => {
+    // Playing: the controls fade after 3 seconds. Paused or stopped: they come back.
+    if (playing) wakeOverlay();
+    else {
+      window.clearTimeout(hideTimer.current);
+      setOverlayShown(true);
+    }
+  }, [playing, wakeOverlay]);
+  useEffect(() => () => window.clearTimeout(hideTimer.current), []);
+  const handleStageClick = (event: MouseEvent) => {
+    if ((event.target as Element).closest("button, input, label, a")) return;
+    if (overlayShown) {
+      window.clearTimeout(hideTimer.current);
+      setOverlayShown(false);
+    } else {
+      wakeOverlay();
+    }
+  };
+
   const canPlay = !decoding && (shownVocalRows.some((row) => !vocalsRequested || decoded.has(row.key))
     || hasInstrumentRows);
   const loadingText = decoding
@@ -502,196 +527,24 @@ function SharedSong({ data }: { data: SharePageData }) {
       ? "Loading the instruments…"
       : null;
 
+  const chipLabels = partInitials([...shownVocalRows, ...(hasInstrumentRows ? rows.instruments : [])].map((row) => row.label));
+  const partChips = [
+    ...shownVocalRows.map((row) => ({ row, onToggle: () => toggleVocal(row.key) })),
+    ...(hasInstrumentRows ? rows.instruments.map((row) => ({ row, onToggle: () => toggleInstrument(row.key) })) : []),
+  ];
+
   return (
     <main className="share-song">
-      <div className="share-song-title-row">
-        <div className="share-song-heading">
-          <h1 className="share-song-title">{data.title}</h1>
-          {data.info?.subtitle ? <p className="share-song-subtitle">{data.info.subtitle}</p> : null}
-        </div>
-        <button type="button" className="btn-secondary-inline" onClick={() => void copyLink()}>
-          <Share2 size={15} aria-hidden="true" /> {copied ? "Link copied" : "Share"}
-        </button>
-      </div>
-
-      {/* One layout for both screens: on a landscape screen the tracks take the left third and
-          the controls sit above the score; on a portrait one they stack as a single column. */}
-      <div className="share-song-layout">
-        <section className="share-song-controls" aria-label="Player">
-          <div className="share-song-transport">
-            <button
-              type="button"
-              className="score-action-button"
-              onClick={playing ? handlePause : handlePlay}
-              disabled={!playing && !canPlay}
-              aria-label={playing ? "Pause" : "Play"}
-              title={playing ? "Pause" : "Play"}
-            >
-              {playing ? <Pause size={16} /> : <Play size={16} />}
-            </button>
-            <button
-              type="button"
-              className="score-action-button"
-              onClick={handleStop}
-              disabled={!controls}
-              aria-label="Stop"
-              title="Stop"
-            >
-              <Square size={15} />
-            </button>
-            <div ref={setSeekBarHost} className="score-player-seek-host share-song-seek" />
-            <label className="share-song-volume">
-              <Volume2 size={15} aria-hidden="true" />
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.01}
-                value={volume}
-                aria-label="Volume"
-                onChange={(event) => {
-                  recordControl("volume");
-                  setVolume(Number(event.target.value));
-                }}
-              />
-            </label>
-          </div>
-          <div className="share-song-score-bar">
-            {/* The app's zoom control: 60–200% in steps of 10%. */}
-            <div className="zoom-controls">
-              <button
-                type="button"
-                className="zoom-button"
-                onClick={() => handleZoom(-0.1)}
-                aria-label="Zoom out"
-                disabled={!scoreXml || Boolean(scoreError)}
-              >
-                <Minus size={16} />
-              </button>
-              <span className="zoom-value">{Math.round(zoomLevel * 100)}%</span>
-              <button
-                type="button"
-                className="zoom-button"
-                onClick={() => handleZoom(0.1)}
-                aria-label="Zoom in"
-                disabled={!scoreXml || Boolean(scoreError)}
-              >
-                <Plus size={16} />
-              </button>
-            </div>
-            <div className="score-layout-toggle" role="group" aria-label="Score preview layout">
-              {(["page", "horizontal"] as const).map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className={clsx("score-layout-option", { selected: layout === option })}
-                  aria-pressed={layout === option}
-                  aria-label={option === "page" ? "Page view" : "Horizontal view"}
-                  title={option === "page" ? "Page view" : "Horizontal view"}
-                  disabled={!scoreXml}
-                  onClick={() => {
-                    if (option !== layout) recordControl("view_toggle");
-                    activeMeasureKeyRef.current = null;
-                    setLayout(option);
-                  }}
-                >
-                  {option === "page" ? <PageViewIcon /> : <HorizontalViewIcon />}
-                </button>
-              ))}
-            </div>
-          </div>
-          {loadingText || playerError || engineError ? (
-            <div className="share-song-statuses">
-              {loadingText ? <p className="share-song-status" role="status">{loadingText}</p> : null}
-              {playerError || engineError ? (
-                <p className="share-song-status error" role="alert">{playerError ?? engineError}</p>
-              ) : null}
-            </div>
-          ) : null}
-        </section>
-        <section className="share-song-tracks" aria-label="Tracks">
-          {bothModes ? (
-            <div className="solfege-segmented-control vocal-mode-switch" role="group" aria-label="Sung in">
-              {(["lyrics", "solfege"] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  className={modeShown === mode ? "selected" : undefined}
-                  aria-pressed={modeShown === mode}
-                  onClick={() => {
-                    if (mode !== modeShown) recordControl("mode_switch");
-                    handleStop();
-                    setModeShown(mode);
-                  }}
-                >
-                  {mode === "lyrics" ? "Lyrics" : "Solfège"}
-                </button>
-              ))}
-            </div>
-          ) : null}
-
-          <button
-            type="button"
-            className="share-song-parts-toggle"
-            aria-expanded={partsOpen}
-            aria-controls="share-song-rows"
-            onClick={() => {
-              recordControl("parts_fold");
-              setPartsOpen((open) => !open);
-            }}
-          >
-            <ChevronDown size={16} aria-hidden="true" className="share-song-parts-chevron" />
-            <span>Parts</span>
-            {listedRows.length ? (
-              <span className="share-song-parts-count">
-                {rowsOn} of {listedRows.length} on
-              </span>
-            ) : null}
-          </button>
-          <ul id="share-song-rows" className="share-song-rows" aria-label="Parts" hidden={!partsOpen}>
-            {shownVocalRows.length === 0 ? <li className="share-song-empty">No sung parts yet</li> : null}
-            {shownVocalRows.map((row) => (
-              <li key={row.key} className="share-song-row" data-testid={`share-row-${row.key}`}>
-                <button
-                  type="button"
-                  className="share-song-row-switch"
-                  aria-pressed={row.on}
-                  aria-label={`${row.label}: ${row.on ? "on" : "off"}`}
-                  onClick={() => toggleVocal(row.key)}
-                >
-                  {row.on ? "On" : "Off"}
-                </button>
-                <span className="share-song-row-label">{row.label}</span>
-                {row.voice_name ? <span className="share-song-row-voice">{row.voice_name}</span> : null}
-              </li>
-            ))}
-            {hasInstrumentRows
-              ? rows.instruments.map((row) => (
-                  <li key={row.key} className="share-song-row instrument" data-testid={`share-row-${row.key}`}>
-                    <button
-                      type="button"
-                      className="share-song-row-switch"
-                      aria-pressed={row.on}
-                      aria-label={`${row.label}: ${row.on ? "on" : "off"}`}
-                      onClick={() => toggleInstrument(row.key)}
-                    >
-                      {row.on ? "On" : "Off"}
-                    </button>
-                    <span className="share-song-row-label">{row.label}</span>
-                  </li>
-                ))
-              : null}
-          </ul>
-          {data.info ? (
-            <ShareSongInfo info={data.info} onFold={() => recordControl("info_fold")} />
-          ) : data.credits.voices.length ? (
-            // A backend from before Song Info.
-            <p className="share-song-credits">
-              Voices: {data.credits.voices.join(", ")} ·{" "}
-              <a href={marketingUrl("/credits-and-ai-voices")} onClick={() => shareCtaClick("credits_page")}>Credits and AI voices</a>
-            </p>
-          ) : null}
-        </section>
+      {/* MOCKUP: the score on top, as a video is on YouTube, with the player's controls laid over
+          it. Tapping the score shows or hides them; while playing they fade after 3 seconds. */}
+      <div
+        className={clsx("share-song-stage", { "overlay-hidden": !overlayShown })}
+        onClick={handleStageClick}
+        onPointerMove={(event) => {
+          if (event.pointerType === "mouse") wakeOverlay();
+        }}
+        onFocusCapture={wakeOverlay}
+      >
         <div
           ref={canvasRef}
           className={clsx("score-canvas share-song-score", { "horizontal-layout": layout === "horizontal" })}
@@ -723,7 +576,156 @@ function SharedSong({ data }: { data: SharePageData }) {
           ) : null}
           {scoreError ? <p className="share-page-message" role="alert">{scoreError}</p> : null}
         </div>
+
+        <div className="share-song-overlay" aria-label="Player">
+          <div className="share-song-overlay-top">
+            <ul className="share-song-chips" aria-label="Parts">
+              {partChips.length === 0 ? <li className="share-song-empty">No sung parts yet</li> : null}
+              {partChips.map(({ row, onToggle }, index) => (
+                <li key={row.key} data-testid={`share-row-${row.key}`}>
+                  <button
+                    type="button"
+                    className="share-song-chip"
+                    aria-pressed={row.on}
+                    aria-label={`${row.label}: ${row.on ? "on" : "off"}`}
+                    title={`${row.label}: ${row.on ? "on" : "off"}`}
+                    onClick={onToggle}
+                  >
+                    {chipLabels[index]}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="share-song-view-tools">
+              {/* The app's zoom control: 60–200% in steps of 10%. */}
+              <div className="share-song-zoom" role="group" aria-label="Zoom">
+                <button
+                  type="button"
+                  onClick={() => handleZoom(-0.1)}
+                  aria-label="Zoom out"
+                  disabled={!scoreXml || Boolean(scoreError)}
+                >
+                  <Minus size={15} />
+                </button>
+                <span>{Math.round(zoomLevel * 100)}%</span>
+                <button
+                  type="button"
+                  onClick={() => handleZoom(0.1)}
+                  aria-label="Zoom in"
+                  disabled={!scoreXml || Boolean(scoreError)}
+                >
+                  <Plus size={15} />
+                </button>
+              </div>
+              <button
+                type="button"
+                className="share-song-overlay-icon"
+                aria-label={layout === "page" ? "Horizontal view" : "Page view"}
+                title={layout === "page" ? "Horizontal view" : "Page view"}
+                disabled={!scoreXml}
+                onClick={() => {
+                  recordControl("view_toggle");
+                  activeMeasureKeyRef.current = null;
+                  setLayout(layout === "page" ? "horizontal" : "page");
+                }}
+              >
+                {layout === "page" ? <HorizontalViewIcon /> : <PageViewIcon />}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="share-song-big-play"
+            onClick={playing ? handlePause : handlePlay}
+            disabled={!playing && !canPlay}
+            aria-label={playing ? "Pause" : "Play"}
+            title={playing ? "Pause" : "Play"}
+          >
+            {playing ? <Pause size={30} fill="currentColor" /> : <Play size={30} fill="currentColor" />}
+          </button>
+
+          <div className="share-song-bar">
+            <button
+              type="button"
+              className="share-song-overlay-icon share-song-stop"
+              onClick={handleStop}
+              disabled={!controls}
+              aria-label="Stop"
+              title="Stop"
+            >
+              <Square size={14} fill="currentColor" />
+            </button>
+            <div ref={setSeekBarHost} className="score-player-seek-host share-song-seek" />
+            <label className="share-song-volume">
+              <Volume2 size={16} aria-hidden="true" />
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={volume}
+                aria-label="Volume"
+                onChange={(event) => {
+                  recordControl("volume");
+                  setVolume(Number(event.target.value));
+                }}
+              />
+            </label>
+          </div>
+        </div>
       </div>
+
+      {loadingText || playerError || engineError ? (
+        <div className="share-song-statuses">
+          {loadingText ? <p className="share-song-status" role="status">{loadingText}</p> : null}
+          {playerError || engineError ? (
+            <p className="share-song-status error" role="alert">{playerError ?? engineError}</p>
+          ) : null}
+        </div>
+      ) : null}
+
+      <section className="share-song-details" aria-label="About this song">
+        <div className="share-song-title-row">
+          <div className="share-song-heading">
+            <h1 className="share-song-title">{data.title}</h1>
+            {data.info?.subtitle ? <p className="share-song-subtitle">{data.info.subtitle}</p> : null}
+          </div>
+          <button type="button" className="btn-secondary-inline" onClick={() => void copyLink()}>
+            <Share2 size={15} aria-hidden="true" /> {copied ? "Link copied" : "Share"}
+          </button>
+        </div>
+
+        {bothModes ? (
+          <div className="solfege-segmented-control vocal-mode-switch" role="group" aria-label="Sung in">
+            {(["lyrics", "solfege"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={modeShown === mode ? "selected" : undefined}
+                aria-pressed={modeShown === mode}
+                onClick={() => {
+                  if (mode !== modeShown) recordControl("mode_switch");
+                  handleStop();
+                  setModeShown(mode);
+                }}
+              >
+                {mode === "lyrics" ? "Lyrics" : "Solfège"}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {data.info ? (
+          <ShareSongInfo info={data.info} onFold={() => recordControl("info_fold")} />
+        ) : data.credits.voices.length ? (
+          // A backend from before Song Info.
+          <p className="share-song-credits">
+            Voices: {data.credits.voices.join(", ")} ·{" "}
+            <a href={marketingUrl("/credits-and-ai-voices")} onClick={() => shareCtaClick("credits_page")}>Credits and AI voices</a>
+          </p>
+        ) : null}
+      </section>
 
       <ScorePlayerEngine
         midiUrl={instrumentsArmed ? midiUrl : null}
@@ -750,6 +752,22 @@ function SharedSong({ data }: { data: SharePageData }) {
 }
 
 const noop = () => undefined;
+
+/** Each part's short name for its on/off chip: the initials of its words, numbers kept
+ * ("Soprano 1" → "S1"); parts that would share one take more letters ("Bass", "Baritone" → "Bas", "Bar"). */
+function partInitials(labels: string[]): string[] {
+  const words = labels.map((label) => label.split(/[\s/_-]+/).filter(Boolean));
+  const short = (index: number, letters: number) =>
+    words[index].map((word, at) => (/^\d+$/.test(word) ? word
+      : at === 0 ? word.slice(0, letters).replace(/^./, (c) => c.toUpperCase()) : word[0].toUpperCase())).join("") || "?";
+  const result = labels.map((_, index) => short(index, 1));
+  for (let letters = 2; letters <= 3; letters += 1) {
+    result.forEach((value, index) => {
+      if (result.filter((other) => other === value).length > 1) result[index] = short(index, letters);
+    });
+  }
+  return result;
+}
 
 
 function songInfoRows(info: SongInfoFields): Array<[string, string]> {
