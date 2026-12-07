@@ -191,8 +191,7 @@ function SharedSong({ data }: { data: SharePageData }) {
   layoutRef.current = layout;
   const lookupRef = useRef(createPerformanceMeasureLookup());
   const activeMeasureKeyRef = useRef<string | null>(null);
-  // Stable, because the horizontal renderer redraws the whole score from bar 1 whenever
-  // these change, and the page re-renders often (the controls showing or hiding, volume).
+  // Stable, as in the app; the renderers also read them from a ref, so a new function never redraws the score.
   const handleHorizontalRenderer = useCallback((renderer: HorizontalScoreRendererHandle | null) => {
     rendererRef.current = renderer;
     activeMeasureKeyRef.current = null;

@@ -388,6 +388,8 @@ test("Share shows the notice the first time, then the link, and Copy copies it",
   await page.getByTestId("share-song").click();
   await notice.getByRole("button", { name: "Share" }).click();
   const link = shareBox(page).getByRole("textbox", { name: "Share link" });
+  // The link shows once the mocked backend has made the token; read the token after that.
+  await expect(link).toHaveValue(/\/s\/tok/);
   await expect(link).toHaveValue(`http://127.0.0.1:${new URL(page.url()).port}/s/${backend.token()}`);
   expect(backend.shareRequests.at(-1)).toEqual({ method: "POST", notice_accepted: true });
   await shareBox(page).getByRole("button", { name: "Copy" }).click();
