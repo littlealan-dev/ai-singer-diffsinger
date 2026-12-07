@@ -283,6 +283,26 @@ export const ScorePlayerMixerBridge = ({
   return null;
 };
 
+// useAudioTracks names each track (and its clip) after its place in the list,
+// and keeps that name for the place when another take moves into it. A take
+// that joins above takes already in the player would get the name of one of
+// them, which keeps its first track object (and name) here. The engine holds
+// one track per name: the track it replaced would still start on Play, but
+// Stop and the mixer could no longer reach it. So a take's track is named
+// after the take.
+const withTakeIds = <T extends { id: string; clips: { id: string }[] }>(
+  track: T,
+  trackKey: string,
+  sourceJobId: string
+): T => {
+  const id = `take:${encodeURIComponent(trackKey)}:${encodeURIComponent(sourceJobId)}`;
+  return {
+    ...track,
+    id,
+    clips: track.clips.map((clip, index) => ({ ...clip, id: `${id}:clip-${index}` })),
+  };
+};
+
 export const withoutKeysOutside = <T,>(
   map: ReadonlyMap<string, T>,
   live: ReadonlySet<string>
@@ -444,6 +464,8 @@ export const ScorePlayerEngine = ({
   // decoded buffer. While the loader catches up after a take is replaced, the
   // track at that position still carries the previous take's buffer: it stays
   // in place until the new one arrives, but is never recorded as the new take.
+  // A recorded track is named after its take (withTakeIds), not after its
+  // place in the list as the loader names it.
   const stableAudioTracksRef = useRef(new Map<string, (typeof audioTracks)[number]>());
   const previousStableAudioTracksRef = useRef<typeof audioTracks | null>(null);
   // Depend only on decoded audio and memoized sources. Mixer-only edits must
@@ -453,7 +475,9 @@ export const ScorePlayerEngine = ({
     const normalized = audioTracks.map((track, index) => {
       const source = vocalSources[index];
       if (!source || track?.clips?.[0]?.audioBuffer !== source.audioBuffer) return track;
-      const resolved = stableAudioTracksRef.current.get(source.key) ?? track;
+      const resolved =
+        stableAudioTracksRef.current.get(source.key) ??
+        withTakeIds(track, source.trackKey, source.sourceJobId);
       next.set(source.key, resolved);
       return resolved;
     });
