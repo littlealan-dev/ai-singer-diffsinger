@@ -119,7 +119,7 @@
   flex-shrink: 0;
 }
 
-/* MOCKUP: the score on top with the player laid over it (as a video on YouTube); the title,
+/* The score on top with the player laid over it (as a video on YouTube); the title,
  * the Lyrics/Solfège switch and Song info below. */
 .share-song-stage {
   position: relative;
@@ -230,6 +230,16 @@
   color: #fff;
 }
 
+/* An instrument's chip is square-cornered and teal, so it reads apart from the sung parts. */
+.share-song-chip.instrument {
+  border-radius: 10px;
+}
+
+.share-song-chip.instrument[aria-pressed="true"] {
+  border-color: #99f6e4;
+  background: rgba(13, 148, 136, 0.92);
+}
+
 .share-song-view-tools {
   display: flex;
   align-items: center;
@@ -237,7 +247,8 @@
   flex-shrink: 0;
 }
 
-.share-song-zoom {
+.share-song-zoom,
+.share-song-view-toggle {
   display: inline-flex;
   align-items: center;
   height: 36px;
@@ -250,7 +261,8 @@
   -webkit-backdrop-filter: blur(6px);
 }
 
-.share-song-zoom button {
+.share-song-zoom button,
+.share-song-view-toggle button {
   display: inline-grid;
   place-items: center;
   width: 32px;
@@ -259,6 +271,21 @@
   background: transparent;
   color: inherit;
   cursor: pointer;
+}
+
+.share-song-view-toggle {
+  padding: 0 2px;
+}
+
+.share-song-view-toggle button {
+  height: 32px;
+  border-radius: 999px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.share-song-view-toggle button[aria-pressed="true"] {
+  background: rgba(124, 92, 255, 0.85);
+  color: #fff;
 }
 
 .share-song-zoom span {
@@ -400,12 +427,6 @@
 
 .share-song-parts-toggle[aria-expanded="false"] .share-song-parts-chevron {
   transform: rotate(-90deg);
-}
-
-.share-song-parts-count {
-  color: var(--text-muted);
-  font-weight: 400;
-  font-size: 0.85rem;
 }
 
 .share-song-empty {
