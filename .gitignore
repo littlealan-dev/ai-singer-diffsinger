@@ -77,3 +77,6 @@ checkpoints/
 cache/
 tmp/
 data/
+
+# Local clones of upstream projects (DiffSinger, OpenUtau); not part of this repo.
+third_party/
