@@ -200,7 +200,7 @@ export function shareListenProgress(percent: 25 | 50 | 75 | 100) {
 
 export type ShareControl =
   | "mode_switch" | "part_toggle" | "zoom" | "view_toggle"
-  | "seek" | "volume" | "parts_fold" | "info_fold";
+  | "seek" | "volume" | "info_fold";
 
 export function shareControlUse(control: ShareControl) {
   logAnalyticsEvent("share_control_use", { control });

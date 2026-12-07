@@ -458,7 +458,8 @@ function SharedSong({ data }: { data: SharePageData }) {
       vocals: current.vocals.map((row) => (row.key === key ? { ...row, on: !row.on } : row)),
     }));
   };
-  // One switch for all the instruments (see instrumentsToTurnOn).
+  // One switch for all the instruments, as the app player's All Instruments group; their levels
+  // stay as the owner mixed them (see instrumentsToTurnOn).
   const toggleInstruments = () => {
     recordControl("part_toggle");
     const turnOn = !anyInstrumentOn;
@@ -719,7 +720,7 @@ function SharedSong({ data }: { data: SharePageData }) {
                   <PartSwitch
                     testId="share-row-instruments"
                     icon={<Piano size={17} aria-hidden="true" />}
-                    label="Instruments"
+                    label="All Instruments"
                     on={anyInstrumentOn}
                     onToggle={toggleInstruments}
                   />

@@ -500,7 +500,9 @@ test("the page, signed out: title, score, one row per sung part, and Play plays"
   await expect(info.locator(".share-song-description")).toHaveText("Made-up notes.\nSecond line.");
   await expect(viewer.locator(".share-song-subtitle")).toHaveText("For made-up voices");
   await expect(viewer.locator(".share-song-credits")).toHaveCount(0);
-  await expect(viewer.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/app");
+  // A visitor may not know SightSinger yet, so the button opens the marketing site's home page.
+  const marketingHome = await viewer.evaluate(async () => (await import("/src/constants.ts")).marketingUrl("/"));
+  await expect(viewer.getByRole("link", { name: "Sign In for Free" })).toHaveAttribute("href", marketingHome);
   await expect(viewer.getByRole("link", { name: "Open in SightSinger" })).toHaveCount(0);
 
   const play = viewer.getByRole("button", { name: "Play" });
@@ -735,7 +737,7 @@ test("instruments: the soundfont loads only on the first Play with an instrument
   // One switch for all the instruments, not one per instrument.
   await openSettings(viewer);
   await expect(row(viewer, "inst-P3")).toHaveCount(0);
-  await expect(row(viewer, "instruments")).toHaveText("Instruments");
+  await expect(row(viewer, "instruments")).toHaveText("All Instruments");
   await expect(rowSwitch(viewer, "instruments")).toHaveAttribute("aria-checked", "true");
   await rowSwitch(viewer, "instruments").click();
   await expect(rowSwitch(viewer, "instruments")).toHaveAttribute("aria-checked", "false");
