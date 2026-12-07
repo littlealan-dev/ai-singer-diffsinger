@@ -191,6 +191,14 @@ function SharedSong({ data }: { data: SharePageData }) {
   layoutRef.current = layout;
   const lookupRef = useRef(createPerformanceMeasureLookup());
   const activeMeasureKeyRef = useRef<string | null>(null);
+  // Stable, because the horizontal renderer redraws the whole score from bar 1 whenever
+  // these change, and the page re-renders often (the controls showing or hiding, volume).
+  const handleHorizontalRenderer = useCallback((renderer: HorizontalScoreRendererHandle | null) => {
+    rendererRef.current = renderer;
+    activeMeasureKeyRef.current = null;
+  }, []);
+  const handleScoreReady = useCallback(() => setScoreError(null), []);
+  const handleScoreRenderError = useCallback(() => setScoreError("Couldn't show the score."), []);
 
   const bothModes = vocalsInBothModes(rows.vocals);
   const shownVocalRows = useMemo(
@@ -564,8 +572,8 @@ function SharedSong({ data }: { data: SharePageData }) {
                 pageOsmdRef.current = osmd;
                 activeMeasureKeyRef.current = null;
               }}
-              onReady={() => setScoreError(null)}
-              onRenderError={() => setScoreError("Couldn't show the score.")}
+              onReady={handleScoreReady}
+              onRenderError={handleScoreRenderError}
             />
           ) : scoreXml ? (
             <HorizontalScoreRenderer
@@ -573,12 +581,9 @@ function SharedSong({ data }: { data: SharePageData }) {
               zoomLevel={zoomLevel}
               measuresPerBatch={measuresPerBatch}
               scrollContainerRef={canvasRef}
-              onRendererChange={(renderer) => {
-                rendererRef.current = renderer;
-                activeMeasureKeyRef.current = null;
-              }}
-              onReady={() => setScoreError(null)}
-              onRenderError={() => setScoreError("Couldn't show the score.")}
+              onRendererChange={handleHorizontalRenderer}
+              onReady={handleScoreReady}
+              onRenderError={handleScoreRenderError}
             />
           ) : null}
           {scoreError ? <p className="share-page-message" role="alert">{scoreError}</p> : null}

@@ -667,6 +667,40 @@ test("the player's controls fade while playing; a tap on the score shows or hide
   await viewer.context().close();
 });
 
+test("in horizontal view, showing or hiding the controls leaves the score where it is", async ({ page, browser }) => {
+  const backend = await createBackend();
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-horizontal-overlay");
+  const link = await shareFromTheApp(page);
+
+  const viewer = await openAsViewer(browser, backend, link);
+  await viewer.setViewportSize({ width: 375, height: 812 });
+  const stage = viewer.locator(".share-song-stage");
+  const score = viewer.locator(".share-song-score");
+  await viewer.getByRole("button", { name: "Horizontal view" }).click();
+  await expect(score.locator("svg").first()).toBeVisible();
+  // Mark the drawn score and scroll it along, so a redraw from bar 1 would show.
+  const scrolled = await score.evaluate((canvas) => {
+    canvas.querySelector("svg")!.dataset.drawn = "first";
+    canvas.scrollLeft = 300;
+    return canvas.scrollLeft;
+  });
+  expect(scrolled).toBeGreaterThan(0);
+
+  await score.click({ position: { x: 40, y: 200 } });
+  await expect(stage).toHaveClass(/overlay-hidden/);
+  await score.click({ position: { x: 40, y: 200 } });
+  await expect(stage).not.toHaveClass(/overlay-hidden/);
+  await viewer.getByRole("slider", { name: "Volume" }).fill("0.5");
+  await viewer.waitForTimeout(500);
+  expect(await score.evaluate((canvas) => ({
+    drawn: canvas.querySelector("svg")?.dataset.drawn,
+    left: canvas.scrollLeft,
+  }))).toEqual({ drawn: "first", left: scrolled });
+  await viewer.context().close();
+});
+
 test("the owner's mix: a muted part starts off, a soloed one alone starts on, and a reload restores it", async ({ page, browser }) => {
   const backend = await createBackend();
   backend.state.noticeAccepted = true;
