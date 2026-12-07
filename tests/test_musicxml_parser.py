@@ -535,6 +535,59 @@ class MusicXmlParserTests(unittest.TestCase):
             {0.0: None, 2.0: "+", 4.0: None, 5.0: "+", 6.0: None, 7.0: "+"},
         )
 
+    def test_note_after_its_own_rest_does_not_carry_on_a_held_syllable(self) -> None:
+        def note(step: str, octave: int, voice: str, lyric: str = "", duration: int = 1) -> str:
+            text = (
+                f"<lyric number=\"1\"><syllabic>single</syllabic><text>{lyric}</text></lyric>"
+                if lyric else ""
+            )
+            kind = {1: "quarter", 4: "whole"}[duration]
+            return (
+                f"<note><pitch><step>{step}</step><octave>{octave}</octave></pitch>"
+                f"<duration>{duration}</duration><voice>{voice}</voice><type>{kind}</type>{text}</note>"
+            )
+
+        rest = "<note><rest/><duration>1</duration><voice>2</voice><type>quarter</type></note>"
+        gap = "<forward><duration>1</duration><voice>2</voice></forward>"
+        backup = "<backup><duration>4</duration></backup>"
+        xml = f"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1">
+  <part-list>
+    <score-part id="P1"><part-name>Women</part-name></score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time>
+        <clef><sign>G</sign><line>2</line></clef>
+      </attributes>
+      {note("E", 5, "1", "la", 4)}{backup}{note("C", 5, "2")}{rest}{note("B", 4, "2")}{note("A", 4, "2")}
+    </measure>
+    <measure number="2">
+      {note("E", 5, "1", "da", 4)}{backup}{gap}{note("G", 4, "2")}{note("F", 4, "2")}{note("E", 4, "2")}
+    </measure>
+  </part>
+</score-partwise>
+"""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "rest-under-held-syllable.xml"
+            path.write_text(xml, encoding="utf-8")
+            score = parse_musicxml(path, keep_rests=True, lyrics_only=False)
+
+        voice_two = {
+            event.offset_beats: event.lyric
+            for event in score.parts[0].notes
+            if event.voice == "2" and not event.is_rest
+        }
+        # Voice 1 holds "la" and "da" over the whole bar. A rest (beat 1) or a
+        # gap (beat 4) in voice 2 ends its word, so the note after it has none;
+        # the notes that follow voice 2's own note still carry it on ("+").
+        self.assertEqual(
+            voice_two,
+            {0.0: None, 2.0: None, 3.0: "+", 5.0: None, 6.0: "+", 7.0: "+"},
+        )
+
     def test_lyric_selection_maps_derived_parts_after_staff_expansion(self) -> None:
         xml = """<?xml version="1.0" encoding="UTF-8"?>
 <score-partwise version="3.1">

@@ -827,12 +827,31 @@ def _extend_words_held_on_staff(events: list[NoteEvent]) -> list[NoteEvent]:
 
     Lyrics are often written once, under one voice. A second voice moving under
     that held syllable sings it as a melisma; a note that starts together with
-    a new syllable is left for the lane to read that word.
+    a new syllable is left for the lane to read that word. A note that starts
+    after a rest or a gap in its own voice is left too: the rest ended that
+    voice's word, so there is nothing for it to carry on.
     """
     holders_by_staff: Dict[str, List[NoteEvent]] = {}
     for event in events:
         if not event.is_rest and event.lyric is not None:
             holders_by_staff.setdefault(event.staff or "1", []).append(event)
+    # Per voice line, its sung notes by start, and the latest end among the
+    # notes up to each one: a note carries on only if one of its own voice's
+    # earlier notes is still sounding when it starts.
+    line_starts: Dict[tuple, List[float]] = {}
+    line_latest_end: Dict[tuple, List[float]] = {}
+    for event in sorted((e for e in events if not e.is_rest), key=lambda e: e.offset_beats):
+        line = (event.staff or "1", event.voice)
+        ends = line_latest_end.setdefault(line, [])
+        line_starts.setdefault(line, []).append(event.offset_beats)
+        end = event.offset_beats + event.duration_beats
+        ends.append(max(end, ends[-1]) if ends else end)
+
+    def _follows_own_note(event: NoteEvent) -> bool:
+        line = (event.staff or "1", event.voice)
+        earlier = bisect_left(line_starts.get(line, []), event.offset_beats - 1e-6)
+        return earlier > 0 and line_latest_end[line][earlier - 1] >= event.offset_beats - 1e-6
+
     starts_by_staff: Dict[str, List[float]] = {}
     longest_by_staff: Dict[str, float] = {}
     for staff, holders in holders_by_staff.items():
@@ -843,6 +862,8 @@ def _extend_words_held_on_staff(events: list[NoteEvent]) -> list[NoteEvent]:
     for index, event in enumerate(events):
         staff = event.staff or "1"
         if event.is_rest or event.lyric is not None or staff not in holders_by_staff:
+            continue
+        if not _follows_own_note(event):
             continue
         start = event.offset_beats
         starts = starts_by_staff[staff]
