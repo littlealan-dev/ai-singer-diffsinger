@@ -23,6 +23,9 @@ import {
   fetchInstrumentalMidi,
   fetchScoreXml,
   fetchSingAllJob,
+  fetchSongPlayer,
+  fetchSongZip,
+  fetchSongZipDownload,
   fetchProgress,
   fetchSynthesisEstimate,
   fetchSolfegeSettings,
@@ -35,6 +38,7 @@ import {
   SYNTHESIS_JOB_DETAILS_TIMEOUT_MESSAGE,
   SYNTHESIS_JOB_DETAILS_TIMEOUT_TITLE,
   submitAudioFeedback,
+  startSongZip,
   stopSessionWork,
   uploadScore,
   updateSolfegeSettings,
@@ -53,6 +57,7 @@ import {
   type SolfegeSystem,
   type SongInfo,
   type SongWorkspace,
+  type SongZipQuote,
   type SynthesisCreditEstimate,
   type VoicebankOption,
   type WorkspaceInstrument,
@@ -92,9 +97,11 @@ import {
 import { ScorePlayerEngine, withoutKeysOutside, type ScorePlayerPlaybackControls } from "./player/ScorePlayerEngine";
 import { playThroughSilentSwitch, silentSwitchPlayerState } from "./player/silentSwitch";
 import CreditsHeader from "./components/CreditsHeader";
-import SingAllCard, { SingAllDownloadButton } from "./components/SingAllCard";
+import SingAllCard, { SingAllDownloadButton, type SongZipButtonState } from "./components/SingAllCard";
 import { noticeInBackground } from "./tabNotice";
-import { shareDialogOpen, singAllStop, singAllTabReturn, songInfoOpened } from "./analytics";
+import {
+  shareDialogOpen, singAllStop, singAllTabReturn, singAllZipDownload, singAllZipDownloadFailed, songInfoOpened,
+} from "./analytics";
 import { UserMenu } from "./components/UserMenu";
 import SongsDrawer from "./components/SongsDrawer";
 import NewSongOrReplaceModal from "./components/NewSongOrReplaceModal";
@@ -1750,7 +1757,13 @@ type MixSaveState = {
   // Which tracks and rows exist. A change here alone is not a mix change.
   structure: string;
   saved: string;
-  pending: { songId: string; epoch: number; signature: string; body: PlayerMixRequest } | null;
+  pending: {
+    songId: string;
+    epoch: number;
+    signature: string;
+    body: PlayerMixRequest;
+    volumeEdits: Map<string, number>;
+  } | null;
   timer: number | undefined;
   inFlight: boolean;
   due: boolean;
@@ -1881,6 +1894,128 @@ function rebuildChat(messages: WorkspaceMessage[], jobs: WorkspaceJob[]): Rebuil
   });
   closeTurn(turnId, turnStart);
   return { messages: rebuilt, resume, detachedJob };
+}
+
+const SONG_ZIP_POLL_MS = 2000;
+const SONG_ZIP_FAILED = "Couldn't make the zip. Try again.";
+const SONG_ZIP_QUOTE_CHANGED = "The price changed. Click again to download.";
+
+type ZipSource = "score_bar" | "card";
+type ZipScope = { songId: string; generation: number };
+
+function useSongZip(
+  songId: string | null,
+  generation: number,
+  vocalSources: string,
+  packageStates: string,
+  singAllRunning: boolean,
+  workspaceGeneration: { current: number },
+  openTopUp: () => void,
+) {
+  const [result, setResult] = useState<(ZipScope & { quote: SongZipQuote }) | null>(null);
+  const [notice, setNotice] = useState<(ZipScope & { message: string }) | null>(null);
+  const [clicking, setClicking] = useState<ZipScope | null>(null);
+  const clickRef = useRef<ZipScope | null>(null);
+  const quote = result?.songId === songId && result.generation === generation ? result.quote : null;
+  const message = notice?.songId === songId && notice.generation === generation ? notice.message : null;
+  const busy = clicking?.songId === songId && clicking.generation === generation;
+
+  useEffect(() => () => {
+    if (clickRef.current?.songId === songId && clickRef.current.generation === generation) {
+      clickRef.current = null;
+    }
+  }, [songId, generation]);
+
+  useEffect(() => {
+    if (!songId || busy) return;
+    let cancelled = false;
+    const canApply = () => !cancelled && workspaceGeneration.current === generation && !clickRef.current;
+    void (async () => {
+      let polling = false;
+      do {
+        try {
+          const next = await fetchSongZip(songId);
+          if (!canApply()) return;
+          setResult({ songId, generation, quote: next });
+          polling = next.state === "building";
+        } catch {
+          if (!canApply() || !polling) return;
+        }
+        if (polling) await wait(SONG_ZIP_POLL_MS);
+      } while (polling && canApply());
+    })();
+    return () => { cancelled = true; };
+  }, [songId, generation, vocalSources, packageStates, busy, workspaceGeneration]);
+
+  const download = async (source: ZipSource) => {
+    if (!songId || clickRef.current || singAllRunning || !quote?.manifest_hash ||
+        quote.state === "building" || quote.state === "blocked") return;
+    const scope = { songId, generation };
+    clickRef.current = scope;
+    setClicking(scope);
+    setNotice(null);
+    const stillOpen = () => clickRef.current === scope && workspaceGeneration.current === generation;
+    const show = (text: string) => setNotice({ ...scope, message: text });
+    const display = (next: SongZipQuote) => setResult({ ...scope, quote: next });
+    const confirmation = { manifest_hash: quote.manifest_hash, credits: quote.credits };
+
+    try {
+      let next = await startSongZip(songId, confirmation);
+      while (stillOpen() && next.state === "building" && next.manifest_hash === confirmation.manifest_hash) {
+        display(next);
+        await wait(SONG_ZIP_POLL_MS);
+        if (!stillOpen()) return;
+        next = await fetchSongZip(songId);
+      }
+      if (!stillOpen()) return;
+      display(next);
+      if (next.state === "blocked") return;
+      if (next.manifest_hash !== confirmation.manifest_hash) {
+        show(SONG_ZIP_QUOTE_CHANGED);
+        return;
+      }
+      if (next.state !== "ready" || !next.export_id) {
+        singAllZipDownloadFailed(next.error ?? undefined);
+        show(SONG_ZIP_FAILED);
+        return;
+      }
+      const { url } = await fetchSongZipDownload(songId, next.export_id);
+      if (!stillOpen()) return;
+      singAllZipDownload(source);
+      window.location.assign(url);
+    } catch (error) {
+      if (!stillOpen()) return;
+      const code = error instanceof ApiError ? error.code : undefined;
+      singAllZipDownloadFailed(code);
+      if (code === "quote_changed" && error instanceof ApiError && error.detail.quote) {
+        display(error.detail.quote as SongZipQuote);
+        show(SONG_ZIP_QUOTE_CHANGED);
+      } else if (code === "no_package" || code === "no_takes" || code === "sing_all_running") {
+        display({ state: "blocked", blocked: code, manifest_hash: null, credits: 0,
+                  mixes_to_make: 0, export_id: null, error: null });
+      } else if (code === "not_enough_credits") {
+        openTopUp();
+      } else {
+        show(SONG_ZIP_FAILED);
+      }
+    } finally {
+      if (clickRef.current === scope) {
+        clickRef.current = null;
+        setClicking(null);
+      }
+    }
+  };
+
+  const preparing = busy || singAllRunning || !quote || quote.state === "building" ||
+    quote.blocked === "sing_all_running";
+  const state: SongZipButtonState = {
+    hidden: quote?.blocked === "no_package",
+    label: preparing ? "Preparing…" : quote.credits > 0 ? `Download Zip (${quote.credits} cr)` : "Download Zip",
+    disabled: preparing || quote?.state === "blocked",
+    message: quote?.blocked === "no_takes" ? "No sung parts to download yet." :
+      message ?? (quote?.state === "failed" ? SONG_ZIP_FAILED : null),
+  };
+  return { state, download };
 }
 
 export default function MainApp() {
@@ -2093,6 +2228,8 @@ export default function MainApp() {
   // Goes up whenever the mix on screen is, by definition, the saved one: a
   // Song was just opened, or its score was just replaced.
   const [mixBaselineEpoch, setMixBaselineEpoch] = useState(0);
+  const vocalVolumeEditsRef = useRef(new Map<string, { revision: number; pending: boolean }>());
+  const vocalVolumeRevisionRef = useRef(0);
   const mixSaveRef = useRef<MixSaveState>({
     epoch: -1,
     songId: null,
@@ -3160,6 +3297,7 @@ export default function MainApp() {
 
   const updateMultiTrackVolume = useCallback((trackKey: string, volume: number) => {
     const normalized = Math.max(0, Math.min(1.2, volume));
+    vocalVolumeEditsRef.current.set(trackKey, { revision: ++vocalVolumeRevisionRef.current, pending: true });
     setMultiTrackAudioTracks((current) =>
       current.map((track) => (track.key === trackKey ? { ...track, volume: normalized } : track))
     );
@@ -3503,7 +3641,6 @@ export default function MainApp() {
           key: track.key,
           muted: track.muted,
           solo: track.solo,
-          volume: track.volume,
         })),
         instruments: instrumentalTracks
           .filter((track) => track.rawPartId)
@@ -3543,10 +3680,29 @@ export default function MainApp() {
     state.pending = null;
     state.due = false;
     state.inFlight = true;
-    void savePlayerMix(pending.songId, pending.body)
+    const edits = vocalVolumeEditsRef.current;
+    const sentEdits = new Map<string, number>();
+    const vocals = pending.body.vocals.map(({ volume, ...vocal }) => {
+      const revision = pending.volumeEdits.get(vocal.key);
+      const edit = edits.get(vocal.key);
+      if (revision === undefined || !edit?.pending || edit.revision !== revision || volume === undefined) {
+        return vocal;
+      }
+      sentEdits.set(vocal.key, revision);
+      return { ...vocal, volume };
+    });
+    if (sentEdits.size === 0 && state.saved === pending.signature) {
+      state.inFlight = false;
+      return;
+    }
+    void savePlayerMix(pending.songId, { ...pending.body, vocals })
       .then(() => {
         if (state.songId === pending.songId && state.epoch === pending.epoch) {
           state.saved = pending.signature;
+          sentEdits.forEach((revision, key) => {
+            const edit = edits.get(key);
+            if (edit?.revision === revision) edit.pending = false;
+          });
         }
       })
       .catch(() => {
@@ -3585,27 +3741,50 @@ export default function MainApp() {
       state.songId = songId;
       state.structure = structure;
       state.saved = mixSignature;
+      vocalVolumeEditsRef.current.clear();
       return;
+    }
+    const volumeEdits = new Map<string, number>();
+    const editedVolumes = new Map<string, number>();
+    for (const track of multiTrackAudioTracks) {
+      const edit = vocalVolumeEditsRef.current.get(track.key);
+      if (edit?.pending) {
+        volumeEdits.set(track.key, edit.revision);
+        editedVolumes.set(track.key, track.volume);
+      }
     }
     if (state.structure !== structure) {
       // A new take or freshly built instrument rows, not a change by the user.
       state.structure = structure;
-      if (!state.pending) {
+      const keys = new Set(multiTrackAudioTracks.map((track) => track.key));
+      for (const key of vocalVolumeEditsRef.current.keys()) {
+        if (!keys.has(key)) vocalVolumeEditsRef.current.delete(key);
+      }
+      if (!state.pending && !volumeEdits.size) {
         state.saved = mixSignature;
         return;
       }
     }
-    if (mixSignature === state.saved && !state.inFlight) {
+    if (mixSignature === state.saved && !state.inFlight && !volumeEdits.size) {
       dropPending();
       return;
     }
     const scoreId = activeScoreIdRef.current;
     if (!scoreId) return;
+    const mix: Omit<PlayerMixRequest, "score_id"> = JSON.parse(mixSignature);
     state.pending = {
       songId,
       epoch: mixBaselineEpoch,
       signature: mixSignature,
-      body: { score_id: scoreId, ...JSON.parse(mixSignature) },
+      body: {
+        score_id: scoreId,
+        ...mix,
+        vocals: mix.vocals.map((vocal) => {
+          const volume = editedVolumes.get(vocal.key);
+          return volume === undefined ? vocal : { ...vocal, volume };
+        }),
+      },
+      volumeEdits,
     };
     if (state.timer !== undefined) window.clearTimeout(state.timer);
     state.timer = window.setTimeout(sendPendingMix, MIX_SAVE_DELAY_MS);
@@ -3637,6 +3816,7 @@ export default function MainApp() {
   // work that is running keeps running, and only this page stops following it.
   const clearWorkspace = () => {
     sendPendingMix();
+    vocalVolumeEditsRef.current.clear();
     workspaceGenerationRef.current += 1;
     sessionEpochRef.current += 1;
     sessionInitPromiseRef.current = null;
@@ -4337,6 +4517,64 @@ export default function MainApp() {
     return null;
   }, [messages, singAllJobs, sessionId]);
 
+  const vocalSources = useMemo(() => JSON.stringify(multiTrackAudioTracks
+    .map((track) => [track.key, track.sourceJobId]).sort()), [multiTrackAudioTracks]);
+  const observedTakesRef = useRef<{ songId: string | null; epoch: number; ids: Set<string> }>({
+    songId: null, epoch: -1, ids: new Set(),
+  });
+  useEffect(() => {
+    const songId = currentSong?.id ?? null;
+    const takes: Array<[string, string]> = JSON.parse(vocalSources);
+    const ids = new Set(takes.map(([, id]) => id));
+    const previous = observedTakesRef.current;
+    observedTakesRef.current = { songId, epoch: mixBaselineEpoch, ids };
+    if (!songId || previous.songId !== songId || previous.epoch !== mixBaselineEpoch) return;
+    const landed = [...ids].filter((id) => !previous.ids.has(id));
+    if (!landed.length) return;
+    const generation = workspaceGenerationRef.current;
+    const revision = vocalVolumeRevisionRef.current;
+    const pendingAtReload = new Set([...vocalVolumeEditsRef.current]
+      .filter(([, edit]) => edit.pending).map(([key]) => key));
+    let cancelled = false;
+    void (async () => {
+      // A completed job can be visible just before its take is recorded.
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try {
+          const player = await fetchSongPlayer(songId);
+          if (cancelled || generation !== workspaceGenerationRef.current ||
+              player.score_id !== activeScoreIdRef.current) return;
+          const byJob = new Map(player.vocals.map((vocal) => [vocal.source_job_id, vocal]));
+          if (landed.every((id) => byJob.has(id))) {
+            setMultiTrackAudioTracks((tracks) => tracks.map((track) => {
+              const saved = byJob.get(track.sourceJobId);
+              const edit = vocalVolumeEditsRef.current.get(track.key);
+              if (!saved || track.key !== saved.key || track.volume === saved.volume ||
+                  pendingAtReload.has(track.key) || (edit?.revision ?? 0) > revision) return track;
+              return { ...track, volume: saved.volume };
+            }));
+            return;
+          }
+        } catch {
+          // A short retry also allows the job's player write to finish.
+        }
+        await wait(250);
+        if (cancelled || generation !== workspaceGenerationRef.current) return;
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [currentSong?.id, mixBaselineEpoch, vocalSources]);
+
+  const songSingAllJobs = Object.values(singAllJobs).filter((job) => job.songId === sessionId);
+  const songPackageStates = JSON.stringify(songSingAllJobs.map((job) =>
+    [job.jobId, job.status, job.package?.state]));
+  const songSingAllRunning = songSingAllJobs.some((job) =>
+    job.status === "running" || job.status === "needs_decision" ||
+    job.package?.state === "mixing" || job.package?.state === "zipping");
+  const { state: songZipDownloadState, download: downloadSongZip } = useSongZip(
+    currentSong?.id ?? null, workspaceGenerationRef.current, vocalSources, songPackageStates,
+    songSingAllRunning, workspaceGenerationRef, () => openPaywall("sing_all_topup"),
+  );
+
   const handleSingAllRetryStarted = (job: SingAllProgress) => {
     setMessages((current) => [
       ...current,
@@ -4370,30 +4608,22 @@ export default function MainApp() {
       .catch(() => {});
   };
 
-  // Takes made by a Sing All in the Song on screen: each new one reloads the player
-  // and the score, which the job may have split. A finished zip reloads it once more,
-  // with the instruments and the bus: the job set the player to the full mix's balance.
-  const singAllTakesHere = Object.values(singAllJobs)
-    .filter((job) => job.songId === sessionId)
-    .reduce((sum, job) => sum + job.counts.takes.done, 0);
-  const singAllPackagesHere = Object.values(singAllJobs).filter(
-    (job) =>
-      job.songId === sessionId &&
-      job.package?.state === "done" &&
-      singAllSeenRunningRef.current.has(job.jobId)
-  ).length;
+  // A Sing All can split the score. Pick up its new takes and score together,
+  // keeping the existing mix on screen while the vocal volumes are refreshed.
+  const singAllTakesHere = songSingAllJobs.reduce((sum, job) => sum + job.counts.takes.done, 0);
+  const singAllPackagesHere = songSingAllJobs.filter((job) =>
+    (job.package?.state === "done" || job.package?.state === "failed") &&
+    singAllSeenRunningRef.current.has(job.jobId)).length;
   const singAllTakesSeenRef = useRef<{ songId: string | null; done: number; packaged: number }>({
-    songId: null,
-    done: 0,
-    packaged: 0,
+    songId: null, done: 0, packaged: 0,
   });
   useEffect(() => {
     const seen = singAllTakesSeenRef.current;
     singAllTakesSeenRef.current = { songId: sessionId, done: singAllTakesHere, packaged: singAllPackagesHere };
-    if (!sessionId || seen.songId !== sessionId) return;
-    const balanced = singAllPackagesHere > seen.packaged;
-    if (singAllTakesHere <= seen.done && !balanced) return;
+    if (!sessionId || seen.songId !== sessionId ||
+        (singAllTakesHere <= seen.done && singAllPackagesHere <= seen.packaged)) return;
     const generation = workspaceGenerationRef.current;
+    let cancelled = false;
     void (async () => {
       let workspace: SongWorkspace;
       try {
@@ -4401,26 +4631,25 @@ export default function MainApp() {
       } catch {
         return;
       }
-      if (workspaceGenerationRef.current !== generation) return;
+      if (cancelled || workspaceGenerationRef.current !== generation) return;
       const summary = workspace.score.score_summary ?? null;
-      if (balanced) {
-        savedInstrumentChoicesRef.current = workspace.player.instruments;
-        setInstrumentalBus({
-          muted: workspace.player.bus.muted,
-          solo: workspace.player.bus.solo,
-          levelDb: workspace.player.bus.level_db,
-        });
-      }
       setScoreSummary(summary);
       setPerformanceMidi(summary?.performance_midi ?? null);
-      setMultiTrackAudioTracks(workspace.player.vocals.map(workspaceVocalTrack));
-      setMixBaselineEpoch((current) => current + 1);
+      setMultiTrackAudioTracks((tracks) => {
+        const current = new Map(tracks.map((track) => [track.key, track]));
+        return workspace.player.vocals.map((vocal) => {
+          const saved = workspaceVocalTrack(vocal);
+          const live = current.get(saved.key);
+          return live ? { ...saved, muted: live.muted, solo: live.solo, volume: live.volume } : saved;
+        });
+      });
       try {
         await refreshScorePreview();
       } catch {
         // The preview keeps the score it shows.
       }
     })();
+    return () => { cancelled = true; };
   }, [sessionId, singAllTakesHere, singAllPackagesHere, refreshScorePreview]);
 
   // The single sink for job progress. Stream events and the polling fallback
@@ -6017,6 +6246,8 @@ export default function MainApp() {
                     onStarted={(jobId, progress) => handleSingAllStarted(msg.id, jobId, progress)}
                     onLoadJob={loadSingAllJob}
                     onOpenSong={(songId) => navigate(`/app/song/${songId}`)}
+                    zipDownload={songZipDownloadState}
+                    onZipDownload={() => void downloadSongZip("card")}
                     onTopUp={() => openPaywall("sing_all_topup")}
                     onUpgrade={() => openPaywall("sing_all_upgrade")}
                     billingKey={`${billing.activePlanKey}:${available}`}
@@ -6531,7 +6762,10 @@ export default function MainApp() {
                 )}
               </div>
               <div className="score-zoom-group">
-                {songZipJobId && <SingAllDownloadButton jobId={songZipJobId} compact />}
+                {songZipJobId && (
+                  <SingAllDownloadButton state={songZipDownloadState} compact
+                    onClick={() => void downloadSongZip("score_bar")} />
+                )}
                 <div className="zoom-controls">
                   <button
                     type="button"

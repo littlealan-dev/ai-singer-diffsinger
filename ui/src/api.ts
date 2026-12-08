@@ -268,7 +268,7 @@ export type SharePageData = {
 
 export type PlayerMixRequest = {
   score_id: string | null;
-  vocals: Array<{ key: string; muted: boolean; solo: boolean; volume: number }>;
+  vocals: Array<{ key: string; muted: boolean; solo: boolean; volume?: number }>;
   instruments: WorkspaceInstrument[];
   bus: WorkspaceBus;
 };
@@ -792,7 +792,11 @@ async function errorFromResponse(response: Response, fallback: string): Promise<
 
 function errorDetailFromBody(text: string): Record<string, unknown> {
   try {
-    const detail = JSON.parse(text)?.detail;
+    const payload = JSON.parse(text);
+    if (payload?.code === "quote_changed" && payload.quote && typeof payload.quote === "object") {
+      return { quote: payload.quote };
+    }
+    const detail = payload?.detail;
     return detail && typeof detail === "object" && !Array.isArray(detail) ? detail : {};
   } catch {
     return {};
@@ -1049,6 +1053,42 @@ export async function fetchWorkspace(songId: string): Promise<SongWorkspace> {
       })),
     },
   };
+}
+
+export type SongZipBlocked = "no_package" | "sing_all_running" | "no_takes";
+
+export type SongZipQuote = {
+  state: "blocked" | "quote" | "building" | "ready" | "failed";
+  blocked: SongZipBlocked | null;
+  manifest_hash: string | null;
+  mixes_to_make: number;
+  credits: number;
+  export_id: string | null;
+  error: string | null;
+};
+
+export type SongZipConfirmation = { manifest_hash: string; credits: number };
+export type SongZipDownload = { url: string; file_name: string; expires_at: string };
+
+export function fetchSongZip(songId: string): Promise<SongZipQuote> {
+  return request(`/songs/${encodeURIComponent(songId)}/zip`, { method: "GET", cache: "no-store" });
+}
+
+export function startSongZip(songId: string, confirmation: SongZipConfirmation): Promise<SongZipQuote> {
+  return request(`/songs/${encodeURIComponent(songId)}/zip`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(confirmation),
+  });
+}
+
+export function fetchSongZipDownload(songId: string, exportId: string): Promise<SongZipDownload> {
+  return request(`/songs/${encodeURIComponent(songId)}/zip/${encodeURIComponent(exportId)}/download`,
+    { method: "GET", cache: "no-store" });
+}
+
+export function fetchSongPlayer(songId: string): Promise<WorkspacePlayer> {
+  return request(`/songs/${encodeURIComponent(songId)}/player`, { method: "GET", cache: "no-store" });
 }
 
 export async function listSongs(limit = 50): Promise<SongRow[]> {

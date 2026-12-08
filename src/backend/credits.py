@@ -300,9 +300,11 @@ class SettleCreditsResult:
         "already_released",
         "reconciliation_required",
         "infra_error",
+        "refused",
     ]
     actual_credits: int
     overdrafted: bool
+    reason: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -329,7 +331,9 @@ class ReleaseCreditsResult:
         "already_released",
         "reconciliation_required",
         "infra_error",
+        "refused",
     ]
+    reason: Optional[str] = None
 
 
 def mark_reservation_reconciliation_required(
@@ -1357,16 +1361,21 @@ def settle_credits(uid: str, job_id: str, actual_duration_seconds: float) -> Set
     return _settle_reservation_credits(uid, job_id, estimate_credits(actual_duration_seconds))
 
 
-def settle_mixes_reservation(uid: str, reservation_id: str, actual_credits: int) -> SettleCreditsResult:
+def settle_mixes_reservation(
+    uid: str, reservation_id: str, actual_credits: int, *, guard: ReservationGuard | None = None,
+) -> SettleCreditsResult:
     """Charge a Sing All's mixes for the files made; the rest of the reservation is freed.
 
     The reservation holds every quoted mix file. A charge above it is refused, never taken.
     """
-    return _settle_reservation_credits(uid, reservation_id, int(actual_credits), at_most_estimate=True)
+    return _settle_reservation_credits(
+        uid, reservation_id, int(actual_credits), at_most_estimate=True, guard=guard,
+    )
 
 
 def _settle_reservation_credits(
     uid: str, job_id: str, actual_credits: int, *, at_most_estimate: bool = False,
+    guard: ReservationGuard | None = None,
 ) -> SettleCreditsResult:
     """Settle one pending reservation for a known credit amount."""
     db = get_firestore_client()
@@ -1375,6 +1384,12 @@ def _settle_reservation_credits(
 
     @firestore.transactional
     def _transactional_settle(transaction):
+        if guard is not None:
+            refusal = guard.read(transaction)
+            if refusal is not None:
+                return SettleCreditsResult(
+                    status="refused", actual_credits=actual_credits, overdrafted=False, reason=refusal,
+                )
         res_snapshot = res_ref.get(transaction=transaction)
         if not res_snapshot.exists:
             logger.error("Settlement failed: reservation %s not found", job_id)
@@ -1492,6 +1507,8 @@ def _settle_reservation_credits(
             },
         )
         
+        if guard is not None:
+            guard.write(transaction)
         return SettleCreditsResult(
             status="settled",
             actual_credits=actual_credits,
@@ -2046,6 +2063,7 @@ def release_credits(
     job_id: str,
     *,
     terminal_job_fields: Optional[Mapping[str, Any]] = None,
+    guard: ReservationGuard | None = None,
 ) -> ReleaseCreditsResult:
     """
     Atomically release reserved credits for a failed or cancelled job.
@@ -2064,6 +2082,10 @@ def release_credits(
 
     @firestore.transactional
     def _transactional_release(transaction):
+        if guard is not None:
+            refusal = guard.read(transaction)
+            if refusal is not None:
+                return ReleaseCreditsResult(status="refused", reason=refusal)
         res_snapshot = res_ref.get(transaction=transaction)
         if not res_snapshot.exists:
             update_terminal_job(transaction)
@@ -2249,6 +2271,8 @@ def release_credits(
         )
         update_terminal_job(transaction)
 
+        if guard is not None:
+            guard.write(transaction)
         return ReleaseCreditsResult(status="released")
 
     transaction = db.transaction()
