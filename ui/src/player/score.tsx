@@ -44,13 +44,66 @@ export const scrollScoreMeasureIntoView = (
   }
 };
 
-export const applyPageLayoutZoom = (osmd: OpenSheetMusicDisplay, zoomLevel: number): void => {
+export const applyPageLayoutZoom = (osmd: OpenSheetMusicDisplay, zoomLevel: number, minZoom = 0.6): void => {
   // Let OSMD own both engraving scale and system/page breaking. This is the
   // same native zoom API used by the horizontal renderer; keeping an A4 page
   // format gives it a fixed printable width in which to recompute measure
   // wrapping for every zoom level.
   osmd.setPageFormat("A4_P");
-  osmd.zoom = Number.isFinite(zoomLevel) ? Math.min(2, Math.max(0.6, zoomLevel)) : 1;
+  osmd.zoom = Number.isFinite(zoomLevel) ? Math.min(2, Math.max(minZoom, zoomLevel)) : 1;
+};
+
+/** The share page's zoom range. The fitted zoom never goes below the readable floor. */
+export const SHARE_MIN_ZOOM = 0.3;
+const FIT_ZOOMS = [1, 0.9, 0.8, 0.7, 0.6, 0.55, 0.5, 0.45];
+const FIT_BARS_PER_LINE = 3;
+
+/** Bars on each line when the page view is laid out at this zoom, without drawing anything. */
+const barsPerLine = (osmd: OpenSheetMusicDisplay, width: number, zoom: number): number[] => {
+  // As OSMD's render() lays out a page before drawing it: the line breaks depend only on the
+  // page width in OSMD units (a tenth of a pixel at 100%).
+  const rules = osmd.EngravingRules;
+  osmd.Sheet.pageWidth = width / zoom / 10;
+  rules.PageHeight = osmd.Sheet.pageWidth / rules.PageFormat.aspectRatio;
+  osmd.GraphicSheet.reCalculate();
+  return osmd.GraphicSheet.MusicPages.flatMap((page) => page.MusicSystems).map((system) => system.GraphicalMeasures.length);
+};
+
+const typicalBarsPerLine = (lines: number[]): number => {
+  const full = lines.length > 1 ? lines.slice(0, -1) : lines; // the last line is often short
+  const sorted = [...full].sort((a, b) => a - b);
+  return sorted.length ? sorted[Math.floor((sorted.length - 1) / 2)] : 0;
+};
+
+const fitZoomCache = new Map<string, number>();
+
+/**
+ * The largest zoom at which a typical line holds 3 bars, so a phone shows more than one bar and
+ * a laptop keeps 100%; 45% when even that can't, below which notes and lyrics stop being readable.
+ * Uses OSMD's own line breaking, so it follows the score: a hymn stays large, dense parts shrink.
+ */
+export const fitPageZoom = (osmd: OpenSheetMusicDisplay, scoreData: string, width: number): number => {
+  const key = `${width}|${scoreData}`;
+  const cached = fitZoomCache.get(key);
+  if (cached !== undefined) return cached;
+  osmd.setPageFormat("A4_P");
+  // A score shorter than 3 bars only needs all of its bars on a line.
+  const target = Math.min(FIT_BARS_PER_LINE, osmd.Sheet.SourceMeasures.length);
+  // Fewer bars fit as the zoom grows, so search the candidates from the largest down.
+  let low = 0;
+  let high = FIT_ZOOMS.length - 1;
+  let best = FIT_ZOOMS[high];
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    if (typicalBarsPerLine(barsPerLine(osmd, width, FIT_ZOOMS[middle])) >= target) {
+      best = FIT_ZOOMS[middle];
+      high = middle - 1;
+    } else {
+      low = middle + 1;
+    }
+  }
+  fitZoomCache.set(key, best);
+  return best;
 };
 
 /**
@@ -277,17 +330,21 @@ export const HorizontalScoreRenderer = ({
 
 export type PageScoreRendererProps = {
   scoreData: string;
-  zoomLevel: number;
+  /** null: fit the zoom to the score and the screen (see fitPageZoom), and report it. */
+  zoomLevel: number | null;
+  onFitZoom?: (zoom: number) => void;
   onOsmdChange: (osmd: OpenSheetMusicDisplay | null) => void;
   onReady: () => void;
   onRenderError: () => void;
 };
 
 /** The page view (A4 pages fitted to the container's width), for the share page. */
-export const PageScoreRenderer = ({ scoreData, zoomLevel, onOsmdChange, onReady, onRenderError }: PageScoreRendererProps) => {
+export const PageScoreRenderer = ({
+  scoreData, zoomLevel, onFitZoom, onOsmdChange, onReady, onRenderError,
+}: PageScoreRendererProps) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const callbacksRef = useRef({ onOsmdChange, onReady, onRenderError });
-  callbacksRef.current = { onOsmdChange, onReady, onRenderError };
+  const callbacksRef = useRef({ onFitZoom, onOsmdChange, onReady, onRenderError });
+  callbacksRef.current = { onFitZoom, onOsmdChange, onReady, onRenderError };
 
   useEffect(() => {
     const container = containerRef.current;
@@ -307,7 +364,12 @@ export const PageScoreRenderer = ({ scoreData, zoomLevel, onOsmdChange, onReady,
       try {
         await osmd.load(scoreData);
         if (cancelled) return;
-        applyPageLayoutZoom(osmd, zoomLevel);
+        let zoom = zoomLevel;
+        if (zoom === null) {
+          zoom = fitPageZoom(osmd, scoreData, container.offsetWidth);
+          callbacksRef.current.onFitZoom?.(zoom);
+        }
+        applyPageLayoutZoom(osmd, zoom, SHARE_MIN_ZOOM);
         osmd.render();
         preparePagePreviewWrappers(container);
         fitPagePreviewToContainer(container);

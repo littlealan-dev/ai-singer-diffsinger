@@ -73,8 +73,8 @@ const PERFORMANCE_MIDI = {
   }],
 };
 
-async function createBackend(takeSeconds = 2): Promise<Backend> {
-  const xml = await readFile(path.resolve("e2e/fixtures/basic-one-part.xml"));
+async function createBackend(takeSeconds = 2, scoreFile = "basic-one-part.xml"): Promise<Backend> {
+  const xml = await readFile(path.resolve("e2e/fixtures", scoreFile));
   const wav = silentWav(takeSeconds);
   let token: string | null = null;
   let tokens = 0;
@@ -591,6 +591,34 @@ test("the score opens in page view, switches to horizontal, and the page fits a 
   expect(widths.left).toBeGreaterThanOrEqual(0);
   expect(widths.page).toBeLessThanOrEqual(widths.screen);
   await expect(score).toHaveCSS("overflow-y", "auto");
+});
+
+test("the page view starts fitted: a phone zooms out until a line holds 3 bars, a laptop keeps 100%", async ({ page, browser }) => {
+  const backend = await createBackend(2, "two-voices-piano-accompaniment.xml");
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-fit-zoom");
+  const link = await shareFromTheApp(page);
+  const percent = async (viewer: Page) => {
+    const zoom = viewer.locator(".zoom-value");
+    await expect(zoom).toHaveText(/^\d+%$/);
+    return Number((await zoom.textContent())!.replace("%", ""));
+  };
+
+  const phone = await openAsViewer(browser, backend, link, { viewport: { width: 375, height: 812 } });
+  const fitted = await percent(phone);
+  expect(fitted).toBeLessThan(100);
+  expect(fitted).toBeGreaterThanOrEqual(45);  // never below where notes stay readable
+  // The zoom buttons step from the fitted zoom, and the view switch keeps it.
+  await phone.getByRole("button", { name: "Zoom in" }).click();
+  await expect(phone.locator(".zoom-value")).toHaveText(`${fitted + 10}%`);
+  await phone.getByRole("button", { name: "Horizontal view" }).click();
+  await expect(phone.locator(".zoom-value")).toHaveText(`${fitted + 10}%`);
+  await phone.context().close();
+
+  const laptop = await openAsViewer(browser, backend, link, { viewport: { width: 1280, height: 720 } });
+  expect(await percent(laptop)).toBe(100);
+  await laptop.context().close();
 });
 
 test("the score comes first with the player over it; a laptop puts the details on its right", async ({ page, browser }) => {
