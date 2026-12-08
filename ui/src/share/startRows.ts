@@ -46,3 +46,12 @@ export const startRows = (
     silent: built.filter((row) => row.unassigned),
   };
 };
+
+/**
+ * The share page has one switch for all the instruments. Turning it on brings back the
+ * instruments the owner left on, or all of them if the owner left none on.
+ */
+export const instrumentsToTurnOn = (instruments: readonly ShareInstrumentRow[]): ReadonlySet<string> => {
+  const ownersOn = instruments.filter((row) => row.on);
+  return new Set((ownersOn.length ? ownersOn : instruments).map((row) => row.key));
+};

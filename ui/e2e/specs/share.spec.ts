@@ -73,9 +73,9 @@ const PERFORMANCE_MIDI = {
   }],
 };
 
-async function createBackend(): Promise<Backend> {
+async function createBackend(takeSeconds = 2): Promise<Backend> {
   const xml = await readFile(path.resolve("e2e/fixtures/basic-one-part.xml"));
-  const wav = silentWav(2);
+  const wav = silentWav(takeSeconds);
   let token: string | null = null;
   let tokens = 0;
   let soundfonts = 0;
@@ -89,7 +89,7 @@ async function createBackend(): Promise<Backend> {
   };
   const { state } = backend;
   const summary = () => ({
-    duration_seconds: 2,
+    duration_seconds: takeSeconds,
     parts: [
       { part_id: "P1", part_index: 0, part_name: "Soprano", has_lyrics: true },
       { part_id: "P2", part_index: 1, part_name: "Alto", has_lyrics: true },
@@ -111,12 +111,12 @@ async function createBackend(): Promise<Backend> {
     score: {
       version: 1,
       url: `/public/s/${token}/score`,
-      summary: { duration_seconds: 2, performance_measure_map: null, performance_midi: summary().performance_midi },
+      summary: { duration_seconds: takeSeconds, performance_measure_map: null, performance_midi: summary().performance_midi },
     },
     player: {
       repeats: false,
       vocals: state.vocals.map((vocal) => ({
-        key: vocal.key, mode: vocal.mode, label: vocal.label, duration_seconds: 2, voice_name: "Voice A",
+        key: vocal.key, mode: vocal.mode, label: vocal.label, duration_seconds: takeSeconds, voice_name: "Voice A",
         muted: Boolean(vocal.muted), solo: Boolean(vocal.solo), volume: 1,
         audio_url: `/public/s/${token}/audio?track=${encodeURIComponent(vocal.key)}`,
       })),
@@ -258,7 +258,12 @@ async function openAsViewer(browser: Browser, backend: Backend, link: string) {
 
 const shareBox = (page: Page) => page.getByRole("dialog", { name: "Share this song" });
 const row = (page: Page, key: string) => page.getByTestId(`share-row-${key}`);
-const rowSwitch = (page: Page, key: string) => row(page, key).getByRole("button");
+const rowSwitch = (page: Page, key: string) => row(page, key).getByRole("switch");
+/** The parts' switches and the Lyrics/Solfège choice are in the player's settings, behind the gear. */
+async function openSettings(page: Page) {
+  const gear = page.getByRole("button", { name: "Settings" });
+  if ((await gear.getAttribute("aria-expanded")) !== "true") await gear.click();
+}
 
 async function shareFromTheApp(page: Page): Promise<string> {
   await page.getByTestId("share-song").click();
@@ -354,6 +359,20 @@ test("start rows: the owner's mute, solo and bus decide where each row starts", 
   expect(result.noMidi).toEqual({ vocals: ["A:true"], instruments: [] });
 });
 
+test("the instruments' one switch turns back on what the owner left on, or all if none", async ({ page }) => {
+  await page.goto("/");
+  const result = await page.evaluate(async () => {
+    const { instrumentsToTurnOn } = await import("/src/share/startRows.ts");
+    const rows = (...on: boolean[]) => on.map((value, index) => ({ key: `inst-P${index + 3}`, on: value })) as never;
+    return [
+      [...instrumentsToTurnOn(rows(true, false, true))],
+      [...instrumentsToTurnOn(rows(false, false))],
+      [...instrumentsToTurnOn(rows())],
+    ];
+  });
+  expect(result).toEqual([["inst-P3", "inst-P5"], ["inst-P3", "inst-P4"], []]);
+});
+
 test("Share shows the notice the first time, then the link, and Copy copies it", async ({ page }) => {
   const backend = await createBackend();
   backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
@@ -369,6 +388,8 @@ test("Share shows the notice the first time, then the link, and Copy copies it",
   await page.getByTestId("share-song").click();
   await notice.getByRole("button", { name: "Share" }).click();
   const link = shareBox(page).getByRole("textbox", { name: "Share link" });
+  // The link shows once the mocked backend has made the token; read the token after that.
+  await expect(link).toHaveValue(/\/s\/tok/);
   await expect(link).toHaveValue(`http://127.0.0.1:${new URL(page.url()).port}/s/${backend.token()}`);
   expect(backend.shareRequests.at(-1)).toEqual({ method: "POST", notice_accepted: true });
   await shareBox(page).getByRole("button", { name: "Copy" }).click();
@@ -456,8 +477,21 @@ test("the page, signed out: title, score, one row per sung part, and Play plays"
   await expect(viewer).toHaveTitle(`${TITLE} · SightSinger`);
   await expect(viewer.locator('meta[name="robots"]')).toHaveAttribute("content", "noindex, nofollow");
   await expect(viewer.locator(".share-song-score svg").first()).toBeVisible();
+  // The settings name the parts only; Song info carries the voices.
+  await openSettings(viewer);
   await expect(viewer.getByTestId(/^share-row-/)).toHaveCount(2);
-  // Song info under Parts carries the voices; the old Voices line under Parts is gone.
+  await expect(row(viewer, "P1:lyrics")).toHaveText("Soprano");
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAccessibleName("Soprano");
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "true");
+  await expect(viewer.getByText("Voice A", { exact: true })).toHaveCount(0);
+  await viewer.getByRole("button", { name: "Settings" }).click();
+  await expect(viewer.locator(".share-song-settings")).toHaveCount(0);
+  // Share is an icon with its name as a tooltip; Sign In for Free sits beside it, not in the header.
+  const titleRow = viewer.locator(".share-song-title-row");
+  await expect(titleRow.getByRole("button", { name: "Share" })).toHaveText("");
+  await expect(titleRow.getByRole("button", { name: "Share" })).toHaveAttribute("title", "Share");
+  await expect(titleRow.getByRole("link", { name: "Sign In for Free" })).toBeVisible();
+  await expect(viewer.locator(".share-page-header .share-page-cta")).toHaveCount(0);
   const info = viewer.locator(".share-song-info");
   await expect(info).toContainText("ComposerMade-up Composer");
   await expect(info).toContainText("VoicesVoice A");
@@ -468,7 +502,9 @@ test("the page, signed out: title, score, one row per sung part, and Play plays"
   await expect(info.locator(".share-song-description")).toHaveText("Made-up notes.\nSecond line.");
   await expect(viewer.locator(".share-song-subtitle")).toHaveText("For made-up voices");
   await expect(viewer.locator(".share-song-credits")).toHaveCount(0);
-  await expect(viewer.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/app");
+  // A visitor may not know SightSinger yet, so the button opens the marketing site's home page.
+  const marketingHome = await viewer.evaluate(async () => (await import("/src/constants.ts")).marketingUrl("/"));
+  await expect(viewer.getByRole("link", { name: "Sign In for Free" })).toHaveAttribute("href", marketingHome);
   await expect(viewer.getByRole("link", { name: "Open in SightSinger" })).toHaveCount(0);
 
   const play = viewer.getByRole("button", { name: "Play" });
@@ -553,7 +589,7 @@ test("the score opens in page view, switches to horizontal, and the page fits a 
   await expect(score).toHaveCSS("overflow-y", "auto");
 });
 
-test("a laptop puts the tracks left of the score; a portrait screen shows two parts a row, a phone one; the list folds away", async ({ page, browser }) => {
+test("the score comes first with the player over it; a laptop puts the details on its right", async ({ page, browser }) => {
   const backend = await createBackend();
   backend.state.noticeAccepted = true;
   backend.state.vocals.push(
@@ -565,49 +601,105 @@ test("a laptop puts the tracks left of the score; a portrait screen shows two pa
   const link = await shareFromTheApp(page);
 
   const viewer = await openAsViewer(browser, backend, link);
-  const box = async (key: string) => (await row(viewer, key).boundingBox())!;
-  const area = async (selector: string) => (await viewer.locator(selector).boundingBox())!;
-
-  // A laptop: the tracks in the left third, one per row; the player bar (with zoom and the
-  // view toggle) above the score in the other two thirds; the page fits the window.
-  await viewer.setViewportSize({ width: 1280, height: 720 });
-  await expect(row(viewer, "P3:lyrics")).toBeVisible();
-  const [tracks, controls, score] = [
-    await area(".share-song-tracks"), await area(".share-song-controls"), await area(".share-song-score"),
-  ];
-  expect(tracks.x + tracks.width).toBeLessThanOrEqual(controls.x);
-  expect(Math.round(score.width / tracks.width)).toBe(2);
-  expect(controls.y + controls.height).toBeLessThanOrEqual(score.y);
-  expect(Math.abs(controls.x - score.x)).toBeLessThan(1);
-  for (const name of ["Play", "Stop", "Zoom in", "Page view"]) {
+  const area = async (selector: string) => (await viewer.locator(selector).first().boundingBox())!;
+  const inside = async (name: string, box: { x: number; y: number; width: number; height: number }) => {
     const button = (await viewer.getByRole("button", { name, exact: true }).boundingBox())!;
-    expect(button.y).toBeGreaterThanOrEqual(controls.y);
-    expect(button.y + button.height).toBeLessThanOrEqual(controls.y + controls.height);
-  }
-  expect((await box("P2:lyrics")).y).toBeGreaterThan((await box("P1:lyrics")).y);
-  expect(await viewer.evaluate(() => document.body.scrollHeight)).toBeLessThanOrEqual(720);
+    expect(button.x).toBeGreaterThanOrEqual(box.x);
+    expect(button.y).toBeGreaterThanOrEqual(box.y);
+    expect(button.x + button.width).toBeLessThanOrEqual(box.x + box.width + 1);
+    expect(button.y + button.height).toBeLessThanOrEqual(box.y + box.height + 1);
+  };
+  const controls = ["Play", "Stop", "Zoom in", "Page view", "Settings"];
 
-  await viewer.setViewportSize({ width: 768, height: 1024 });
-  let [soprano, alto, tenor] = [await box("P1:lyrics"), await box("P2:lyrics"), await box("P3:lyrics")];
-  expect(alto.y).toBe(soprano.y);
-  expect(alto.x).toBeGreaterThan(soprano.x);
-  expect(tenor.y).toBeGreaterThan(soprano.y);
-  expect(tenor.x).toBe(soprano.x);
-
+  // A phone: the score on top, the player's controls over it, the title and details below.
   await viewer.setViewportSize({ width: 375, height: 812 });
-  [soprano, alto] = [await box("P1:lyrics"), await box("P2:lyrics")];
-  expect(alto.y).toBeGreaterThan(soprano.y);
-  expect(alto.x).toBe(soprano.x);
+  let score = await area(".share-song-stage");
+  for (const name of controls) await inside(name, score);
+  // The settings open over the score too, with each part by its full name.
+  await openSettings(viewer);
+  await expect(viewer.getByTestId(/^share-row-/)).toHaveText(["Soprano", "Alto", "Tenor"]);
+  const settings = await area(".share-song-settings");
+  expect(settings.y).toBeGreaterThanOrEqual(score.y);
+  expect(settings.y + settings.height).toBeLessThanOrEqual(score.y + score.height);
+  await viewer.keyboard.press("Escape");
+  await expect(viewer.locator(".share-song-settings")).toHaveCount(0);
+  expect((await area(".share-song-title")).y).toBeGreaterThanOrEqual(score.y + score.height);
+  expect((await area(".share-song-info")).y).toBeGreaterThan(score.y + score.height);
 
-  const toggle = viewer.getByRole("button", { name: /^Parts/ });
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(toggle).toContainText("3 of 3 on");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await expect(viewer.getByTestId(/^share-row-/)).toHaveCount(3);
-  await expect(row(viewer, "P1:lyrics")).toBeHidden();
-  await toggle.click();
-  await expect(row(viewer, "P1:lyrics")).toBeVisible();
+  // A laptop: the score and its player in two thirds, the details in the other; the page fits.
+  await viewer.setViewportSize({ width: 1280, height: 720 });
+  score = await area(".share-song-stage");
+  const details = await area(".share-song-details");
+  for (const name of controls) await inside(name, score);
+  expect(score.x + score.width).toBeLessThanOrEqual(details.x);
+  expect(Math.round(score.width / details.width)).toBe(2);
+  expect(await viewer.evaluate(() => document.body.scrollHeight)).toBeLessThanOrEqual(720);
+  await viewer.context().close();
+});
+
+test("the player's controls fade while playing; a tap on the score shows or hides them", async ({ page, browser }) => {
+  const backend = await createBackend(30);
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-overlay");
+  const link = await shareFromTheApp(page);
+
+  const viewer = await openAsViewer(browser, backend, link);
+  await viewer.setViewportSize({ width: 375, height: 812 });
+  const stage = viewer.locator(".share-song-stage");
+  const score = viewer.locator(".share-song-score");
+  await expect(score.locator("svg").first()).toBeVisible();
+
+  // Paused, they stay; a tap on the score hides them and another brings them back.
+  await expect(stage).not.toHaveClass(/overlay-hidden/);
+  await score.click({ position: { x: 40, y: 200 } });
+  await expect(stage).toHaveClass(/overlay-hidden/);
+  await score.click({ position: { x: 40, y: 200 } });
+  await expect(stage).not.toHaveClass(/overlay-hidden/);
+
+  // Playing, they fade after 3 seconds; a tap brings them back so Pause can be pressed.
+  await viewer.getByRole("button", { name: "Play" }).click();
+  await expect(viewer.getByRole("button", { name: "Pause" })).toBeVisible();
+  await expect(stage).toHaveClass(/overlay-hidden/, { timeout: 6_000 });
+  await score.click({ position: { x: 40, y: 200 } });
+  await expect(stage).not.toHaveClass(/overlay-hidden/);
+  await viewer.getByRole("button", { name: "Pause" }).click();
+  await viewer.waitForTimeout(3_500);
+  await expect(stage).not.toHaveClass(/overlay-hidden/);
+  await viewer.context().close();
+});
+
+test("in horizontal view, showing or hiding the controls leaves the score where it is", async ({ page, browser }) => {
+  const backend = await createBackend();
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-horizontal-overlay");
+  const link = await shareFromTheApp(page);
+
+  const viewer = await openAsViewer(browser, backend, link);
+  await viewer.setViewportSize({ width: 375, height: 812 });
+  const stage = viewer.locator(".share-song-stage");
+  const score = viewer.locator(".share-song-score");
+  await viewer.getByRole("button", { name: "Horizontal view" }).click();
+  await expect(score.locator("svg").first()).toBeVisible();
+  // Mark the drawn score and scroll it along, so a redraw from bar 1 would show.
+  const scrolled = await score.evaluate((canvas) => {
+    canvas.querySelector("svg")!.dataset.drawn = "first";
+    canvas.scrollLeft = 300;
+    return canvas.scrollLeft;
+  });
+  expect(scrolled).toBeGreaterThan(0);
+
+  await score.click({ position: { x: 40, y: 200 } });
+  await expect(stage).toHaveClass(/overlay-hidden/);
+  await score.click({ position: { x: 40, y: 200 } });
+  await expect(stage).not.toHaveClass(/overlay-hidden/);
+  await viewer.getByRole("slider", { name: "Volume" }).fill("0.5");
+  await viewer.waitForTimeout(500);
+  expect(await score.evaluate((canvas) => ({
+    drawn: canvas.querySelector("svg")?.dataset.drawn,
+    left: canvas.scrollLeft,
+  }))).toEqual({ drawn: "first", left: scrolled });
   await viewer.context().close();
 });
 
@@ -622,18 +714,21 @@ test("the owner's mix: a muted part starts off, a soloed one alone starts on, an
   const link = await shareFromTheApp(page);
 
   const viewer = await openAsViewer(browser, backend, link);
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-pressed", "false");
-  await expect(rowSwitch(viewer, "P2:lyrics")).toHaveAttribute("aria-pressed", "true");
+  await openSettings(viewer);
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "false");
+  await expect(rowSwitch(viewer, "P2:lyrics")).toHaveAttribute("aria-checked", "true");
   await rowSwitch(viewer, "P1:lyrics").click();
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-pressed", "true");
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "true");
   await viewer.reload();
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-pressed", "false");
+  await openSettings(viewer);
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "false");
 
   backend.state.vocals[0].muted = false;
   backend.state.vocals[1].solo = true;
   await viewer.reload();
-  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-pressed", "false");
-  await expect(rowSwitch(viewer, "P2:lyrics")).toHaveAttribute("aria-pressed", "true");
+  await openSettings(viewer);
+  await expect(rowSwitch(viewer, "P1:lyrics")).toHaveAttribute("aria-checked", "false");
+  await expect(rowSwitch(viewer, "P2:lyrics")).toHaveAttribute("aria-checked", "true");
   await viewer.context().close();
 });
 
@@ -649,6 +744,7 @@ test("takes in both modes open on lyrics, and the switch shows the solfège ones
   const link = await shareFromTheApp(page);
 
   const viewer = await openAsViewer(browser, backend, link);
+  await openSettings(viewer);
   const sungIn = viewer.getByRole("group", { name: "Sung in" });
   await expect(sungIn.getByRole("button", { name: "Lyrics" })).toHaveAttribute("aria-pressed", "true");
   await expect(viewer.getByTestId(/^share-row-/)).toHaveCount(2);
@@ -659,6 +755,7 @@ test("takes in both modes open on lyrics, and the switch shows the solfège ones
 
   backend.state.vocals.splice(2, 1);
   await viewer.reload();
+  await openSettings(viewer);
   await expect(viewer.getByTestId(/^share-row-/)).toHaveCount(2);
   await expect(viewer.getByRole("group", { name: "Sung in" })).toHaveCount(0);
   await viewer.context().close();
@@ -673,7 +770,16 @@ test("instruments: the soundfont loads only on the first Play with an instrument
   const link = await shareFromTheApp(page);
 
   const viewer = await openAsViewer(browser, backend, link);
-  await expect(row(viewer, "inst-P3")).toBeVisible();
+  // One switch for all the instruments, not one per instrument.
+  await openSettings(viewer);
+  await expect(row(viewer, "inst-P3")).toHaveCount(0);
+  await expect(row(viewer, "instruments")).toHaveText("All Instruments");
+  await expect(rowSwitch(viewer, "instruments")).toHaveAttribute("aria-checked", "true");
+  await rowSwitch(viewer, "instruments").click();
+  await expect(rowSwitch(viewer, "instruments")).toHaveAttribute("aria-checked", "false");
+  await rowSwitch(viewer, "instruments").click();
+  await expect(rowSwitch(viewer, "instruments")).toHaveAttribute("aria-checked", "true");
+  await viewer.keyboard.press("Escape");
   await expect(viewer.getByRole("button", { name: "Play" })).toBeEnabled();
   await viewer.waitForTimeout(500);
   expect(backend.soundfontRequests()).toBe(0);

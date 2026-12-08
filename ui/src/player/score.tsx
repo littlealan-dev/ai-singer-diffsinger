@@ -195,6 +195,10 @@ export const HorizontalScoreRenderer = ({
   onRenderError,
 }: HorizontalScoreRendererProps) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  // The callbacks are read from a ref, as in the page view: a caller passing new functions
+  // on each render must not redraw the score from bar 1.
+  const callbacksRef = useRef({ onRendererChange, onReady, onRenderError });
+  callbacksRef.current = { onRendererChange, onReady, onRenderError };
 
   useEffect(() => {
     const container = containerRef.current;
@@ -233,20 +237,20 @@ export const HorizontalScoreRenderer = ({
             osmd!.renderNext({ measures: measuresPerBatch });
           }
         };
-        onRendererChange({ osmd, ensureSourceMeasureRendered });
-        onReady();
+        callbacksRef.current.onRendererChange({ osmd, ensureSourceMeasureRendered });
+        callbacksRef.current.onReady();
         osmd.enableIncrementalRenderingOnScroll({
           measures: measuresPerBatch,
           scrollElement: scrollContainerRef.current ?? undefined,
         });
       } catch {
-        if (!cancelled) onRenderError();
+        if (!cancelled) callbacksRef.current.onRenderError();
       }
     })();
 
     return () => {
       cancelled = true;
-      onRendererChange(null);
+      callbacksRef.current.onRendererChange(null);
       try {
         osmd?.disableIncrementalRenderingOnScroll();
         osmd?.clear();
@@ -254,7 +258,7 @@ export const HorizontalScoreRenderer = ({
         // Ignore cleanup from a partially initialized renderer.
       }
     };
-  }, [measuresPerBatch, onReady, onRenderError, onRendererChange, scoreData, scrollContainerRef, zoomLevel]);
+  }, [measuresPerBatch, scoreData, scrollContainerRef, zoomLevel]);
 
   return (
     <div
