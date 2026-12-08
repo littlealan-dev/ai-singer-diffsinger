@@ -3,7 +3,7 @@ import clsx from "clsx";
 import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { Link, useParams } from "react-router-dom";
 import { Check, ChevronDown, Mic, Minus, Pause, Piano, Play, Plus, Settings, Share2, Square, Volume2 } from "lucide-react";
-import { getContext as getToneContext } from "tone";
+import { getGlobalAudioContext, resumeGlobalAudioContext } from "@waveform-playlist/playout";
 import {
   ApiError,
   fetchShareAudio,
@@ -58,7 +58,7 @@ type Load =
   | { kind: "ready"; data: SharePageData };
 
 const decodeShareTake = async (url: string): Promise<AudioBuffer> =>
-  getToneContext().rawContext.decodeAudioData(await fetchShareAudio(url));
+  getGlobalAudioContext().decodeAudioData(await fetchShareAudio(url));
 
 /** A shared Song: the score and its sung parts, to listen to and follow. Nothing here edits or saves. */
 export default function SharePage() {
@@ -424,9 +424,11 @@ function SharedSong({ data }: { data: SharePageData }) {
     }
 
     // In the user gesture, before waiting for the first audio response: play through the
-    // iPhone's silent switch, as a video does, then resume.
+    // iPhone's silent switch, as a video does, then resume the player's audio context. That is
+    // the player's own context, which it would otherwise first create once the parts have
+    // loaded: iPhone browsers start a context only inside a tap, so it would stay silent.
     playThroughSilentSwitch();
-    void getToneContext().resume().catch(() => {});
+    void resumeGlobalAudioContext().catch(() => {});
     const loadVocals = !vocalsRequested && data.player.vocals.length > 0;
     if (loadVocals) {
       firstVocalKey.current = (shownVocalRows.find((row) => row.on) ?? shownVocalRows[0])?.key;

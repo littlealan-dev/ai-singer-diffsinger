@@ -808,6 +808,40 @@ test("on an iPhone the player plays through the silent switch, as a video does",
   await computer.context().close();
 });
 
+test("on an iPhone one tap on Play starts playback once the parts have loaded", async ({ page, browser }) => {
+  const backend = await createBackend(30);
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-first-play-iphone");
+  const link = await shareFromTheApp(page);
+
+  // iPhone browsers start an audio context only inside a tap: one made outside a tap starts
+  // suspended, and resuming a suspended one outside a tap waits for the next tap. Chrome on a
+  // computer allows both for a while after a click, so this stands in for the iPhone's rule.
+  const iphoneAudioRule = () => {
+    let inTap = false;
+    window.addEventListener("click", () => {
+      inTap = true;
+      setTimeout(() => { inTap = false; }, 0);
+    }, true);
+    const Native = window.AudioContext;
+    window.AudioContext = class extends Native {
+      constructor(options?: AudioContextOptions) {
+        super(options);
+        if (!inTap) void super.suspend();
+      }
+      resume() {
+        return inTap || this.state === "running" ? super.resume() : new Promise<void>(() => {});
+      }
+    };
+  };
+  const iphone = await openAsViewer(
+    browser, backend, link, { userAgent: devices["iPhone 13"].userAgent }, iphoneAudioRule);
+  await iphone.getByRole("button", { name: "Play" }).click();
+  await expect(iphone.getByRole("button", { name: "Pause" })).toBeVisible({ timeout: 15_000 });
+  await iphone.context().close();
+});
+
 test("the owner's mix: a muted part starts off, a soloed one alone starts on, and a reload restores it", async ({ page, browser }) => {
   const backend = await createBackend();
   backend.state.noticeAccepted = true;
