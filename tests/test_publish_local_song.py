@@ -115,6 +115,7 @@ def _seed_local_song(tmp_path, *, disk_only=False):
     files = {
         "musicxml_path": str(local_score_path.relative_to(tmp_path)),
         "instrumental_midi_original_path": prefix + MIDI_PATH,
+        "thumbnail_version": "1",
     }
     if not disk_only:
         files["active_musicxml_storage_path"] = prefix + XML_PATH
@@ -184,6 +185,7 @@ def test_publish_serves_score_vocals_and_preview(destination, monkeypatch, tmp_p
     assert exported["userId"] == PROD_UID
     assert exported["songCreatedAt"] == NOW
     assert exported["files"]["active_musicxml_storage_path"] == prefix + XML_PATH
+    assert "thumbnail_version" not in exported["files"]
     assert exported["currentScorePath"] == prefix + JSON_PATH
     assert exported["history"][0]["nested"] == [
         None, {"bytes": b"\x00\xff", "when": NOW, "ownerUid": PROD_UID,

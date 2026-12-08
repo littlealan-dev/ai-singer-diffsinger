@@ -58,6 +58,9 @@ def _load_bundle(bundle):
         raise ValueError("Bundle documents do not match the manifest and player.")
 
     fields = session.setdefault("files", {})
+    # The local thumbnail image stays behind (it is outside the Song's folder), so drop the
+    # note that it exists: prod then makes the thumbnail from the score on first request.
+    fields.pop("thumbnail_version", None)
     for entry in manifest.get("local_paths", []):
         document, key = entry["field"].rsplit(".", 1)
         target = entry["storage_path"]
