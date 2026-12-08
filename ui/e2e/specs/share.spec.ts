@@ -842,6 +842,35 @@ test("on an iPhone one tap on Play starts playback once the parts have loaded", 
   await iphone.context().close();
 });
 
+test("Play shows a spinner until the parts have loaded and playback starts", async ({ page, browser }) => {
+  const backend = await createBackend(30);
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-play-spinner");
+  const link = await shareFromTheApp(page);
+  const viewer = await openAsViewer(browser, backend, link);
+
+  // Hold the sung part back, as a slow network does.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await viewer.route(/\/public\/s\/[^/]+\/audio/, async (route) => {
+    await held;
+    await route.fallback();
+  });
+
+  await viewer.getByRole("button", { name: "Play" }).click();
+  const loading = viewer.getByRole("button", { name: "Loading" });
+  await expect(loading).toBeVisible();
+  await expect(loading).toHaveAttribute("aria-busy", "true");
+  await expect(loading).toBeDisabled();
+  await expect(loading.locator(".share-song-spinner")).toBeVisible();
+
+  release();
+  await expect(viewer.getByRole("button", { name: "Pause" })).toBeVisible();
+  await expect(loading).toHaveCount(0);
+  await viewer.context().close();
+});
+
 test("the owner's mix: a muted part starts off, a soloed one alone starts on, and a reload restores it", async ({ page, browser }) => {
   const backend = await createBackend();
   backend.state.noticeAccepted = true;

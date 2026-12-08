@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import clsx from "clsx";
 import type { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
 import { Link, useParams } from "react-router-dom";
-import { Check, ChevronDown, Mic, Minus, Pause, Piano, Play, Plus, Settings, Share2, Square, Volume2 } from "lucide-react";
+import { Check, ChevronDown, Loader2, Mic, Minus, Pause, Piano, Play, Plus, Settings, Share2, Square, Volume2 } from "lucide-react";
 import { getGlobalAudioContext, resumeGlobalAudioContext } from "@waveform-playlist/playout";
 import {
   ApiError,
@@ -167,6 +167,8 @@ function SharedSong({ data }: { data: SharePageData }) {
   const [playing, setPlaying] = useState(false);
   const [engineLoading, setEngineLoading] = useState(false);
   const [playerError, setPlayerError] = useState<string | null>(null);
+  // From a Play tap until playback starts: the parts can take a few seconds to load.
+  const [starting, setStarting] = useState(false);
   const [volume, setVolume] = useState(1);
   const [engineError, setEngineError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -340,7 +342,11 @@ function SharedSong({ data }: { data: SharePageData }) {
     const current = controlsRef.current;
     if (!current) return;
     playPendingRef.current = false;
-    void current.play().then(() => setPlaying(true)).catch((err: unknown) => {
+    void current.play().then(() => {
+      setStarting(false);
+      setPlaying(true);
+    }).catch((err: unknown) => {
+      setStarting(false);
       setPlayerError(err instanceof Error ? err.message : "Couldn't start playback.");
     });
   }, []);
@@ -386,6 +392,7 @@ function SharedSong({ data }: { data: SharePageData }) {
     }
     wasPlaying.current = isPlaying;
     setPlaying(isPlaying);
+    if (isPlaying) setStarting(false);
     silentSwitchPlayerState(isPlaying);
   }, [recordProgress]);
 
@@ -417,6 +424,7 @@ function SharedSong({ data }: { data: SharePageData }) {
 
   const handlePlay = () => {
     setPlayerError(null);
+    setStarting(true);
     if (!playReported.current) {
       playReported.current = true;
       const mode = bothModes ? modeShown : shownVocalRows[0]?.mode ?? "lyrics";
@@ -450,6 +458,7 @@ function SharedSong({ data }: { data: SharePageData }) {
   const handlePause = () => {
     wasPlaying.current = false;
     playPendingRef.current = false;
+    setStarting(false);
     controlsRef.current?.pause();
     setPlaying(false);
   };
@@ -462,6 +471,7 @@ function SharedSong({ data }: { data: SharePageData }) {
   const handleStop = () => {
     wasPlaying.current = false;
     playPendingRef.current = false;
+    setStarting(false);
     controlsRef.current?.stop();
     controlsRef.current?.setCurrentTime(0);
     handlePosition(0);
@@ -555,6 +565,9 @@ function SharedSong({ data }: { data: SharePageData }) {
     : instrumentsArmed && (engineLoading || !midiUrl)
       ? "Loading the instruments…"
       : null;
+  // Still loading: playback starts once it is done, even after an error in one part. An error
+  // with nothing left to load ends the wait; the message below says what went wrong.
+  const waiting = starting && !playing && !engineError && (loadingText !== null || !playerError);
 
 
   return (
@@ -648,11 +661,18 @@ function SharedSong({ data }: { data: SharePageData }) {
             type="button"
             className="share-song-big-play"
             onClick={playing ? handlePause : handlePlay}
-            disabled={!playing && !canPlay}
-            aria-label={playing ? "Pause" : "Play"}
-            title={playing ? "Pause" : "Play"}
+            disabled={waiting || (!playing && !canPlay)}
+            aria-label={playing ? "Pause" : waiting ? "Loading" : "Play"}
+            aria-busy={waiting}
+            title={playing ? "Pause" : waiting ? "Loading…" : "Play"}
           >
-            {playing ? <Pause size={30} fill="currentColor" /> : <Play size={30} fill="currentColor" />}
+            {playing ? (
+              <Pause size={30} fill="currentColor" />
+            ) : waiting ? (
+              <Loader2 className="share-song-spinner" size={30} aria-hidden="true" />
+            ) : (
+              <Play size={30} fill="currentColor" />
+            )}
           </button>
 
           <div className="share-song-bar">

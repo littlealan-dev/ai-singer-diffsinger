@@ -313,6 +313,23 @@
   margin-left: 0;
 }
 
+/* Between the Play tap and the start of playback, while the parts load. */
+.share-song-big-play[aria-busy="true"]:disabled {
+  opacity: 1;
+  cursor: progress;
+}
+
+.share-song-big-play .share-song-spinner {
+  margin-left: 0;
+  animation: spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .share-song-big-play .share-song-spinner {
+    animation-duration: 2.4s;
+  }
+}
+
 /* Stop, the time and the volume on one line; the seek bar across the bottom. The seek host and
  * the engine's seek box join this grid so its slider and time can sit on different lines. */
 .share-song-bar {
