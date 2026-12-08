@@ -218,32 +218,87 @@ def test_cross_job_zip_reuses_only_matching_inputs_and_rebalances(workspace):
     asyncio.run(scenario())
 
 
-def test_individual_then_sing_all_both_modes_and_player_repeats(workspace):
+@pytest.mark.parametrize("both, instruments, expected_count", [
+    (False, False, 1),
+    (True, False, 2),
+    (False, True, 3),
+    (True, True, 5),
+])
+def test_zip_plans_mixes_from_player_takes(workspace, both, instruments, expected_count):
     w = workspace
-    w.instruments()
+    if instruments:
+        w.instruments()
     soprano = w.take("Soprano", "P1", verse="2")
     tenor = w.take("Tenor", "P3")
-    alto = w.take("Alto", "P2", mode="solfege", verse="generated")
-    w.parent([tenor, alto], mode="both")
+    w.parent([tenor])
+    if both:
+        w.take("Alto", "P2", mode="solfege", verse="generated")
     w.player["repeats"] = True
 
     async def scenario():
         quote = await w.quote()
-        assert quote["credits"] == 0 and (await w.start(quote))[0] == 202
+        assert quote["mixes_to_make"] == quote["credits"] == expected_count
+        assert (await w.start(quote))[0] == 202
+        record = await w.work(quote)
+        mode = "both" if both else "lyrics"
+        assert json.loads(record["manifest"])["recipe"] == {"mode": mode, "mixes": "all"}
+        assert len(record["mixes"]) == expected_count
+        with zipfile.ZipFile(record["zipPath"]) as archive:
+            root = "Practice - Sing All/"
+            names = set(archive.namelist())
+            assert archive.read(root + "1 Solo vocals/Soprano (lyrics).wav") == (
+                Path(w.jobs[soprano]["losslessOutputPath"]).read_bytes())
+            assert root + "1 Solo vocals/Tenor (lyrics).wav" in names
+            expected_mixes = {root + "3 Full mixes/Full mix (lyrics).mp3"}
+            readme = archive.read(root + "README.txt").decode()
+            assert f"Modes: {mode}\n" in readme
+            assert "\nVerse:" not in readme
+            assert "Soprano / Synthetic / lyrics / verse 2\n" in readme
+            assert root + "5 Voicebank credits/Synthetic/character.txt" in names
+            if both:
+                assert root + "1 Solo vocals/Alto (solfège).wav" in names
+                assert "Alto / Synthetic / solfège / verse generated\n" in readme
+                expected_mixes.add(root + "3 Full mixes/Full mix (solfège).mp3")
+            if instruments:
+                assert archive.read(root + "4 Instrumentals/Practice.mid") == b"expanded midi"
+                expected_mixes.update({
+                    root + "2 Part-dominant mixes/Soprano (lyrics).mp3",
+                    root + "2 Part-dominant mixes/Tenor (lyrics).mp3",
+                })
+                if both:
+                    expected_mixes.add(root + "2 Part-dominant mixes/Alto (solfège).mp3")
+            assert {name for name in names if name.endswith(".mp3")} == expected_mixes
+
+    asyncio.run(scenario())
+
+
+def test_zip_mixes_new_soprano_and_alto_with_earlier_tenor_and_bass(workspace):
+    w = workspace
+    names = ["Soprano", "Alto", "Tenor", "Bass"]
+    first = [w.take(name, f"P{index}") for index, name in enumerate(names, 1)]
+    w.parent(first)
+    second = [w.take(name, f"P{index}", amplitude=0.1)
+              for index, name in enumerate(names[:2], 1)]
+    w.parent(second)
+
+    async def scenario():
+        quote = await w.quote()
+        assert quote["mixes_to_make"] == quote["credits"] == 1
+        assert (await w.start(quote))[0] == 202
         record = await w.work(quote)
         with zipfile.ZipFile(record["zipPath"]) as archive:
             root = "Practice - Sing All/"
-            assert archive.read(root + "4 Instrumentals/Practice.mid") == b"expanded midi"
-            assert archive.read(root + "1 Solo vocals/Soprano (lyrics).wav") == (
-                Path(w.jobs[soprano]["losslessOutputPath"]).read_bytes())
-            assert root + "1 Solo vocals/Tenor (lyrics).wav" in archive.namelist()
-            assert root + "1 Solo vocals/Alto (solfège).wav" in archive.namelist()
-            assert not any(name.endswith(".mp3") for name in archive.namelist())
-            text = archive.read(root + "README.txt").decode()
-            assert "\nVerse:" not in text
-            assert "Soprano / Synthetic / lyrics / verse 2\n" in text
-            assert "Alto / Synthetic / solfège / verse 1\n" in text
-            assert root + "5 Voicebank credits/Synthetic/character.txt" in archive.namelist()
+            ids = second + first[2:]
+            for name, source_id in zip(names, ids, strict=True):
+                assert archive.read(root + f"1 Solo vocals/{name} (lyrics).wav") == (
+                    Path(w.jobs[source_id]["losslessOutputPath"]).read_bytes())
+            audio = archive.read(root + "3 Full mixes/Full mix (lyrics).mp3")
+            stems = [Stem(name, package._read_wav(Path(w.jobs[source_id]["losslessOutputPath"]))[0])
+                     for name, source_id in zip(names, ids, strict=True)]
+            expected, _ = balanced_mix(stems, None, FULL_INSTRUMENTS_DB, 16000)
+            np.testing.assert_allclose(np.frombuffer(audio, np.float32), expected.ravel())
+        ready = await w.quote()
+        assert ready["state"] == "ready" and ready["credits"] == 0
 
     asyncio.run(scenario())
 
@@ -251,7 +306,7 @@ def test_individual_then_sing_all_both_modes_and_player_repeats(workspace):
 def test_legacy_zip_shortcut_requires_matching_title_and_readme(workspace):
     w = workspace
     take = w.take("Soprano", "P1")
-    parent = w.parent([take], mixes="none")
+    parent = w.parent([take], mixes="full")
     original = Path(parent["package"]["zipPath"])
     readme = package._package_readme(
         "Practice", {}, "lyrics", False,
@@ -263,7 +318,10 @@ def test_legacy_zip_shortcut_requires_matching_title_and_readme(workspace):
         quote = await w.quote()
         assert (await w.start(quote))[0] == 200
         assert not w.dispatched
-        assert w.export(quote["export_id"]).get().to_dict()["zipPath"] == str(original)
+        record = w.export(quote["export_id"]).get().to_dict()
+        assert record["zipPath"] == str(original)
+        assert json.loads(record["manifest"])["recipe"] == {"mode": "lyrics", "mixes": "all"}
+        assert len(record["mixes"]) == 1 and record["mixes"][0]["reused"]
         w.state.song_info = {"composer": "Example Composer"}
         changed = await w.quote()
         assert changed["credits"] == 0 and changed["export_id"] != quote["export_id"]

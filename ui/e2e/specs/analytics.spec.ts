@@ -279,7 +279,7 @@ async function mountSingAllHarness(page: Page, startError?: string) {
           note: null, pitchRange: {} }],
         options: {
           language: "en", languages: [{ code: "en", label: "English" }], mode, verse: "1",
-          verses: ["1"], repeats: false, repeatsAvailable: false, mixes: "none", mixFiles: { all: 0, full: 0 },
+          verses: ["1"], repeats: false, repeatsAvailable: false,
         },
         lines: [{ kind: "singing", parts: 1, takes, credits: 3, secondsEach: 90 },
           { kind: "total", credits: 3 }, { kind: "balance", before: 10, after: 7 }],
@@ -305,12 +305,12 @@ test("Sing All reports the card once, each displayed quote once, and a started j
   const quotes = await events(page, "sing_all_quote_shown");
   expect(quotes.length).toBeGreaterThanOrEqual(2);
   expect(quotes[0]).toEqual({
-    parts: "1", splits: "0", takes: "1", open_staffs: "0", mode: "lyrics", mixes: "none",
+    parts: "1", splits: "0", takes: "1", open_staffs: "0", mode: "lyrics",
     repeats: false, credits_range: "1-5", affordable: true, env: "dev",
   });
   expect(quotes.at(-1)).toMatchObject({ mode: "both", takes: "2-4" });
   expect(await events(page, "sing_all_start")).toEqual([{
-    parts: "1", splits: "0", takes: "2-4", mode: "both", mixes: "none",
+    parts: "1", splits: "0", takes: "2-4", mode: "both",
     credits_range: "1-5", voice_changed: false, env: "dev",
   }]);
   const serialized = JSON.stringify(await captured(page));

@@ -1,7 +1,6 @@
 """M5 packaging, balance, and download contracts."""
 
 import asyncio
-from copy import deepcopy
 import io
 import json
 import socket
@@ -76,77 +75,30 @@ def storage_emulator(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("mixes", ["invalid", 1, [], None])
-def test_quote_rejects_invalid_mix_choice(monkeypatch, mixes):
+def test_quote_ignores_legacy_mix_choice(monkeypatch, mixes):
     endpoint, request, _ = quote_route(
         monkeypatch, user={"credits": {"balance": 10}}, rows=[_row()])
-    with pytest.raises(main.HTTPException) as error:
-        asyncio.run(endpoint(main.SingAllQuoteRequest(
-            songId="song-a", choices={"mixes": mixes}), request))
-    assert (error.value.status_code, error.value.detail) == (422, {"code": "invalid_mixes"})
-
-
-@pytest.mark.parametrize("mode,expected", [
-    ("lyrics", {"all": 5, "full": 1}),
-    ("both", {"all": 10, "full": 2}),
-])
-def test_quote_counts_ticked_rows_and_prices_mixes(monkeypatch, mode, expected):
-    rows = [{**_row(), "rowId": f"line-{index}", "partId": f"P{index}",
-             "sourcePartId": f"P{index}", "name": f"Line {index}"}
-            for index in range(4)]
-    endpoint, request, snapshot = quote_route(
-        monkeypatch, user={"credits": {"balance": 40}}, rows=rows)
-    snapshot["score_summary"]["performance_midi"] = {"instrumental_parts": [
-        {"eligible": True, "raw_part_id": "piano", "program_source": "score",
-         "playback_preset": {"bank": 0, "program": 0}}]}
-    choices = {"mode": mode, "rows": [{"rowId": row["rowId"], "include": True}
-                                  for row in rows]}
     result = asyncio.run(endpoint(main.SingAllQuoteRequest(
-        songId="song-a", choices=choices), request))
-    assert result["options"]["mixes"] == "all"
-    assert result["options"]["mixFiles"] == expected
-    singing = sum(line["credits"] for line in result["lines"] if line["kind"] == "singing")
-    # M6: one credit per mix file, in its own line, in the total.
-    assert {"kind": "mixes", "files": expected["all"], "credits": expected["all"]} in result["lines"]
-    assert result["total"] == singing + expected["all"]
-    unticked = deepcopy(choices)
-    unticked["rows"][-1]["include"] = False
-    fewer = asyncio.run(endpoint(main.SingAllQuoteRequest(
-        songId="song-a", choices=unticked), request))
-    assert fewer["options"]["mixFiles"] == {
-        "all": expected["all"] - (2 if mode == "both" else 1),
-        "full": expected["full"]}
-    no_mixes = asyncio.run(endpoint(main.SingAllQuoteRequest(
-        songId="song-a", choices={**choices, "mixes": "none"}), request))
-    assert no_mixes["options"]["mixes"] == "none"
-    assert no_mixes["options"]["mixFiles"] == expected
-    assert no_mixes["lines"][:-2] == [line for line in result["lines"][:-2]
-                                      if line["kind"] != "mixes"]
-    assert (no_mixes["total"], no_mixes["balance"]) == (
-        result["total"] - expected["all"], result["balance"])
-    snapshot["score_summary"].pop("performance_midi")
-    no_sound = asyncio.run(endpoint(main.SingAllQuoteRequest(
-        songId="song-a", choices=choices), request))
-    assert no_sound["options"]["mixes"] == "full"
-    assert no_sound["options"]["mixFiles"] == {
-        "all": expected["full"], "full": expected["full"]}
+        songId="song-a", choices={"mixes": mixes}), request))
+    assert {"mixes", "mixFiles"}.isdisjoint(result["options"])
+    assert all(line["kind"] != "mixes" for line in result["lines"])
 
 
-def test_quote_uses_actual_wordless_take_modes(monkeypatch):
+def test_quote_prices_actual_wordless_take_modes(monkeypatch):
     rows = [{**_row(), "rowId": f"line-{index}", "partId": f"P{index}",
              "sourcePartId": f"P{index}", "hasWords": index < 3}
             for index in range(4)]
-    endpoint, request, snapshot = quote_route(
+    endpoint, request, _ = quote_route(
         monkeypatch, user={"credits": {"balance": 40}}, rows=rows)
-    snapshot["score_summary"]["performance_midi"] = {"instrumental_parts": [
-        {"eligible": True, "raw_part_id": "piano", "program_source": "score",
-         "playback_preset": {"bank": 0, "program": 0}}]}
     selected = [{"rowId": row["rowId"], "include": True} for row in rows]
     lyrics = asyncio.run(endpoint(main.SingAllQuoteRequest(
         songId="song-a", choices={"mode": "lyrics", "rows": selected}), request))
     both = asyncio.run(endpoint(main.SingAllQuoteRequest(
         songId="song-a", choices={"mode": "both", "rows": selected}), request))
-    assert lyrics["options"]["mixFiles"] == {"all": 6, "full": 2}
-    assert both["options"]["mixFiles"] == {"all": 9, "full": 2}
+    for quote, take_count in ((lyrics, 4), (both, 7)):
+        singing = next(line for line in quote["lines"] if line["kind"] == "singing")
+        assert singing["takes"] == take_count
+        assert quote["total"] == singing["credits"]
 
 
 # A made-up score: a sung line, and a wordless part that declares no sound.

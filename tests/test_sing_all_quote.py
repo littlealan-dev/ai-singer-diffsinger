@@ -185,7 +185,6 @@ def test_quote_contract_labels_repeats_and_structured_notes(monkeypatch):
                                         {"code": "zh", "label": "Mandarin Chinese"}],
         "solfegeOnly": False, "mode": "lyrics", "verse": "1", "verses": ["1", "3"],
         "repeats": False, "repeatsAvailable": False,
-        "mixes": "full", "mixFiles": {"all": 1, "full": 1},
     }
     assert result["notes"] == [
         {"code": "cannot_split_without_lyrics", "partId": "P1", "partName": "Lead"},
@@ -195,6 +194,69 @@ def test_quote_contract_labels_repeats_and_structured_notes(monkeypatch):
     assert result["style"] == {"note": "", "controls": {}, "changes": {}}
     assert saved[0]["notes"] == result["notes"]
     assert saved[0]["choices"]["repeats"] is False
+
+
+def test_quote_starts_job_with_only_takes_and_instrumentals(monkeypatch):
+    user = {"credits": {"balance": 3}, "billing": {
+        "activePlanKey": "solo_monthly", "billingInterval": "month",
+        "stripeSubscriptionStatus": "active",
+    }}
+    quote_route, request, snapshot = _route(monkeypatch, user=user, rows=[_row()])
+    snapshot["score_summary"]["performance_midi"] = {"instrumental_parts": [
+        {"eligible": True, "raw_part_id": "piano", "program_source": "score",
+         "playback_preset": {"bank": 0, "program": 0}}]}
+    snapshot["score_summary"]["instrument_program_resolution"] = {
+        "instrumental_score_instrument_ids": ["piano"],
+        "unresolved_score_instrument_ids": [],
+    }
+    saved = {}
+    jobs = []
+
+    def save_quote(db, record):
+        saved.update(record, quoteId="quote-a")
+        return saved
+
+    def reserve(job, **kwargs):
+        jobs.append(job)
+        return SimpleNamespace(status="reserved")
+
+    async def auth(request):
+        return "owner", ""
+
+    async def enqueue(job_id):
+        pass
+
+    monkeypatch.setattr(main, "get_instrumental_charge_state", lambda *_: None)
+    monkeypatch.setattr(main, "save_quote", save_quote)
+    monkeypatch.setattr(main, "read_quote", lambda *args, **kwargs: saved)
+    monkeypatch.setattr(main, "input_hash", lambda *_: "hash-a")
+    monkeypatch.setattr(main, "_get_user_context_or_401", auth)
+    monkeypatch.setattr(main, "create_job_with_reservations", reserve)
+    request.app.state.orchestrator._enqueue_sing_all_reconcile = enqueue
+    start_route = next(route.endpoint for route in main.app.routes
+                       if getattr(route, "path", None) == "/sing-all/jobs")
+
+    async def scenario():
+        quote = await quote_route(main.SingAllQuoteRequest(
+            songId="song-a", choices={"mixes": "all"}), request)
+        assert quote["blocked"] is None
+        assert quote["total"] == 3
+        assert [line["kind"] for line in quote["lines"]] == [
+            "singing", "instrumentals", "total", "balance"]
+        assert {"mixes", "mixFiles"}.isdisjoint(quote["options"])
+        assert set(saved["choices"]) == {"rows", "language", "solfegeOnly", "mode", "verse", "repeats"}
+        assert quote["choicesHash"] == main.choices_hash(saved["choices"], saved["style"])
+        assert {item["type"] for item in saved["items"]} == {"take", "instrumental"}
+
+        progress = await start_route(main.SingAllJobRequest(quoteId="quote-a"), request)
+        assert len(jobs) == 1
+        assert "mixes" not in jobs[0]["choices"]
+        assert {item["type"] for item in jobs[0]["items"]} == {"take", "instrumental"}
+        assert progress["choices"]["mixes"] == "none"
+        assert progress["package"] is None
+        assert all(row["type"] != "mixes" for row in progress["receipt"])
+
+    asyncio.run(scenario())
 
 
 def test_failed_quote_call_returns_retryable_503(monkeypatch):

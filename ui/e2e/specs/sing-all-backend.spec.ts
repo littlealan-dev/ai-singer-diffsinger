@@ -103,13 +103,13 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   for (const field of ["quoteId", "rows", "voices", "lines", "total", "balance", "notes", "style", "choicesHash"]) {
     expect(quote, field).toHaveProperty(field);
   }
-  for (const field of ["languages", "solfegeOnly", "verse", "verses", "repeats", "repeatsAvailable",
-    "mixes", "mixFiles"]) {
+  for (const field of ["languages", "solfegeOnly", "verse", "verses", "repeats", "repeatsAvailable"]) {
     expect(quote.options, field).toHaveProperty(field);
   }
-  // The piano has a sound: a full mix and one part mix per part, one credit each.
-  expect(quote.options).toMatchObject({ mixes: "all", mixFiles: { all: 3, full: 1 } });
-  expect(quote.lines).toContainEqual({ kind: "mixes", files: 3, credits: 3 });
+  // Sing All makes no mixes: Download zip makes and charges them (SIG-238).
+  expect(quote.options).not.toHaveProperty("mixes");
+  expect(quote.options).not.toHaveProperty("mixFiles");
+  expect(quote.lines.map((line: { kind: string }) => line.kind)).not.toContain("mixes");
   expect(quote.rows.map((row: { name: string }) => row.name)).toEqual(["Soprano", "Alto"]);
   expect(quote.rows.every((row: { include: boolean }) => row.include)).toBe(true);
   expect(quote.lines.map((line: { kind: string }) => line.kind)).toContain("total");
@@ -211,9 +211,11 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   expect(ended.receipt.length).toBeGreaterThan(0);
   expect(ended.rows.map((row: { takes: { status: string }[] }) => row.takes.map((take) => take.status)))
     .toEqual([["done"], ["done"]]);
-  expect(ended.package).toEqual({ state: "done", mixes: { done: 3, total: 3 } });
-  expect(ended.receipt).toContainEqual(expect.objectContaining(
-    { type: "mixes", outcome: "charged", credits: 3, files: 3 }));
+  // A new job made no mixes and charged none (SIG-238 §5.4).
+  expect(ended.choices.mixes).toBe("none");
+  expect(ended.package).toEqual({ state: "done", mixes: { done: 0, total: 0 } });
+  expect(ended.receipt.map((row: { type: string }) => row.type)).not.toContain("mixes");
+  await expect(card(page)).not.toContainText("Mixing");
 
   await expect.poll(() => playerReads.some((vocals) => vocals.length === 2)).toBe(true);
   const twoVocals = playerReads.find((vocals) => vocals.length === 2)!;
@@ -243,8 +245,8 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   expect(mutedVocals.every((vocal: { volume?: number }) => vocal.volume === undefined)).toBe(true);
   expect(mutedVocals.find((vocal: { key: string }) => vocal.key === twoVocals[1].key).muted).toBe(true);
 
-  // A new title requires repacking the current Song ZIP, even when its
-  // audio mixes are reusable. This exercises the real worker and polling.
+  // The first Download zip after a Sing All makes its mixes. A rename first checks the
+  // stale-quote path; the download then exercises the real worker and polling.
   const rename = await request.patch(`${API_BASE}/songs/${songId}`, {
     headers: { Authorization: `Bearer ${await firebaseIdToken(page)}` },
     data: { title: "Song ZIP practice" },
@@ -264,10 +266,12 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   expect(changedResponse.status()).toBe(409);
   const changedQuote = (await changedResponse.json()).quote;
   expect(changedQuote.state).toBe("quote");
+  // Sing All made no mixes, so the zip makes them all: the piano sounds, so a full mix and
+  // one part mix per part, one credit each (SIG-238).
+  expect(changedQuote).toMatchObject({ mixes_to_make: 3, credits: 3 });
   await expect(card(page)).toContainText("The price changed. Click again to download.");
-  const updatedLabel = changedQuote.credits ? `Download Zip (${changedQuote.credits} cr)` : "Download Zip";
-  await expect(cardButton).toHaveText(updatedLabel);
-  await expect(barButton).toHaveText(updatedLabel);
+  await expect(cardButton).toHaveText("Download Zip (3 cr)");
+  await expect(barButton).toHaveText("Download Zip (3 cr)");
   expect(posts).toBe(1);
 
   const downloadResponse = () => page.waitForResponse((response) =>

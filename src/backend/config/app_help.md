@@ -34,7 +34,7 @@ example "sing the alto part in solfege / solfa". For every part at once, use "Si
 "Sing All" (the button above the chat box) sings every vocal part of the score in one go, and adds
 the instrumentals. It opens a card in the chat with the parts, their AI voices and the credit total.
 "Customise" opens the choices: tick or untick each part, pick each part's AI voice, "Sing in"
-("Lyrics", "Solfège" or "Both"), "Verse", "Repeats", "Mixes", "Language", and "Style notes" for how
+("Lyrics", "Solfège" or "Both"), "Verse", "Repeats", "Language", and "Style notes" for how
 the voices should sound. The total updates after each change. "Sing it" starts it. On the free plan
 the button reads "Upgrade to sing"; with too few credits it offers "Top up". While it runs, the card
 shows each step and has a "Stop" button; what isn't sung is refunded. If a part can't be prepared,
@@ -44,9 +44,12 @@ cancelled and refunded. If some takes fail, "Retry failed parts" sings just thos
 
 ## sing_all_download
 When a Sing All finishes, "Download zip" appears at the bottom of its card, after the credits
-charged, and next to the zoom buttons above the score. The zip has every sung take and the mixes
-chosen under "Mixes", plus a README with the song's info. If the tab is in the background when it
-finishes, the tab plays a chime and its title is marked.
+charged, and next to the zoom buttons above the score. The zip is made from the song's latest takes,
+including parts sung later in the chat: every sung take, a full mix for each of lyrics and solfège
+that was sung, and, when the score has instruments, a part-dominant mix for each part, plus a README
+with the song's info. The button shows the credits for the mixes it has to make; mixes already made
+from the same takes are free. If the tab is in the background when Sing All finishes, the tab plays
+a chime and its title is marked.
 
 ## share
 The Share button above the score (or "Share" on a song in "My songs") makes a link anyone can open
@@ -80,8 +83,8 @@ shows its exact credits before it starts.
 |---|---|---|
 | A sung take (lyrics or solfège) | 1 per {vocal_credit_seconds} seconds, rounded up | for each part, every time it's sung. Sing All with "Both" sings two takes per part |
 | Instrumental accompaniment | 1 per {instrumental_credit_minutes} minutes, rounded up | once per uploaded score, however many instrument tracks it has |
-| A Sing All mix file | {mix_credits_per_file} per file | for each mix chosen under "Mixes" |
+| A mix file in Download zip | {mix_credits_per_file} per file | for each mix the zip has to make; a mix already made with the same takes is free |
 
 Length follows the "With Repeats" setting, and the final charge uses the actual audio length.
-Free: splitting a part into singable lines, "Download mix (real-time)", downloading takes and the
-Sing All zip, sharing, and Song info. Credits for anything that isn't sung are refunded.
+Free: splitting a part into singable lines, "Download mix (real-time)", downloading takes, the
+zip's takes and README (only its new mixes cost credits), sharing, and Song info. Credits for anything that isn't sung are refunded.

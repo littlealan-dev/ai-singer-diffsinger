@@ -109,6 +109,7 @@ try {
     VITE_FIREBASE_STORAGE_BUCKET: `${projectId}.appspot.com`,
     VITE_FIREBASE_MESSAGING_SENDER_ID: "1234567890",
     VITE_FIREBASE_APP_ID: "1:1234567890:web:e2e",
+    VITE_FIREBASE_MEASUREMENT_ID: "G-E2ETEST",
     // Line preparation runs on a separate worker backend, as in Cloud Run;
     // the main backend calls it over HTTP in place of Cloud Tasks.
     PREPROCESS_DISPATCH_MODE: "http",

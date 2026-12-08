@@ -1465,7 +1465,7 @@ export type SingAllTakeMode = "lyrics" | "solfege";
 
 export type SingAllOpen = { language: string; solfegeOnly: boolean };
 
-/** Which mix files a Sing All makes: full and part-dominant, full only, or none. */
+/** A Sing All job's stored mixes choice. Jobs from before SIG-238 have one; new jobs read "none". */
 export type SingAllMixes = "all" | "full" | "none";
 
 export type SingAllRowChoice = {
@@ -1483,7 +1483,6 @@ export type SingAllChoices = {
   repeats?: boolean;
   rows?: SingAllRowChoice[];
   styleNote?: string;
-  mixes?: SingAllMixes;
 };
 
 export type SingAllRow = SingAllRowChoice & {
@@ -1501,7 +1500,6 @@ export type SingAllLine =
   | { kind: "singing"; parts: number; takes: number; secondsEach: number; credits: number }
   | { kind: "preparing"; credits: number }
   | { kind: "instrumentals"; credits: number }
-  | { kind: "mixes"; files: number; credits: number }
   | { kind: "total"; credits: number }
   | { kind: "balance"; before: number; after: number };
 
@@ -1533,10 +1531,6 @@ export type SingAllQuote = {
     verses: string[];
     repeats: boolean;
     repeatsAvailable: boolean;
-    /** The choice in effect: "all" is answered as "full" when no instrument sounds. Absent before step 4. */
-    mixes?: SingAllMixes;
-    /** How many mix files each choice makes; equal when no instrument sounds. Absent before step 4. */
-    mixFiles?: { all: number; full: number };
   };
   lines: SingAllLine[];
   total: number;
