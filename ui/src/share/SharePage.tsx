@@ -45,6 +45,7 @@ import {
   shareControlUse, shareCtaClick, shareLinkCopied, shareListenProgress, sharePageUnavailable,
   sharePageView, sharePlay, type ShareControl,
 } from "../analytics";
+import { playThroughSilentSwitch, silentSwitchPlayerState } from "../player/silentSwitch";
 import { instrumentsToTurnOn, startRows, type ShareRows } from "./startRows";
 import "./SharePage.css";
 
@@ -381,6 +382,7 @@ function SharedSong({ data }: { data: SharePageData }) {
     }
     wasPlaying.current = isPlaying;
     setPlaying(isPlaying);
+    silentSwitchPlayerState(isPlaying);
   }, [recordProgress]);
 
   const handlePosition = useCallback((seconds: number) => {
@@ -417,7 +419,9 @@ function SharedSong({ data }: { data: SharePageData }) {
       sharePlay(mode, shownVocalRows.filter((row) => row.on).length, anyInstrumentOn);
     }
 
-    // Resume in the user gesture, before waiting for the first audio response.
+    // In the user gesture, before waiting for the first audio response: play through the
+    // iPhone's silent switch, as a video does, then resume.
+    playThroughSilentSwitch();
     void getToneContext().resume().catch(() => {});
     const loadVocals = !vocalsRequested && data.player.vocals.length > 0;
     if (loadVocals) {
