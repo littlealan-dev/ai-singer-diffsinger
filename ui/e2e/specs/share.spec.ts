@@ -621,6 +621,28 @@ test("the page view starts fitted: a phone zooms out until a line holds 3 bars, 
   await laptop.context().close();
 });
 
+test("the page view draws the whole page inside the score box, nothing cut off on the right", async ({ page, browser }) => {
+  const backend = await createBackend(2, "two-voices-piano-accompaniment.xml");
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-page-edge");
+  const link = await shareFromTheApp(page);
+
+  for (const viewport of [{ width: 375, height: 812 }, { width: 1280, height: 720 }]) {
+    const viewer = await openAsViewer(browser, backend, link, { viewport });
+    await expect(viewer.locator(".zoom-value")).toHaveText(/^\d+%$/);
+    await expect(viewer.locator(".score-page-virtualizer svg").first()).toBeVisible();
+    const edges = await viewer.evaluate(() => {
+      const surface = document.querySelector(".share-song-score .score-surface")!;
+      const padding = Number.parseFloat(getComputedStyle(surface).paddingRight);
+      const svg = surface.querySelector(".score-page-virtualizer svg")!.getBoundingClientRect();
+      return { svgRight: svg.right, contentRight: surface.getBoundingClientRect().right - padding };
+    });
+    expect(edges.svgRight).toBeLessThanOrEqual(edges.contentRight + 1);
+    await viewer.context().close();
+  }
+});
+
 test("the score comes first with the player over it; a laptop puts the details on its right", async ({ page, browser }) => {
   const backend = await createBackend();
   backend.state.noticeAccepted = true;

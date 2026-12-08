@@ -120,7 +120,15 @@ export const preparePagePreviewWrappers = (container: HTMLElement): void => {
   );
 
   for (const page of pages) {
-    const bounds = page.getBoundingClientRect();
+    // Measure the drawing, not its div: OSMD sizes the page from the container's offsetWidth,
+    // padding included, so the SVG is wider than the div the padding squeezes and would be cut
+    // off on the right unless the fit scales it by its own width.
+    const pageBounds = page.getBoundingClientRect();
+    const svgBounds = page.querySelector(":scope > svg")!.getBoundingClientRect();
+    const bounds = {
+      width: Math.max(pageBounds.width, svgBounds.width),
+      height: Math.max(pageBounds.height, svgBounds.height),
+    };
     if (bounds.width <= 0 || bounds.height <= 0) continue;
 
     const wrapper = document.createElement("div");
