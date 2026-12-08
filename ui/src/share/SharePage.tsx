@@ -26,6 +26,7 @@ import {
   HorizontalScoreRenderer,
   HorizontalViewIcon,
   PageScoreRenderer,
+  SHARE_MIN_ZOOM,
   PageViewIcon,
   countParallelScoreStaves,
   getHorizontalScoreIncrementalBatchSize,
@@ -45,6 +46,7 @@ import {
   shareControlUse, shareCtaClick, shareLinkCopied, shareListenProgress, sharePageUnavailable,
   sharePageView, sharePlay, type ShareControl,
 } from "../analytics";
+import { playThroughSilentSwitch, silentSwitchPlayerState } from "../player/silentSwitch";
 import { instrumentsToTurnOn, startRows, type ShareRows } from "./startRows";
 import "./SharePage.css";
 
@@ -186,7 +188,10 @@ function SharedSong({ data }: { data: SharePageData }) {
   const pageOsmdRef = useRef<OpenSheetMusicDisplay | null>(null);
   // The page view by default, as in the app.
   const [layout, setLayout] = useState<ScorePreviewLayout>("page");
-  const [zoomLevel, setZoomLevel] = useState(1);
+  // null until the viewer zooms: the page view fits the zoom to the score and the screen.
+  const [zoomLevel, setZoomLevel] = useState<number | null>(null);
+  const [fittedZoom, setFittedZoom] = useState<number | null>(null);
+  const zoomShown = zoomLevel ?? fittedZoom;
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const lookupRef = useRef(createPerformanceMeasureLookup());
@@ -381,6 +386,7 @@ function SharedSong({ data }: { data: SharePageData }) {
     }
     wasPlaying.current = isPlaying;
     setPlaying(isPlaying);
+    silentSwitchPlayerState(isPlaying);
   }, [recordProgress]);
 
   const handlePosition = useCallback((seconds: number) => {
@@ -417,7 +423,9 @@ function SharedSong({ data }: { data: SharePageData }) {
       sharePlay(mode, shownVocalRows.filter((row) => row.on).length, anyInstrumentOn);
     }
 
-    // Resume in the user gesture, before waiting for the first audio response.
+    // In the user gesture, before waiting for the first audio response: play through the
+    // iPhone's silent switch, as a video does, then resume.
+    playThroughSilentSwitch();
     void getToneContext().resume().catch(() => {});
     const loadVocals = !vocalsRequested && data.player.vocals.length > 0;
     if (loadVocals) {
@@ -445,8 +453,8 @@ function SharedSong({ data }: { data: SharePageData }) {
   };
   const handleZoom = (delta: number) => {
     recordControl("zoom");
-    const next = Math.min(2, Math.max(0.6, zoomLevel + delta));
-    setZoomLevel(Math.round(next * 10) / 10);
+    const next = Math.min(2, Math.max(SHARE_MIN_ZOOM, (zoomShown ?? 1) + delta));
+    setZoomLevel(Math.round(next * 100) / 100);
   };
 
   const handleStop = () => {
@@ -567,6 +575,7 @@ function SharedSong({ data }: { data: SharePageData }) {
             <PageScoreRenderer
               scoreData={scoreXml}
               zoomLevel={zoomLevel}
+              onFitZoom={setFittedZoom}
               onOsmdChange={(osmd) => {
                 pageOsmdRef.current = osmd;
                 activeMeasureKeyRef.current = null;
@@ -577,7 +586,7 @@ function SharedSong({ data }: { data: SharePageData }) {
           ) : scoreXml ? (
             <HorizontalScoreRenderer
               scoreData={scoreXml}
-              zoomLevel={zoomLevel}
+              zoomLevel={zoomShown ?? 1}
               measuresPerBatch={measuresPerBatch}
               scrollContainerRef={canvasRef}
               onRendererChange={handleHorizontalRenderer}
@@ -591,7 +600,7 @@ function SharedSong({ data }: { data: SharePageData }) {
         <div className="share-song-overlay" aria-label="Player">
           <div className="share-song-overlay-top">
             <div className="share-song-view-tools">
-              {/* The app's zoom control: 60–200% in steps of 10%. */}
+              {/* Starts fitted to the score and the screen; then 30–200% in steps of 10%. */}
               <div className="share-song-zoom" role="group" aria-label="Zoom">
                 <button
                   type="button"
@@ -601,7 +610,7 @@ function SharedSong({ data }: { data: SharePageData }) {
                 >
                   <Minus size={15} />
                 </button>
-                <span className="zoom-value">{Math.round(zoomLevel * 100)}%</span>
+                <span className="zoom-value">{zoomShown === null ? "…" : `${Math.round(zoomShown * 100)}%`}</span>
                 <button
                   type="button"
                   onClick={() => handleZoom(0.1)}

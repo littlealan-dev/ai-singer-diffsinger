@@ -90,6 +90,7 @@ import {
   type ScorePreviewLayout,
 } from "./player/score";
 import { ScorePlayerEngine, withoutKeysOutside, type ScorePlayerPlaybackControls } from "./player/ScorePlayerEngine";
+import { playThroughSilentSwitch, silentSwitchPlayerState } from "./player/silentSwitch";
 import CreditsHeader from "./components/CreditsHeader";
 import SingAllCard, { SingAllDownloadButton } from "./components/SingAllCard";
 import { noticeInBackground } from "./tabNotice";
@@ -2158,6 +2159,7 @@ export default function MainApp() {
       });
     }
     setMultiTrackPlaying((current) => (current === isPlaying ? current : isPlaying));
+    silentSwitchPlayerState(isPlaying);
     if (!isPlaying && browserMixBounceRef.current?.phase === "recording") {
       browserMixBounceFinalizeRef.current(false);
     }
@@ -2752,6 +2754,8 @@ export default function MainApp() {
 
   const handleMultiTrackPlay = useCallback(() => {
     if (scorePlayerControls) {
+      // In the tap itself: play through the iPhone's silent switch, as a video does.
+      playThroughSilentSwitch();
       logAnalyticsEvent("multitrack_play", {
         ...multiTrackAnalyticsParams(shownVocalTracks),
         has_instrumental_midi: Boolean(instrumentalMidiUrl),

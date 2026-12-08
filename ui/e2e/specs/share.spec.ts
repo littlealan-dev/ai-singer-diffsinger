@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { devices, expect, test, type Browser, type BrowserContextOptions, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -73,8 +73,8 @@ const PERFORMANCE_MIDI = {
   }],
 };
 
-async function createBackend(takeSeconds = 2): Promise<Backend> {
-  const xml = await readFile(path.resolve("e2e/fixtures/basic-one-part.xml"));
+async function createBackend(takeSeconds = 2, scoreFile = "basic-one-part.xml"): Promise<Backend> {
+  const xml = await readFile(path.resolve("e2e/fixtures", scoreFile));
   const wav = silentWav(takeSeconds);
   let token: string | null = null;
   let tokens = 0;
@@ -247,8 +247,12 @@ async function openSongAsOwner(page: Page, backend: Backend, testId: string) {
 }
 
 /** A signed-out viewer, in a browser context of their own. */
-async function openAsViewer(browser: Browser, backend: Backend, link: string) {
-  const context = await browser.newContext();
+async function openAsViewer(
+  browser: Browser, backend: Backend, link: string,
+  contextOptions: BrowserContextOptions = {}, init?: () => void,
+) {
+  const context = await browser.newContext(contextOptions);
+  if (init) await context.addInitScript(init);
   const page = await context.newPage();
   await backend.attach(page);
   await page.goto(link);
@@ -589,6 +593,56 @@ test("the score opens in page view, switches to horizontal, and the page fits a 
   await expect(score).toHaveCSS("overflow-y", "auto");
 });
 
+test("the page view starts fitted: a phone zooms out until a line holds 3 bars, a laptop keeps 100%", async ({ page, browser }) => {
+  const backend = await createBackend(2, "two-voices-piano-accompaniment.xml");
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-fit-zoom");
+  const link = await shareFromTheApp(page);
+  const percent = async (viewer: Page) => {
+    const zoom = viewer.locator(".zoom-value");
+    await expect(zoom).toHaveText(/^\d+%$/);
+    return Number((await zoom.textContent())!.replace("%", ""));
+  };
+
+  const phone = await openAsViewer(browser, backend, link, { viewport: { width: 375, height: 812 } });
+  const fitted = await percent(phone);
+  expect(fitted).toBeLessThan(100);
+  expect(fitted).toBeGreaterThanOrEqual(45);  // never below where notes stay readable
+  // The zoom buttons step from the fitted zoom, and the view switch keeps it.
+  await phone.getByRole("button", { name: "Zoom in" }).click();
+  await expect(phone.locator(".zoom-value")).toHaveText(`${fitted + 10}%`);
+  await phone.getByRole("button", { name: "Horizontal view" }).click();
+  await expect(phone.locator(".zoom-value")).toHaveText(`${fitted + 10}%`);
+  await phone.context().close();
+
+  const laptop = await openAsViewer(browser, backend, link, { viewport: { width: 1280, height: 720 } });
+  expect(await percent(laptop)).toBe(100);
+  await laptop.context().close();
+});
+
+test("the page view draws the whole page inside the score box, nothing cut off on the right", async ({ page, browser }) => {
+  const backend = await createBackend(2, "two-voices-piano-accompaniment.xml");
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-page-edge");
+  const link = await shareFromTheApp(page);
+
+  for (const viewport of [{ width: 375, height: 812 }, { width: 1280, height: 720 }]) {
+    const viewer = await openAsViewer(browser, backend, link, { viewport });
+    await expect(viewer.locator(".zoom-value")).toHaveText(/^\d+%$/);
+    await expect(viewer.locator(".score-page-virtualizer svg").first()).toBeVisible();
+    const edges = await viewer.evaluate(() => {
+      const surface = document.querySelector(".share-song-score .score-surface")!;
+      const padding = Number.parseFloat(getComputedStyle(surface).paddingRight);
+      const svg = surface.querySelector(".score-page-virtualizer svg")!.getBoundingClientRect();
+      return { svgRight: svg.right, contentRight: surface.getBoundingClientRect().right - padding };
+    });
+    expect(edges.svgRight).toBeLessThanOrEqual(edges.contentRight + 1);
+    await viewer.context().close();
+  }
+});
+
 test("the score comes first with the player over it; a laptop puts the details on its right", async ({ page, browser }) => {
   const backend = await createBackend();
   backend.state.noticeAccepted = true;
@@ -701,6 +755,57 @@ test("in horizontal view, showing or hiding the controls leaves the score where 
     left: canvas.scrollLeft,
   }))).toEqual({ drawn: "first", left: scrolled });
   await viewer.context().close();
+});
+
+test("on an iPhone the player plays through the silent switch, as a video does", async ({ page, browser }) => {
+  const backend = await createBackend(30);
+  backend.state.noticeAccepted = true;
+  backend.state.vocals.push({ key: "P1:lyrics", label: "Soprano", mode: "lyrics" });
+  await openSongAsOwner(page, backend, "share-silent-switch");
+  const link = await shareFromTheApp(page);
+  type Spied = Window & { mediaPlayed: HTMLMediaElement[] };
+  // Records every media element the page plays.
+  const spyOnMedia = () => {
+    const played: HTMLMediaElement[] = [];
+    (window as unknown as Spied).mediaPlayed = played;
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      played.push(this);
+      return play.call(this);
+    };
+  };
+
+  // A browser with the Audio Session API: media playback while playing, "auto" again after.
+  const withSession = await openAsViewer(browser, backend, link, {}, () => {
+    (navigator as unknown as { audioSession: { type: string } }).audioSession = { type: "auto" };
+    const played: HTMLMediaElement[] = [];
+    (window as unknown as { mediaPlayed: HTMLMediaElement[] }).mediaPlayed = played;
+  });
+  const sessionType = () => withSession.evaluate(
+    () => (navigator as unknown as { audioSession: { type: string } }).audioSession.type);
+  expect(await sessionType()).toBe("auto");
+  await withSession.getByRole("button", { name: "Play" }).click();
+  expect(await sessionType()).toBe("playback");
+  await withSession.getByRole("button", { name: "Pause" }).click();
+  await expect.poll(sessionType).toBe("auto");
+  await withSession.context().close();
+
+  // An iPhone without it: a silent, looping <audio> element plays alongside, and stops after.
+  const iphone = await openAsViewer(browser, backend, link, { userAgent: devices["iPhone 13"].userAgent }, spyOnMedia);
+  const silent = () => iphone.evaluate(() => (window as unknown as Spied).mediaPlayed.map(
+    (element) => ({ loop: element.loop, paused: element.paused })));
+  await iphone.getByRole("button", { name: "Play" }).click();
+  await expect.poll(silent).toEqual([{ loop: true, paused: false }]);
+  await iphone.getByRole("button", { name: "Pause" }).click();
+  await expect.poll(silent).toEqual([{ loop: true, paused: true }]);
+  await iphone.context().close();
+
+  // A computer has no silent switch: nothing extra plays.
+  const computer = await openAsViewer(browser, backend, link, {}, spyOnMedia);
+  await computer.getByRole("button", { name: "Play" }).click();
+  await expect(computer.getByRole("button", { name: "Pause" })).toBeVisible();
+  expect(await computer.evaluate(() => (window as unknown as Spied).mediaPlayed.length)).toBe(0);
+  await computer.context().close();
 });
 
 test("the owner's mix: a muted part starts off, a soloed one alone starts on, and a reload restores it", async ({ page, browser }) => {
