@@ -14,6 +14,14 @@ export interface Announcement {
 
 export const ANNOUNCEMENTS: Announcement[] = [
   {
+    id: 'version_2_1_0',
+    title: 'SightSinger 2.1.0 Update',
+    content: '- **Download zip** now collects the latest take of each part and only charges credits when you download.\n\n**New in 2.0.0**: Sing All, My Songs and song sharing.',
+    effect: 'none',
+    date: '2026-12-10',
+    effectiveFrom: '2026-12-10',
+  },
+  {
     id: 'version_2_0_0',
     title: 'SightSinger 2.0.0 Update',
     content: '- **Sing All**: every part sung in one click, mixes in one zip.\n\n- **My Songs**: all your scores and takes are saved in one place.\n\n- **Share a song**: one link to listen and follow the score.',
