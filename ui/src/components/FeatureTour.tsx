@@ -71,7 +71,7 @@ const SING_ALL_TOUR_STEPS: FeatureTourStep[] = [
   {
     target: "sing-all-zip",
     title: "Download zip",
-    body: "Download the completed vocal takes and any mixes from above the score preview.",
+    body: "Download the latest take of every part, plus mixes. Credit costs shown on the button.",
   },
 ];
 
