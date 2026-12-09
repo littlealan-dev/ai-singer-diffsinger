@@ -67,6 +67,8 @@ def test_concurrent_three_credit_build_charges_once(workspace, monkeypatch):
         assert _balance(w) == (0, 0)
         assert _reservations(w)[hold]["actualCredits"] == 3
         assert {row["type"] for row in _ledger(w).values()} == {"reserve", "settle"}
+        # Both the hold and the charge name the Song the zip was made for.
+        assert {row.get("sessionId") for row in _ledger(w).values()} == {w.sid}
 
         ready = await w.quote()
         assert ready["state"] == "ready" and ready["credits"] == 0
