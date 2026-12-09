@@ -1490,6 +1490,7 @@ def _settle_reservation_credits(
                 "type": "settle",
                 "jobId": job_id,
                 **_billing_metadata_fields(
+                    session_id=res_data.get("sessionId"),
                     job_kind=res_data.get("jobKind"), score_id=res_data.get("scoreId"),
                     score_version_no=res_data.get("scoreVersionNo"),
                 ),

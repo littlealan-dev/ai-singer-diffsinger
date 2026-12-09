@@ -66,6 +66,9 @@ def test_mixes_reservation_settles_for_files_made_and_frees_the_rest(mixes_envir
     assert release_credits(uid, reservation_id).status == "already_settled"
     record = _reservation(reservation_id)
     assert (record["status"], record["actualCredits"], record["jobKind"]) == ("settled", 2, "sing_all_mixes")
+    # The charge's ledger entry names its Song, as the reservation's does.
+    ledger = get_firestore_client().collection("credit_ledger").document(f"settle_{reservation_id}").get().to_dict()
+    assert (ledger["amount"], ledger["sessionId"]) == (-2, "example-song")
     credits = get_or_create_credits(uid, "")
     assert credits.reserved == 0
     assert credits.available_balance == before - 2
