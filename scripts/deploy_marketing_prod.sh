@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Deploys the marketing site to production. App Hosting deploys every push to
-# the marketing repo's main, so this script runs the static checks first and
-# pushes only if they pass.
+# the marketing repo's main, so this script runs the static checks and the
+# unit tests first, and pushes only if they all pass.
 #
 #   scripts/deploy_marketing_prod.sh            check, confirm, push
 #   scripts/deploy_marketing_prod.sh --yes      check, push without asking
@@ -72,10 +72,15 @@ if ! scripts/static_checks.sh local --base "${REMOTE}/${BRANCH}"; then
   abort "static checks failed; nothing was pushed"
 fi
 
-[[ "$(git rev-parse HEAD)" == "${local_sha}" ]] || abort "HEAD moved while the checks ran; run the deploy again"
+say "running the unit tests (npm test)"
+if ! npm test; then
+  abort "unit tests failed; nothing was pushed"
+fi
+
+[[ "$(git rev-parse HEAD)" == "${local_sha}" ]] || abort "HEAD moved while the checks and tests ran; run the deploy again"
 
 if [[ "${DRY_RUN}" == "1" ]]; then
-  say "DRY_RUN=1: checks passed; would push ${local_sha:0:7} to ${REMOTE}/${BRANCH}"
+  say "DRY_RUN=1: checks and tests passed; would push ${local_sha:0:7} to ${REMOTE}/${BRANCH}"
   exit 0
 fi
 
