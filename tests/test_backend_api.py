@@ -5326,6 +5326,7 @@ _CORRECTIVE_QUOTE_REPLY = {
 
 # A scripted reply that presents the quote correctly under the schema.
 _PRESENT_THE_QUOTE = "present the quote"
+_PRESENT_THE_QUOTE_WITH_A_TABLE_IN_THE_INTRO = "present the quote with a table in the intro"
 
 
 class _ScriptedQuoteReplyClient:
@@ -5343,6 +5344,12 @@ class _ScriptedQuoteReplyClient:
             self.reply_histories.append(list(history))
             self.reply_prompts.append(prompt_bundle.dynamic_prompt_text)
             reply = self._replies.pop(0) if len(self._replies) > 1 else self._replies[0]
+            if reply == _PRESENT_THE_QUOTE_WITH_A_TABLE_IN_THE_INTRO:
+                presentation_reply = json.loads(_quote_presentation_reply(history))
+                presentation_reply["quote_presentation"]["intro"] = (
+                    "Here it is. | Attribute | Value |\n| :--- | :--- |\n| Vocal part | Voice |"
+                )
+                return json.dumps(presentation_reply)
             if reply == _PRESENT_THE_QUOTE:
                 return _quote_presentation_reply(history)
             return json.dumps(reply)
@@ -5410,6 +5417,25 @@ def test_a_quote_reply_that_calls_a_tool_is_rejected_and_retried(client, monkeyp
     snapshot = asyncio.run(app.state.sessions.get_snapshot(session_id, None))
     assert snapshot["files"].get("active_synthesis_quote_id") == quote["quote_id"]
     assert snapshot["files"].get("active_synthesis_quote_turn_id")
+
+
+def test_a_quote_reply_with_its_own_table_is_rejected_and_retried(client, monkeypatch):
+    test_client, app = client
+    session_id, llm_client = _scripted_alto_quote_client(
+        test_client, app, monkeypatch, [_PRESENT_THE_QUOTE_WITH_A_TABLE_IN_THE_INTRO, _PRESENT_THE_QUOTE]
+    )
+
+    response = test_client.post(f"/sessions/{session_id}/chat", json={"message": "yes"})
+
+    assert response.status_code == 200
+    assert response.json()["message"].count("| Attribute | Value |") == 1
+    first, retry = llm_client.reply_histories
+    rejection = _message_only_payload(retry[-1]["content"])
+    assert rejection["reason"] == "invalid_quote_presentation"
+    assert rejection["problems"] == ["intro must not contain a table; the app adds the quote table"]
+    quote = _message_only_payload(first[-1]["content"])
+    snapshot = asyncio.run(app.state.sessions.get_snapshot(session_id, None))
+    assert snapshot["files"].get("active_synthesis_quote_id") == quote["quote_id"]
 
 
 def _repeat_quote_session(test_client, app, monkeypatch, *, requested, available=None):
