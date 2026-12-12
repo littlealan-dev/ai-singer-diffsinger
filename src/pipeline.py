@@ -14,6 +14,7 @@ from src.vocoder.model import Vocoder
 from src.musicxml.parser import parse_musicxml, ScoreData, NoteEvent, TempoEvent
 from src.api.voicebank import resolve_phonemizer_languages_path, resolve_vocoder_model_path
 from src.api.voicebank_cache import resolve_manifest_pitch_expression
+from src.musicxml.hidden_notation import visible_notes
 
 
 @dataclass
@@ -1033,7 +1034,7 @@ class Pipeline:
         debug_root = self._resolve_debug_dir(debug_dir, output_path)
 
         # Select the target part/voice to synthesize.
-        notes = score.parts[0].notes
+        notes = visible_notes(score.parts[0].notes)
         if not notes:
             raise ValueError("No notes found in the selected MusicXML part.")
 

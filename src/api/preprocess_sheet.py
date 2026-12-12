@@ -32,6 +32,7 @@ from src.api.voice_parts import (
     _voice_key,
     sheet_lane_counts,
 )
+from src.musicxml.hidden_notation import visible_notes
 
 
 @dataclass(frozen=True)
@@ -149,7 +150,7 @@ def staff_lyric_lines(score: dict) -> dict[tuple[int, str], StaffLyricLine]:
     collected: dict[tuple[int, str], dict[tuple[int, float], list[tuple[str, str]]]] = {}
     for part_index, part in enumerate(score.get("parts") or []):
         voice_part_ids: dict[str, str] | None = None
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             text = _word_text(note) if _is_countable_sung_note(note) else None
             if text is None:
                 continue
@@ -224,7 +225,7 @@ def staff_bar_kinds(
         str(vp["voice_part_id"]): str(vp["source_voice_id"])
         for vp in _analyze_part_voice_parts(part, part_index)["voice_parts"]
     }
-    staff_notes = [note for note in part.get("notes") or []
+    staff_notes = [note for note in visible_notes(part.get("notes"))
                    if _is_countable_sung_note(note) and _staff_scope_key(note) == staff]
     words_by_bar: dict[int, dict[tuple[int, float], list[tuple[str, str]]]] = {}
     for beat, entries in line.words.items():
@@ -280,11 +281,11 @@ def lyric_bar_cases(
     if voice is None or (part_index, staff) not in lines:
         return {}
     line = lines[(part_index, staff)]
-    notes = sorted((note for note in part.get("notes") or []
+    notes = sorted((note for note in visible_notes(part.get("notes"))
                     if _is_countable_sung_note(note)
                     and _voice_key(note.get("voice")) == voice
                     and _staff_scope_key(note) == staff), key=_beat)
-    all_notes = [note for note in part.get("notes") or []
+    all_notes = [note for note in visible_notes(part.get("notes"))
                  if _is_countable_sung_note(note) and _staff_scope_key(note) == staff]
     notes_by_bar: dict[int, list[dict]] = {}
     for note in notes:
@@ -348,7 +349,7 @@ def note_staffs_by_measure(score: dict) -> dict[tuple[int, str], dict[int, set[t
     index: dict[tuple[int, str], dict[int, set[tuple[int, str]]]] = {}
     for part_index, part in enumerate(score.get("parts") or []):
         voice_part_ids = _voice_part_ids(part, part_index)
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             voice_part_id = voice_part_ids.get(_voice_key(note.get("voice")))
             if voice_part_id is None or not _is_countable_sung_note(note):
                 continue
@@ -533,7 +534,7 @@ def _eligible_lyric_sources(score: dict) -> list[dict]:
             if lyric_count <= 0:
                 continue
             voice = str(voice_part["source_voice_id"])
-            notes = [note for note in part.get("notes") or []
+            notes = [note for note in visible_notes(part.get("notes"))
                      if _is_countable_sung_note(note)
                      and _voice_key(note.get("voice")) == voice]
             generated_count = sum(
@@ -585,7 +586,7 @@ def build_sheet_skeleton(
     existing_slots = _existing_lane_slots(score)
     source_slots: dict[str, int] = {}
     notes_by_scope: dict[str, list[dict]] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         if _is_countable_sung_note(note):
             notes_by_scope.setdefault(_staff_scope_key(note), []).append(note)
 
@@ -666,7 +667,7 @@ def build_sheet_skeleton(
 
 def _notes_in_range(part: dict, voice: str, start: int, end: int) -> list[dict]:
     return [
-        note for note in part.get("notes") or []
+        note for note in visible_notes(part.get("notes"))
         if _is_countable_sung_note(note)
         and _voice_key(note.get("voice")) == voice
         and start <= int(note.get("measure_number") or 0) <= end
@@ -824,7 +825,7 @@ def _staff_option_word_notes(
     part = score["parts"][part_index]
     voice_ids = _voice_part_ids(part, part_index)
     words: dict[tuple[int, float], dict] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         bar = int(note.get("measure_number") or 0)
         if (not segment.start_measure <= bar <= segment.end_measure
                 or _staff_scope_key(note) != staff
@@ -855,7 +856,7 @@ def _lyric_options(
             _is_countable_sung_note(note) and _staff_scope_key(note) == staff
             and segment.start_measure <= int(note.get("measure_number") or 0) <= segment.end_measure
             and _is_generated_solfege_lyric(note)
-            for note in part.get("notes") or []
+            for note in visible_notes(part.get("notes"))
         ):
             continue
         kinds = {bar: kind for bar, kind in staff_bar_kinds(score, lines, part_index, staff).items()
@@ -881,7 +882,7 @@ def _lyric_options(
             )
             if not word_notes:
                 continue
-            source_notes = [note for note in part.get("notes") or []
+            source_notes = [note for note in visible_notes(part.get("notes"))
                             if _is_countable_sung_note(note) and _staff_scope_key(note) == staff
                             and segment.start_measure <= int(note.get("measure_number") or 0) <= segment.end_measure
                             and (selected_voice is None
@@ -953,7 +954,7 @@ def _lyric_line_options(
         part = score["parts"][part_index]
         voice_part_ids = _voice_part_ids(part, part_index)
         clashes = clash_bars(lines[(part_index, scope)])
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             if (not _is_countable_sung_note(note) or _staff_scope_key(note) != scope
                     or not segment.start_measure <= int(note.get("measure_number") or 0) <= segment.end_measure
                     or int(note.get("measure_number") or 0) not in clashes
@@ -1013,7 +1014,7 @@ def _target_notes(score: dict, lane: Lane, segment: Segment) -> list[dict]:
 
 
 def _shared_notes_in_scope(score: dict, lane: Lane) -> bool:
-    notes = [note for note in score["parts"][lane.part_index].get("notes") or []
+    notes = [note for note in visible_notes(score["parts"][lane.part_index].get("notes"))
              if _is_countable_sung_note(note) and _staff_scope_key(note) == lane.scope_key]
     voices_by_signature: dict[tuple, set[str]] = {}
     for note in notes:
@@ -1215,7 +1216,7 @@ def _lane_own_notes(
     part: dict, lane: Lane, source_voice: dict[str, str], *, rests: bool = False,
 ) -> list[dict]:
     """What the score writes in the lane's own voice on its staff: sung notes, or its rests."""
-    return [note for note in part.get("notes") or []
+    return [note for note in visible_notes(part.get("notes"))
             if (bool(note.get("is_rest")) if rests else _is_countable_sung_note(note))
             and _staff_scope_key(note) == lane.scope_key
             and _voice_key(note.get("voice")) == source_voice[lane.source_voice_part_id]]
@@ -1281,7 +1282,7 @@ def _bar_lengths(part: dict) -> dict[int, float]:
     """Each bar's length in beats, from where the part's notes and rests put it."""
     starts: dict[int, float] = {}
     ends: dict[int, float] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         measure = int(note.get("measure_number") or 0)
         start, end = _sounding(note)
         starts[measure] = min(starts.get(measure, start), start)
@@ -1436,7 +1437,7 @@ def _lane_layout_evidence(score: dict, part_index: int, scope: str, peak: int,
     part = score["parts"][part_index]
     ids = _voice_part_ids(part, part_index)
     by_voice: dict[str, list[dict]] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         if _is_countable_sung_note(note) and _staff_scope_key(note) == scope:
             voice = _voice_key(note.get("voice"))
             if voice != "_default":

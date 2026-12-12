@@ -7,6 +7,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from src.api.score import _read_musicxml_content
+from src.musicxml.hidden_notation import visible_notes, xml_note_is_hidden
 
 
 class EvidenceUnavailable(RuntimeError):
@@ -57,8 +58,12 @@ def _carry_attributes(measure: ET.Element, state: dict[tuple[str, str], ET.Eleme
 
 
 def _remove_layout(element: ET.Element) -> None:
+    hidden_note = _local(element.tag) == "note" and xml_note_is_hidden(element)
     for key in _LAYOUT_ATTRIBUTES:
         element.attrib.pop(key, None)
+    if hidden_note:
+        # A hidden note or rest is not layout: the chooser must see it is unprinted.
+        element.set("print-object", "no")
     if element.text is not None and not element.text.strip():
         element.text = None
     if element.tail is not None and not element.tail.strip():
@@ -131,7 +136,7 @@ def trim_musicxml(score: dict, raw_part_ids: list[str], measures: set[int]) -> s
                 note.get("measure_number") in missing
                 for part in (score.get("parts") or [])
                 if (part.get("raw_part_id") or part.get("part_id")) == raw_id
-                for note in (part.get("notes") or [])
+                for note in (visible_notes(part.get("notes")))
             ):
                 raise EvidenceUnavailable("missing_measure")
     if found_parts != wanted_parts:

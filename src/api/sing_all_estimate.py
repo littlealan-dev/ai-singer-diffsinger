@@ -13,6 +13,7 @@ from src.api.preprocess_sheet import _lane_layout_evidence, build_sheet_skeleton
 from src.api.voice_parts import derived_lane_id, part_needs_split_signal, sheet_lane_counts
 from src.musicxml.instrument_programs import resolve_part_role
 from src.musicxml.parser import _summarize_weighted_pitch_range
+from src.musicxml.hidden_notation import visible_notes
 
 
 def _has_words(part: Mapping[str, Any]) -> bool:
@@ -47,7 +48,7 @@ def _staff(note: Mapping[str, Any]) -> str:
 def _range_for_lane(score: Mapping[str, Any], part_index: int, scope: str,
                     lane: Any, rank: int, *, shared: bool,
                     rows_in_pool: int, voice_id: str | None) -> dict[str, Any]:
-    notes = [note for note in (score["parts"][part_index].get("notes") or [])
+    notes = [note for note in (visible_notes(score["parts"][part_index].get("notes")))
              if isinstance(note, dict) and not note.get("is_rest")
              and isinstance(note.get("pitch_midi"), (int, float))
              and _staff(note) == scope
@@ -177,7 +178,7 @@ def quote_facts(score: Mapping[str, Any], summary: Mapping[str, Any],
         separate_layouts: dict[tuple[int, str], str] = {}
         part_row_start = len(rows)
         part_staff_start = len(open_staffs)
-        scopes = sorted({_staff(note) for note in score_part.get("notes") or []
+        scopes = sorted({_staff(note) for note in visible_notes(score_part.get("notes"))
                          if isinstance(note, dict) and not note.get("is_rest")})
         for scope in scopes:
             counts = sheet_lane_counts(score, part_index=index, staff_scope=scope)

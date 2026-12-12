@@ -20,6 +20,7 @@ import xml.etree.ElementTree as ET
 from src.api.voice_part_lint_rules import get_lint_rule_spec, get_postflight_validation_spec
 from src.musicxml.part_reference import resolve_part_reference
 from src.musicxml.solfege import GENERATED_LYRIC_NAME
+from src.musicxml.hidden_notation import visible_notes
 
 VOICE_PART_STATUSES = {
     "ready",
@@ -231,7 +232,7 @@ def analyze_score_voice_parts(
 def _build_part_region_indices(
     part: Dict[str, Any], voice_parts: Sequence[Dict[str, Any]]
 ) -> Dict[str, Any]:
-    notes = part.get("notes") or []
+    notes = visible_notes(part.get("notes"))
     by_voice_part_id = {str(vp["voice_part_id"]): str(vp["source_voice_id"]) for vp in voice_parts}
     part_span = _get_measure_span(notes)
     part_start, part_end = part_span
@@ -372,7 +373,7 @@ def _build_voice_part_measure_spans(
     part: Dict[str, Any], voice_parts: Sequence[Dict[str, Any]]
 ) -> Dict[str, List[Dict[str, int]]]:
     spans: Dict[str, List[Dict[str, int]]] = {}
-    notes = part.get("notes") or []
+    notes = visible_notes(part.get("notes"))
     for vp in voice_parts:
         voice_part_id = str(vp["voice_part_id"])
         voice_id = vp["source_voice_id"]
@@ -1136,7 +1137,7 @@ def _prepare_score_for_voice_part_legacy(
         str(vp["source_voice_id"]): idx for idx, vp in enumerate(voice_parts)
     }
     selected_notes = _select_part_notes_for_voice(
-        part.get("notes") or [],
+        visible_notes(part.get("notes")),
         target_voice,
         split_shared_note_policy=split_shared_note_policy,
         voice_priority=voice_priority,
@@ -1256,7 +1257,7 @@ def _prepare_score_for_voice_part_legacy(
     source_meta = _find_voice_part_by_id(source_analysis["voice_parts"], source_voice_part_id)
     if source_meta is not None and source_meta["lyric_note_count"] > 0:
         source_notes = _select_part_notes_for_voice(
-            source_part.get("notes") or [], source_meta["source_voice_id"]
+            visible_notes(source_part.get("notes")), source_meta["source_voice_id"]
         )
 
     if source_meta is None or source_notes is None:
@@ -1399,7 +1400,7 @@ def _prepare_score_for_voice_part_legacy(
 
 
 def _analyze_part_voice_parts(part: Dict[str, Any], part_index: int) -> Dict[str, Any]:
-    notes = part.get("notes") or []
+    notes = visible_notes(part.get("notes"))
     buckets: Dict[str, List[Dict[str, Any]]] = {}
     simultaneous_counts: Dict[Tuple[str, int, float], int] = {}
     for note in notes:
@@ -1772,7 +1773,7 @@ def _part_measure_end(score: Dict[str, Any], part_index: int) -> int:
     if part_index < 0 or part_index >= len(parts) or not isinstance(parts[part_index], dict):
         return 0
     return max(
-        (int(note.get("measure_number") or 0) for note in (parts[part_index].get("notes") or []) if isinstance(note, dict)),
+        (int(note.get("measure_number") or 0) for note in (visible_notes(parts[part_index].get("notes"))) if isinstance(note, dict)),
         default=0,
     )
 
@@ -2815,7 +2816,7 @@ def _native_sung_measures_for_target(
     if target is None:
         return set()
     source_voice = str(target.get("source_voice_id") or "")
-    selected = _select_part_notes_for_voice(part.get("notes") or [], source_voice)
+    selected = _select_part_notes_for_voice(visible_notes(part.get("notes")), source_voice)
     return {
         int(note.get("measure_number") or 0)
         for note in selected
@@ -2827,7 +2828,7 @@ def _part_sung_measures(score: Dict[str, Any], *, part_index: int) -> set[int]:
     parts = score.get("parts") or []
     if part_index < 0 or part_index >= len(parts):
         return set()
-    notes = parts[part_index].get("notes") or []
+    notes = visible_notes(parts[part_index].get("notes"))
     return {
         int(note.get("measure_number") or 0)
         for note in notes
@@ -2848,7 +2849,7 @@ def _part_has_word_lyric_in_range(
     parts = score.get("parts") or []
     if part_index < 0 or part_index >= len(parts):
         return False
-    notes = parts[part_index].get("notes") or []
+    notes = visible_notes(parts[part_index].get("notes"))
     for note in notes:
         if not _is_countable_sung_note(note):
             continue
@@ -2873,7 +2874,7 @@ def _source_voice_measure_max_simultaneous_notes(
     if target is None:
         return {}
     source_voice = str(target.get("source_voice_id") or "")
-    selected = _select_part_notes_for_voice(part.get("notes") or [], source_voice)
+    selected = _select_part_notes_for_voice(visible_notes(part.get("notes")), source_voice)
     grouped: Dict[tuple[int, float], int] = {}
     for note in selected:
         if not _is_countable_sung_note(note):
@@ -2906,7 +2907,7 @@ def _source_voice_staff_scopes(
     source_voice = str(source.get("source_voice_id") or "")
     return {
         _staff_scope_key(note)
-        for note in (part.get("notes") or [])
+        for note in (visible_notes(part.get("notes")))
         if _is_countable_sung_note(note)
         and _voice_key(note.get("voice")) == source_voice
     }
@@ -2928,7 +2929,7 @@ def part_lane_counts(
         return {}
     scopes = {
         _staff_scope_key(note)
-        for note in (parts[part_index].get("notes") or [])
+        for note in (visible_notes(parts[part_index].get("notes")))
         if _is_countable_sung_note(note)
     }
     return {
@@ -2950,7 +2951,7 @@ def sheet_lane_counts(
         return LaneCounts(peak=peak, real_voices=0, most=peak)
 
     by_voice_onset: Dict[tuple[str, int, float], int] = {}
-    for note in (parts[part_index].get("notes") or []):
+    for note in (visible_notes(parts[part_index].get("notes"))):
         if not _is_countable_sung_note(note) or _staff_scope_key(note) != staff_scope:
             continue
         measure = int(note.get("measure_number") or 0)
@@ -2980,7 +2981,7 @@ def _staff_scope_measure_max_simultaneous_notes(
     if part_index < 0 or part_index >= len(parts):
         return {}
     grouped: Dict[tuple[int, float], int] = {}
-    for note in (parts[part_index].get("notes") or []):
+    for note in (visible_notes(parts[part_index].get("notes"))):
         if not _is_countable_sung_note(note) or _staff_scope_key(note) != staff_scope:
             continue
         measure = int(note.get("measure_number") or 0)
@@ -3193,7 +3194,7 @@ def _generate_same_part_voice_part_derivations(
             str(item.get("source_voice_id")): idx for idx, item in enumerate(voice_parts)
         }
         selected_notes = _select_part_notes_for_voice(
-            part.get("notes") or [],
+            visible_notes(part.get("notes")),
             source_voice_id,
             split_shared_note_policy="duplicate_to_all",
             voice_priority=voice_priority,
@@ -3297,7 +3298,7 @@ def _execute_timeline_sections(
         str(vp["source_voice_id"]): idx for idx, vp in enumerate(voice_parts)
     }
     working_notes = _select_part_notes_for_voice(
-        part.get("notes") or [],
+        visible_notes(part.get("notes")),
         target_voice,
         split_shared_note_policy=split_shared_note_policy,
         voice_priority=voice_priority,
@@ -3430,7 +3431,7 @@ def _execute_timeline_sections(
                     staves = {_staff_scope_key(note) for note in working_notes
                               if _is_countable_sung_note(note)}
                     override_source_notes = (
-                        [note for note in source_part.get("notes") or []
+                        [note for note in visible_notes(source_part.get("notes"))
                          if _is_countable_sung_note(note) and _staff_scope_key(note) in staves]
                         if source_meta is not None else None
                     )
@@ -4445,7 +4446,7 @@ def _resolve_source_notes_allow_lyricless(
     if source_meta is None:
         return None
     return _select_part_notes_for_voice(
-        source_part.get("notes") or [],
+        visible_notes(source_part.get("notes")),
         source_meta["source_voice_id"],
     )
 
@@ -4461,7 +4462,7 @@ def _build_section_rest_notes(
     parts = source_score.get("parts") or []
     if part_index < 0 or part_index >= len(parts):
         return []
-    part_notes = parts[part_index].get("notes") or []
+    part_notes = visible_notes(parts[part_index].get("notes"))
     by_measure: Dict[int, List[Dict[str, Any]]] = {}
     for note in part_notes:
         measure = int(note.get("measure_number") or 0)
@@ -4891,7 +4892,7 @@ def _duplicate_section_to_all_voice_parts(
     source_voice_id = source_meta["source_voice_id"]
     voice_ids = [vp["source_voice_id"] for vp in analysis["voice_parts"]]
     target_voice_ids = [vid for vid in voice_ids if vid != source_voice_id]
-    notes = target_part.get("notes") or []
+    notes = visible_notes(target_part.get("notes"))
     selected_source_notes = [
         dict(note)
         for note in notes
@@ -5174,7 +5175,7 @@ def _resolve_staff_lyric_source_notes(
         return in_verse, _lyric_kind(note) == "word"
 
     by_onset: Dict[float, Dict[str, Any]] = {}
-    for note in source_part.get("notes") or []:
+    for note in visible_notes(source_part.get("notes")):
         if (
             not _is_countable_sung_note(note)
             or _staff_scope_key(note) != staff
@@ -5207,7 +5208,7 @@ def _resolve_source_notes(
     if source_meta is None or source_meta["lyric_note_count"] <= 0:
         return None
     return _select_part_notes_for_voice(
-        source_part.get("notes") or [],
+        visible_notes(source_part.get("notes")),
         source_meta["source_voice_id"],
     )
 
@@ -5223,7 +5224,7 @@ def _build_printed_lyric_index(score: Dict[str, Any]) -> List[Tuple[float, float
     for index, part in enumerate(score.get("parts") or []):
         if not isinstance(part, dict) or index in derived or part.get("is_derived_part"):
             continue
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             if (
                 _is_countable_sung_note(note)
                 and _has_lyric(note)
@@ -5683,7 +5684,7 @@ def _finalize_transform_result(
         "source_voice_part_id": source_voice_part_id,
         "source_part_index": source_part_index if source_part_index is not None else part_index,
         "propagated": propagated,
-        "notes": transformed_part.get("notes") or [],
+        "notes": visible_notes(transformed_part.get("notes")),
         "derived_lane_id": derived_lane_id or None,
     }
     transform_hash = hashlib.sha256(
@@ -6183,7 +6184,7 @@ def _ensure_derived_part_in_score(
     derived_part = {
         "part_id": part_id,
         "part_name": part_name,
-        "notes": [dict(note) for note in transformed_part.get("notes") or []],
+        "notes": [dict(note) for note in visible_notes(transformed_part.get("notes"))],
     }
 
     existing_index = next(
@@ -6257,7 +6258,7 @@ def _materialize_transformed_part(
     divisions = _resolve_divisions(reference_part, q) if reference_part is not None else 1
     _append_transformed_measures(
         derived_part,
-        transformed_notes=transformed_part.get("notes") or [],
+        transformed_notes=visible_notes(transformed_part.get("notes")),
         divisions=divisions,
         reference_part=reference_part,
         source_staff=_source_staff_number(transformed_part, raw_source_part_id),
@@ -6886,7 +6887,7 @@ def _build_measure_lyric_coverage(
         str(vp["source_voice_id"]): vp["voice_part_id"] for vp in voice_parts
     }
     per_measure: Dict[int, Dict[str, Dict[str, Any]]] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         if not _is_countable_sung_note(note):
             continue
         measure = int(note.get("measure_number") or 0)
@@ -6963,11 +6964,11 @@ def _build_source_candidate_hints(
         return []
 
     target_part = parts[target_part_index]
-    measure_min, measure_max = _get_measure_span(target_part.get("notes") or [])
+    measure_min, measure_max = _get_measure_span(visible_notes(target_part.get("notes")))
     hints: List[Dict[str, Any]] = []
     for target_voice in voice_parts:
         target_notes = _select_part_notes_for_voice(
-            target_part.get("notes") or [],
+            visible_notes(target_part.get("notes")),
             target_voice["source_voice_id"],
         )
         target_offsets = {
@@ -6987,7 +6988,7 @@ def _build_source_candidate_hints(
             if source_meta is None or source_meta["lyric_note_count"] <= 0:
                 continue
             source_notes = _select_part_notes_for_voice(
-                source_part.get("notes") or [],
+                visible_notes(source_part.get("notes")),
                 source_meta["source_voice_id"],
             )
             lyric_offsets = {
@@ -7056,7 +7057,7 @@ def _voice_part_has_generated_solfege_lyrics(
     part: Dict[str, Any], voice_part: Dict[str, Any]
 ) -> bool:
     notes = _select_part_notes_for_voice(
-        part.get("notes") or [],
+        visible_notes(part.get("notes")),
         str(voice_part.get("source_voice_id") or ""),
     )
     return any(
@@ -7356,7 +7357,7 @@ def _normalize_timeline_sections(
                         or strategy not in {"strict_onset", "overlap_best_match", "syllable_flow"}
                         or lyric_source is None
                         or not any(_staff_scope_key(note) == staff for note in
-                                   (score["parts"][lyric_source["part_index"]].get("notes") or []))
+                                   (visible_notes(score["parts"][lyric_source["part_index"]].get("notes"))))
                     )
         if source_line_invalid:
             return [], _plan_error(
@@ -7402,7 +7403,7 @@ def _resolve_part_measure_span(
     parts = score.get("parts") or []
     if part_index < 0 or part_index >= len(parts):
         return None
-    return _get_measure_span(parts[part_index].get("notes") or [])
+    return _get_measure_span(visible_notes(parts[part_index].get("notes")))
 
 
 def _normalize_voice_ref(
@@ -8276,7 +8277,7 @@ def _selected_part_solfege_diagnostics(part: Dict[str, Any]) -> Dict[str, Any]:
     """Classify the active lyric verse for one target part without sampling."""
     eligible_tokens: List[str] = []
     generated_marker_count = 0
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         if not isinstance(note, dict) or bool(note.get("is_rest")):
             continue
         if bool(note.get("lyric_is_extended")):

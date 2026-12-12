@@ -106,6 +106,7 @@ from src.musicxml.instrument_programs import (
 )
 from src.mcp.logging_utils import clear_log_context, get_logger, set_log_context, summarize_payload
 from src.mcp.tools import list_tools
+from src.musicxml.hidden_notation import visible_notes
 
 TOOL_RESULT_PREFIX = "Interpret output and respond: <TOOL_OUTPUT_INTERNAL_v1>"
 LLM_ERROR_FALLBACK = "LLM request failed. Please try again."
@@ -6386,7 +6387,7 @@ class Orchestrator:
         for part in score.get("parts") or []:
             if not isinstance(part, dict):
                 continue
-            for note in part.get("notes") or []:
+            for note in visible_notes(part.get("notes")):
                 if not isinstance(note, dict):
                     continue
                 if str(note.get("lyric_name") or "").strip() == GENERATED_LYRIC_NAME:
@@ -6406,7 +6407,7 @@ class Orchestrator:
         part = parts[part_index]
         if not isinstance(part, dict):
             return False
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             if not isinstance(note, dict):
                 continue
             if str(note.get("lyric_name") or "").strip() == GENERATED_LYRIC_NAME:

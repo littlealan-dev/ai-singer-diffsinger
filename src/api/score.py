@@ -33,6 +33,7 @@ from src.musicxml.parser import (
 from src.api.voice_parts import analyze_score_voice_parts
 from src.musicxml.instrument_programs import build_instrument_program_summary
 from src.musicxml.demo_songs import read_demo_song_id
+from src.musicxml.hidden_notation import visible_notes, xml_note_is_hidden
 
 
 def parse_score(
@@ -219,7 +220,7 @@ def score_duration_seconds(score: Dict[str, Any]) -> float:
     for part in score.get("parts", []):
         if not isinstance(part, dict):
             continue
-        for note in part.get("notes", []):
+        for note in visible_notes(part.get("notes")):
             if not isinstance(note, dict):
                 continue
             offset = note.get("offset_beats")
@@ -450,7 +451,7 @@ def _build_measure_staff_voice_map(path: Path) -> List[Dict[str, Any]]:
                 if _local_tag(note.tag) != "note":
                     continue
                 is_rest = any(_local_tag(child.tag) == "rest" for child in note)
-                if is_rest:
+                if is_rest or xml_note_is_hidden(note):
                     continue
                 voice = "1"
                 staff = "1"
@@ -669,7 +670,10 @@ def _build_measure_chord_density(path: Path) -> List[Dict[str, Any]]:
                 note_start = last_note_start if is_chord else offset_in_measure
                 # Grace and non-positive-duration notes should not trigger false
                 # simultaneity/chord density signals.
-                if not is_rest and not is_grace and duration > 0.0:
+                if (
+                    not is_rest and not is_grace and duration > 0.0
+                    and not xml_note_is_hidden(child)
+                ):
                     absolute_start = round(measure_start + note_start, 6)
                     note_counts_by_start[absolute_start] = note_counts_by_start.get(absolute_start, 0) + 1
                     if note_counts_by_start[absolute_start] > max_simultaneous_notes:

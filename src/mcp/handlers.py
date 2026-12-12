@@ -32,6 +32,7 @@ from src.mcp.resolve import (
     resolve_voicebank_id,
     resolve_voicebank_text_id,
 )
+from src.musicxml.hidden_notation import visible_notes
 
 
 class InvalidMusicXmlError(ValueError):
@@ -341,7 +342,7 @@ def _resolve_part_index(
     if part_index is not None:
         return part_index
     for idx, part in enumerate(parts):
-        notes = part.get("notes") or []
+        notes = visible_notes(part.get("notes"))
         if any(note.get("lyric") for note in notes):
             return idx
     return 0

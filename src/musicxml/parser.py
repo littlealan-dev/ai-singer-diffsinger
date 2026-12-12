@@ -13,6 +13,7 @@ from xml.etree import ElementTree
 
 from music21 import chord, harmony, note, stream
 
+from src.musicxml.hidden_notation import xml_note_is_hidden
 from src.musicxml.io import read_musicxml_content
 from src.musicxml.score_info import printed_title_from_musicxml
 from src.musicxml.part_reference import (
@@ -61,6 +62,9 @@ class NoteEvent:
     chord_group_id: Optional[str]
     lyric_line_index: Optional[str]
     measure_number: Optional[int]
+    # print-object="no": kept in the score, ignored by every reader
+    # (src/musicxml/hidden_notation.py).
+    is_hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -435,11 +439,9 @@ def _part_average_midi(part: stream.Part) -> float:
     """Compute an average MIDI pitch for a part."""
     midis = []
     for element in part.recurse().notes:
-        if isinstance(element, chord.Chord):
-            pitch = max(element.pitches, key=lambda p: p.midi)
-            midis.append(float(pitch.midi))
-        elif isinstance(element, note.Note) and element.pitch is not None:
-            midis.append(float(element.pitch.midi))
+        printed = [pitch for pitch in _visible_pitches(element) if pitch is not None]
+        if printed:
+            midis.append(float(max(printed, key=lambda p: p.midi).midi))
     if not midis:
         return float("-inf")
     return sum(midis) / len(midis)
@@ -448,7 +450,7 @@ def _part_average_midi(part: stream.Part) -> float:
 def _part_has_lyrics(part: stream.Part, *, verse_number: Optional[str | int]) -> bool:
     """Return True when a part contains any lyric-bearing notes."""
     for element in part.recurse().notes:
-        if element.isRest:
+        if element.isRest or _is_hidden_element(element):
             continue
         lyric_text, _, _, _, _ = _extract_lyric_text(
             element, verse_number=verse_number
@@ -484,7 +486,7 @@ def _summarize_score(
         weighted_pitches: List[tuple[float, float, str]] = []
 
         for element in part.recurse().notes:
-            if element.isRest:
+            if element.isRest or _is_hidden_element(element):
                 continue
             note_count += 1
             try:
@@ -496,12 +498,7 @@ def _summarize_score(
                 # neither a scalar ``pitch`` nor a meaningful pitched range,
                 # so retain it in the parsed score but exclude it from the
                 # vocal tessitura metadata.
-                if isinstance(element, chord.Chord):
-                    pitches = element.pitches
-                elif isinstance(element, note.Note):
-                    pitches = [element.pitch]
-                else:
-                    pitches = ()
+                pitches = _visible_pitches(element)
                 for item in pitches:
                     if item is None:
                         continue
@@ -657,6 +654,41 @@ def _extract_tempos(score: stream.Score) -> Sequence[TempoEvent]:
     return [TempoEvent(offset_beats=offset, bpm=bpm) for offset, bpm in events]
 
 
+def _is_hidden_object(item: Any) -> bool:
+    """True for a music21 note, rest or chord member printed with print-object="no"."""
+    style = getattr(item, "style", None) if getattr(item, "hasStyleInformation", True) else None
+    return bool(getattr(style, "hideObjectOnPrint", False))
+
+
+def _visible_pitches(element: note.GeneralNote) -> List[Any]:
+    """The pitches of a note or chord the score prints (each chord member has its own flag)."""
+    if isinstance(element, chord.Chord):
+        if _is_hidden_object(element):
+            return []
+        return [member.pitch for member in element.notes if not _is_hidden_object(member)]
+    if isinstance(element, note.Note):
+        return [] if _is_hidden_object(element) else [element.pitch]
+    return []
+
+
+def _hidden_pitches(element: note.GeneralNote) -> List[Any]:
+    """The pitches of a note or chord the score does not print."""
+    if isinstance(element, chord.Chord):
+        if _is_hidden_object(element):
+            return list(element.pitches)
+        return [member.pitch for member in element.notes if _is_hidden_object(member)]
+    if isinstance(element, note.Note):
+        return [element.pitch] if _is_hidden_object(element) else []
+    return []
+
+
+def _is_hidden_element(element: note.GeneralNote) -> bool:
+    """True when nothing of this note, rest or chord is printed."""
+    if isinstance(element, (chord.Chord, note.Note)):
+        return not _visible_pitches(element)
+    return _is_hidden_object(element)
+
+
 def _collect_part_events(
     part: stream.Part,
     *,
@@ -688,7 +720,7 @@ def _collect_part_events(
         )[0]
         is not None
         for element in elements
-        if not element.isRest
+        if not element.isRest and not _is_hidden_element(element)
     )
     voice_state: Dict[str, Dict[str, object]] = {}
     # music21 makes Voice containers only in bars with two or more voices. Read
@@ -724,6 +756,43 @@ def _collect_part_events(
         offset = float(element.getOffsetInHierarchy(part))
         duration = float(element.duration.quarterLength)
         end_offset = offset + duration
+        hidden_pitches = [] if is_rest else _hidden_pitches(element)
+        if is_rest and _is_hidden_object(element):
+            # Hidden notation is kept, marked, and skipped by the lyric state.
+            if keep_rests:
+                events.append(
+                    replace(
+                        _make_rest_event(element, offset_beats=offset, voice=_voice_of(element)),
+                        is_hidden=True,
+                    )
+                )
+            continue
+        if hidden_pitches:
+            hidden_text, hidden_syllabic, _, hidden_line, hidden_name = _extract_lyric_text(
+                element,
+                verse_number=verse_number,
+                lyric_selection=lyric_selection,
+            )
+            for pitch in hidden_pitches:
+                events.append(
+                    replace(
+                        _make_note_event(
+                            element,
+                            offset_beats=offset,
+                            lyric=hidden_text,
+                            syllabic=hidden_syllabic,
+                            lyric_extended=False,
+                            lyric_line_index=hidden_line,
+                            lyric_name=hidden_name,
+                            pitch_override=pitch,
+                            voice=_voice_of(element),
+                            chord_size=1,
+                        ),
+                        is_hidden=True,
+                    )
+                )
+            if _is_hidden_element(element):
+                continue
         voice_key = _voice_key(element)
         state = _state_for(voice_key)
         if is_rest:
@@ -779,7 +848,8 @@ def _collect_part_events(
                 include = False
         if include:
             if isinstance(element, chord.Chord):
-                for pitch in list(element.pitches):
+                printed_pitches = _visible_pitches(element)
+                for pitch in printed_pitches:
                     events.append(
                         _make_note_event(
                             element,
@@ -791,6 +861,7 @@ def _collect_part_events(
                             lyric_name=lyric_name_value,
                             pitch_override=pitch,
                             voice=_voice_of(element),
+                            chord_size=len(printed_pitches),
                         )
                     )
             else:
@@ -833,14 +904,15 @@ def _extend_words_held_on_staff(events: list[NoteEvent]) -> list[NoteEvent]:
     """
     holders_by_staff: Dict[str, List[NoteEvent]] = {}
     for event in events:
-        if not event.is_rest and event.lyric is not None:
+        if not event.is_rest and not event.is_hidden and event.lyric is not None:
             holders_by_staff.setdefault(event.staff or "1", []).append(event)
     # Per voice line, its sung notes by start, and the latest end among the
     # notes up to each one: a note carries on only if one of its own voice's
     # earlier notes is still sounding when it starts.
     line_starts: Dict[tuple, List[float]] = {}
     line_latest_end: Dict[tuple, List[float]] = {}
-    for event in sorted((e for e in events if not e.is_rest), key=lambda e: e.offset_beats):
+    for event in sorted((e for e in events if not e.is_rest and not e.is_hidden),
+                        key=lambda e: e.offset_beats):
         line = (event.staff or "1", event.voice)
         ends = line_latest_end.setdefault(line, [])
         line_starts.setdefault(line, []).append(event.offset_beats)
@@ -861,7 +933,10 @@ def _extend_words_held_on_staff(events: list[NoteEvent]) -> list[NoteEvent]:
     extended = list(events)
     for index, event in enumerate(events):
         staff = event.staff or "1"
-        if event.is_rest or event.lyric is not None or staff not in holders_by_staff:
+        if (
+            event.is_rest or event.is_hidden or event.lyric is not None
+            or staff not in holders_by_staff
+        ):
             continue
         if not _follows_own_note(event):
             continue
@@ -939,7 +1014,13 @@ def _raw_lyric_selections(path: Path) -> Dict[str, List[Dict[str, Any]]]:
     for part in (element for element in root if _xml_local_name(element.tag) == "part"):
         part_id = str(part.attrib.get("id") or "")
         lines: Dict[tuple[str, str], Dict[str, Any]] = {}
-        for lyric in (element for element in part.iter() if _xml_local_name(element.tag) == "lyric"):
+        for lyric in (
+            child
+            for element in part.iter()
+            if _xml_local_name(element.tag) == "note" and not xml_note_is_hidden(element)
+            for child in element
+            if _xml_local_name(child.tag) == "lyric"
+        ):
             number = str(lyric.attrib.get("number") or "1").strip() or "1"
             name = str(lyric.attrib.get("name") or "").strip()
             key = (number, name)
@@ -1085,7 +1166,9 @@ def _make_note_event(
     lyric_name: Optional[str],
     pitch_override: Optional[Any] = None,
     voice: Optional[str] = None,
+    chord_size: Optional[int] = None,
 ) -> NoteEvent:
+    """chord_size: how many of the chord's members are printed (default: all)."""
     pitch = pitch_override
     if pitch is None:
         if isinstance(element, chord.Chord):
@@ -1107,7 +1190,8 @@ def _make_note_event(
     if staff_number is not None:
         staff = str(staff_number)
     chord_group_id = None
-    if isinstance(element, chord.Chord) and len(element.pitches) > 1:
+    printed_size = len(element.pitches) if chord_size is None and isinstance(element, chord.Chord) else chord_size
+    if isinstance(element, chord.Chord) and (printed_size or 0) > 1:
         measure_ctx = element.getContextByClass(stream.Measure)
         measure_number_raw = measure_ctx.number if measure_ctx is not None else "na"
         chord_group_id = (
@@ -1199,6 +1283,8 @@ def _build_raw_single_voice_fallback(path: Path) -> Dict[str, Dict[str, str]]:
             seen_part_names[part_name] = seen_part_names.get(part_name, 0) + 1
         voices: set[str] = set()
         for note_elem in part_elem.findall(".//note"):
+            if xml_note_is_hidden(note_elem):
+                continue
             voice_elem = note_elem.find("voice")
             if voice_elem is None or voice_elem.text is None:
                 continue

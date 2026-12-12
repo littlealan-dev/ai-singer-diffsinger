@@ -24,6 +24,7 @@ from src.api.voice_parts import (
     _staff_scope_key,
     _voice_key,
 )
+from src.musicxml.hidden_notation import visible_notes
 
 
 class ChooserError(RuntimeError):
@@ -104,7 +105,7 @@ def _lane_height_midi(score: dict, lane: Lane) -> int | None:
     voice = next((str(vp["source_voice_id"])
                   for vp in _analyze_part_voice_parts(part, lane.part_index)["voice_parts"]
                   if vp["voice_part_id"] == lane.source_voice_part_id), None)
-    pitches = [float(note["pitch_midi"]) for note in part.get("notes") or []
+    pitches = [float(note["pitch_midi"]) for note in visible_notes(part.get("notes"))
                if _is_countable_sung_note(note) and _staff_scope_key(note) == lane.scope_key
                and _voice_key(note.get("voice")) == voice and note.get("pitch_midi") is not None]
     return round(median(pitches)) if pitches else None
@@ -172,7 +173,7 @@ def build_request_context(
 def _evidence_bars(score: dict, slots: list[Slot]) -> set[int]:
     numbers = []
     for part in score.get("parts") or []:
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             try:
                 numbers.append(int(note.get("measure_number")))
             except (TypeError, ValueError):
