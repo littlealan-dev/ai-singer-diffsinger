@@ -143,6 +143,21 @@ class SessionState:
 class WorkspacePersistence:
     """Shared score and current-job persistence helpers."""
 
+    async def score_with_snapshot_musicxml(self, session_id: str, snapshot: dict) -> dict:
+        """Return a copy of the snapshot's score with its own version's local MusicXML path."""
+        score = (snapshot.get("current_score") or {}).get("score")
+        if not isinstance(score, dict):
+            raise SessionMusicXmlUnavailableError(SessionMusicXmlUnavailableError.user_message)
+        path = await asyncio.to_thread(
+            _ensure_active_musicxml_path,
+            project_root=self._project_root,
+            session_dir=self.session_dir(session_id),
+            files=dict(snapshot.get("files") or {}),
+            backend_use_storage=self._backend_use_storage,
+            storage_bucket=self._storage_bucket,
+        )
+        return {**score, "source_musicxml_path": str(path)}
+
     async def create_current_job(self, session_id: str, job_store, **fields) -> None:
         fields["session_id"] = session_id
         def create(data):

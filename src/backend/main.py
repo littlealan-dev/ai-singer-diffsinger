@@ -1635,6 +1635,12 @@ def create_app() -> FastAPI:
                                            int(value) if value.isdecimal() else value))
         verse = str(choices.get("verse") or (verses[0] if verses else "1"))
         settings: Settings = request.app.state.settings
+        try:
+            score = await request.app.state.sessions.score_with_snapshot_musicxml(session_id, snapshot)
+        except SessionMusicXmlUnavailableError as exc:
+            raise HTTPException(
+                status_code=409, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
         facts = quote_facts(
             score, summary, voicebanks, verse_number=verse,
             evidence_max_chars=settings.preprocess_chooser_evidence_max_chars)
@@ -1784,6 +1790,12 @@ def create_app() -> FastAPI:
         orchestrator: Orchestrator = request.app.state.orchestrator
         voicebanks = await orchestrator._get_voicebank_details()
         settings: Settings = request.app.state.settings
+        try:
+            score = await request.app.state.sessions.score_with_snapshot_musicxml(session_id, snapshot)
+        except SessionMusicXmlUnavailableError as exc:
+            raise HTTPException(
+                status_code=409, detail={"code": exc.code, "message": str(exc)}
+            ) from exc
         facts = quote_facts(
             score, summary, voicebanks, verse_number=choices["verse"],
             evidence_max_chars=settings.preprocess_chooser_evidence_max_chars)

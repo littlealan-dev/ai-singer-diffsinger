@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import pytest
 
 import src.backend.session as session_module
-from src.backend.session import SessionMusicXmlUnavailableError, _ensure_active_musicxml_path
+from src.backend.session import (
+    SessionMusicXmlUnavailableError,
+    SessionStore,
+    _ensure_active_musicxml_path,
+)
 
 SESSION_ID = "a13842074d874190b5807cc3b5f5c144"
 SCORE_ROOT = f"sessions/user-1/{SESSION_ID}/scores/score-1"
@@ -103,3 +108,64 @@ def test_without_storage_the_recorded_local_file_is_used(tmp_path):
             backend_use_storage=False,
             storage_bucket="",
         )
+
+
+@pytest.fixture
+def session_store(tmp_path):
+    return SessionStore(
+        tmp_path, tmp_path / "data" / "sessions", ttl_seconds=300, max_sessions=10,
+        backend_use_storage=True, storage_bucket="bucket",
+    )
+
+
+def _snapshot_with_musicxml(source, storage_path):
+    return {
+        "current_score": {"score": {"source_musicxml_path": str(source), "parts": []}},
+        "files": {"active_musicxml_storage_path": storage_path},
+    }
+
+
+def test_snapshot_musicxml_restores_and_reuses_the_versioned_file(tmp_path, storage, session_store):
+    source = tmp_path / "missing.xml"
+    snapshot = _snapshot_with_musicxml(source, V2)
+
+    async def restore_twice():
+        restored = await session_store.score_with_snapshot_musicxml(SESSION_ID, snapshot)
+        again = await session_store.score_with_snapshot_musicxml(SESSION_ID, snapshot)
+        return restored, again
+
+    restored, again = asyncio.run(restore_twice())
+    path = Path(restored["source_musicxml_path"])
+    assert path == (session_store.session_dir(SESSION_ID) / "scores/score-1/versions/2/input.xml").resolve()
+    assert path.read_bytes() == b"<v2/>"
+    assert again == restored
+    assert restored is not snapshot["current_score"]["score"]
+    assert snapshot == _snapshot_with_musicxml(source, V2)
+    assert storage == [V2]
+
+
+def test_snapshot_musicxml_uses_the_passed_version_over_live_state(tmp_path, storage, session_store):
+    snapshot = _snapshot_with_musicxml(tmp_path / "missing.xml", V1)
+
+    async def restore():
+        state = await session_store.create_session(None)
+        state.files["active_musicxml_storage_path"] = V2
+        return await session_store.score_with_snapshot_musicxml(state.id, snapshot)
+
+    restored = asyncio.run(restore())
+
+    assert Path(restored["source_musicxml_path"]).read_bytes() == b"<v1/>"
+    assert storage == [V1]
+
+
+def test_snapshot_musicxml_reports_a_failed_download(tmp_path, monkeypatch, session_store):
+    def unavailable(bucket, path):
+        raise OSError("storage unavailable")
+
+    monkeypatch.setattr(session_module, "download_bytes", unavailable)
+    snapshot = _snapshot_with_musicxml(tmp_path / "missing.xml", V2)
+
+    with pytest.raises(SessionMusicXmlUnavailableError) as exc:
+        asyncio.run(session_store.score_with_snapshot_musicxml(SESSION_ID, snapshot))
+
+    assert exc.value.code == "session_score_unavailable"
