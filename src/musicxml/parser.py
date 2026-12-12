@@ -120,7 +120,8 @@ def parse_musicxml(
         for index, raw_part_id in raw_part_ids_by_index.items()
         if selected_raw_part_ids is not None and raw_part_id in selected_raw_part_ids
     }
-    raw_single_voice_fallback = _build_raw_single_voice_fallback(source_path)
+    raw_single_voices = _build_raw_single_voices(source_path)
+    written_score = score
     if expand_repeats:
         score = _expand_repeat_navigation(score, source_path)
     score_data = _parse_score(
@@ -132,7 +133,8 @@ def parse_musicxml(
         lyric_selection_part_indices=selected_part_indices if lyric_selection is not None else None,
         lyrics_only=lyrics_only,
         keep_rests=keep_rests,
-        raw_single_voice_fallback=raw_single_voice_fallback,
+        raw_single_voices=raw_single_voices,
+        written_score=written_score,
         raw_part_ids_by_index=raw_part_ids_by_index,
     )
     return _with_printed_title(score_data, source_path)
@@ -178,7 +180,8 @@ def parse_musicxml_with_summary(
         for index, raw_part_id in raw_part_ids_by_index.items()
         if selected_raw_part_ids is not None and raw_part_id in selected_raw_part_ids
     }
-    raw_single_voice_fallback = _build_raw_single_voice_fallback(source_path)
+    raw_single_voices = _build_raw_single_voices(source_path)
+    written_score = score
     normalized_verse = _normalize_verse_number(verse_number)
     if normalized_verse is None:
         available_verses = summary.get("available_verses") if isinstance(summary, dict) else None
@@ -195,7 +198,8 @@ def parse_musicxml_with_summary(
         lyric_selection_part_indices=selected_part_indices if lyric_selection is not None else None,
         lyrics_only=lyrics_only,
         keep_rests=keep_rests,
-        raw_single_voice_fallback=raw_single_voice_fallback,
+        raw_single_voices=raw_single_voices,
+        written_score=written_score,
         raw_part_ids_by_index=raw_part_ids_by_index,
     )
     if printed_title:
@@ -341,7 +345,8 @@ def _parse_score(
     verse_number: Optional[str | int],
     lyrics_only: bool,
     keep_rests: bool,
-    raw_single_voice_fallback: Optional[Dict[str, Dict[str, str]]] = None,
+    raw_single_voices: Dict[tuple[str, int, str], str],
+    written_score: stream.Score,
     raw_part_ids_by_index: Optional[Dict[int, str]] = None,
     lyric_selection: Optional[Dict[str, str]] = None,
     lyric_selection_part_indices: Optional[set[int]] = None,
@@ -360,33 +365,26 @@ def _parse_score(
     original_part_indices = {id(part): index for index, part in enumerate(score.parts)}
     for part in selected_parts:
         part_id_value = str(part.id) if part.id is not None else ""
-        orig_index = original_part_indices.get(id(part))
+        orig_index = original_part_indices[id(part)]
         raw_part_id_value = (
             raw_part_ids_by_index.get(orig_index)
-            if raw_part_ids_by_index is not None and orig_index is not None
+            if raw_part_ids_by_index is not None
             else part_id_value
         )
-        part_name_value = str(part.partName or "").strip()
-        fallback_voice: Optional[str] = None
-        if isinstance(raw_single_voice_fallback, dict):
-            by_part_id = raw_single_voice_fallback.get("by_part_id") or {}
-            by_part_name = raw_single_voice_fallback.get("by_part_name") or {}
-            if part_id_value:
-                fallback_voice = by_part_id.get(part_id_value)
-            if fallback_voice is None and part_name_value:
-                fallback_voice = by_part_name.get(part_name_value)
         part_events = _collect_part_events(
             part,
             verse_number=normalized_verse,
             lyric_selection=(
                 lyric_selection
                 if lyric_selection_part_indices is not None
-                and original_part_indices.get(id(part)) in lyric_selection_part_indices
+                and orig_index in lyric_selection_part_indices
                 else None
             ),
             lyrics_only=lyrics_only,
             keep_rests=keep_rests,
-            fallback_voice=fallback_voice,
+            raw_part_id=raw_part_id_value,
+            raw_single_voices=raw_single_voices,
+            written_part=written_score.parts[orig_index],
         )
         parts.append(
             PartData(
@@ -696,7 +694,9 @@ def _collect_part_events(
     lyric_selection: Optional[Dict[str, str]],
     lyrics_only: bool,
     keep_rests: bool,
-    fallback_voice: Optional[str] = None,
+    raw_part_id: Optional[str],
+    raw_single_voices: Dict[tuple[str, int, str], str],
+    written_part: stream.Part,
 ) -> Sequence[NoteEvent]:
     # music21 exposes <harmony> chord symbols as ChordSymbol objects inside
     # notesAndRests. They are not sung melody notes and must not participate in
@@ -732,11 +732,24 @@ def _collect_part_events(
         for element in voice.notesAndRests
     }
 
-    def _voice_of(element: note.GeneralNote) -> Optional[str]:
-        return own_voice.get(id(element)) or fallback_voice
+    written_positions = _written_measure_positions(part, written_part)
+    # music21 puts the original staff number on the PartStaff ID, not its notes.
+    staff = "1"
+    if isinstance(part, stream.PartStaff):
+        match = re.fullmatch(r".+-Staff([0-9]+)(?: \(\d+\))?", str(part.id))
+        if match:
+            staff = match[1]
 
-    def _voice_key(element: note.GeneralNote) -> str:
-        return _voice_of(element) or "_default"
+    def _voice_of(element: note.GeneralNote) -> Optional[str]:
+        voice = own_voice.get(id(element))
+        if voice is not None or raw_part_id is None:
+            return voice
+        measure = element.getContextByClass(stream.Measure)
+        position = written_positions.get(id(measure))
+        if position is None:
+            return None
+        note_staff = str(getattr(element, "staffNumber", None) or staff)
+        return raw_single_voices.get((raw_part_id, position, note_staff))
 
     def _state_for(key: str) -> Dict[str, object]:
         state = voice_state.get(key)
@@ -752,6 +765,7 @@ def _collect_part_events(
         return state
     events: list[NoteEvent] = []
     for element in elements:
+        voice = _voice_of(element)
         is_rest = element.isRest
         offset = float(element.getOffsetInHierarchy(part))
         duration = float(element.duration.quarterLength)
@@ -762,7 +776,7 @@ def _collect_part_events(
             if keep_rests:
                 events.append(
                     replace(
-                        _make_rest_event(element, offset_beats=offset, voice=_voice_of(element)),
+                        _make_rest_event(element, offset_beats=offset, voice=voice),
                         is_hidden=True,
                     )
                 )
@@ -785,7 +799,7 @@ def _collect_part_events(
                             lyric_line_index=hidden_line,
                             lyric_name=hidden_name,
                             pitch_override=pitch,
-                            voice=_voice_of(element),
+                            voice=voice,
                             chord_size=1,
                         ),
                         is_hidden=True,
@@ -793,15 +807,14 @@ def _collect_part_events(
                 )
             if _is_hidden_element(element):
                 continue
-        voice_key = _voice_key(element)
-        state = _state_for(voice_key)
+        state = _state_for(voice or "_default")
         if is_rest:
             if keep_rests:
                 events.append(
                     _make_rest_event(
                         element,
                         offset_beats=offset,
-                        voice=_voice_of(element),
+                        voice=voice,
                     )
                 )
             state["lyric"] = None
@@ -860,7 +873,7 @@ def _collect_part_events(
                             lyric_line_index=lyric_line_value,
                             lyric_name=lyric_name_value,
                             pitch_override=pitch,
-                            voice=_voice_of(element),
+                            voice=voice,
                             chord_size=len(printed_pitches),
                         )
                     )
@@ -874,7 +887,7 @@ def _collect_part_events(
                         lyric_extended=lyric_extended,
                         lyric_line_index=lyric_line_value,
                         lyric_name=lyric_name_value,
-                        voice=_voice_of(element),
+                        voice=voice,
                     )
                 )
         if lyric_text is not None:
@@ -1258,51 +1271,48 @@ def _make_rest_event(
     )
 
 
-def _build_raw_single_voice_fallback(path: Path) -> Dict[str, Dict[str, str]]:
-    """Return fallback mappings when raw MusicXML shows exactly one voice in a part."""
-    try:
-        content = read_musicxml_content(path)
-        root = ElementTree.fromstring(content)
-    except Exception:
-        return {"by_part_id": {}, "by_part_name": {}}
-
-    by_part_id: Dict[str, str] = {}
-    by_part_name: Dict[str, str] = {}
-    seen_part_names: Dict[str, int] = {}
-    for part_elem in root.findall(".//part"):
-        part_id = (part_elem.get("id") or "").strip()
-        if not part_id:
-            continue
-        part_name = ""
-        score_part = root.find(f".//score-part[@id='{part_id}']")
-        if score_part is not None:
-            part_name_elem = score_part.find("part-name")
-            if part_name_elem is not None and part_name_elem.text is not None:
-                part_name = part_name_elem.text.strip()
-        if part_name:
-            seen_part_names[part_name] = seen_part_names.get(part_name, 0) + 1
-        voices: set[str] = set()
-        for note_elem in part_elem.findall(".//note"):
-            if xml_note_is_hidden(note_elem):
-                continue
-            voice_elem = note_elem.find("voice")
-            if voice_elem is None or voice_elem.text is None:
-                continue
-            voice_text = voice_elem.text.strip()
-            if voice_text:
-                voices.add(voice_text)
-            if len(voices) > 1:
-                break
-        if len(voices) == 1:
-            single_voice = next(iter(voices))
-            by_part_id[part_id] = single_voice
-            if part_name:
-                by_part_name[part_name] = single_voice
-
-    # Only keep name-based fallback when the raw score part-name is unique.
-    by_part_name = {
-        part_name: voice
-        for part_name, voice in by_part_name.items()
-        if seen_part_names.get(part_name, 0) == 1
+def _written_measure_positions(part: stream.Part, written_part: stream.Part) -> Dict[int, int]:
+    written = {
+        id(measure): position
+        for position, measure in enumerate(written_part.getElementsByClass(stream.Measure))
     }
-    return {"by_part_id": by_part_id, "by_part_name": by_part_name}
+    if part is written_part:
+        return written
+
+    # Expanded measures may be copied more than once by music21. Follow their
+    # provenance to the original written measure, including repeated passes.
+    positions: Dict[int, int] = {}
+    for measure in part.getElementsByClass(stream.Measure):
+        for origin in measure.derivation.chain():
+            if id(origin) in written:
+                positions[id(measure)] = written[id(origin)]
+                break
+    return positions
+
+
+def _build_raw_single_voices(path: Path) -> Dict[tuple[str, int, str], str]:
+    """Return the sole written voice in each raw part, measure position and staff."""
+    try:
+        root = ElementTree.fromstring(read_musicxml_content(path))
+    except (OSError, ValueError, ElementTree.ParseError):
+        return {}
+
+    single_voices: Dict[tuple[str, int, str], str] = {}
+    for part in root:
+        part_id = (part.get("id") or "").strip()
+        if _xml_local_name(part.tag) != "part" or not part_id:
+            continue
+        measures = (child for child in part if _xml_local_name(child.tag) == "measure")
+        for position, measure in enumerate(measures):
+            by_staff: Dict[str, set[str]] = {}
+            for element in measure:
+                if _xml_local_name(element.tag) != "note":
+                    continue
+                fields = {_xml_local_name(child.tag): (child.text or "").strip()
+                          for child in element if _xml_local_name(child.tag) in {"voice", "staff"}}
+                if voice := fields.get("voice"):
+                    by_staff.setdefault(fields.get("staff") or "1", set()).add(voice)
+            for staff, voices in by_staff.items():
+                if len(voices) == 1:
+                    single_voices[(part_id, position, staff)] = next(iter(voices))
+    return single_voices
