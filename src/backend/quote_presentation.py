@@ -25,6 +25,10 @@ def _row(label_example: str, fields: Dict[str, Dict[str, Any]], required: List[s
     }
 
 
+_TEXT_FIELDS = ("intro", "estimate_note", "takes_removed_note", "closing")
+_PLAIN_SENTENCES = " Plain sentences, no table: the app shows the quote's rows as a table."
+
+
 QUOTE_PRESENTATION_SCHEMA: Dict[str, Any] = {
     "type": "OBJECT",
     "required": ["quote_presentation"],
@@ -53,6 +57,7 @@ QUOTE_PRESENTATION_SCHEMA: Dict[str, Any] = {
                     "description": (
                         "One or two sentences introducing the quote. If changed_choices is "
                         "present, say what changed since the quote the user saw before."
+                        + _PLAIN_SENTENCES
                     ),
                 },
                 "part": _row("Vocal part", {
@@ -138,6 +143,7 @@ QUOTE_PRESENTATION_SCHEMA: Dict[str, Any] = {
                     "description": (
                         "Says the credits are estimates and the final charge is based on the "
                         "generated audio's length."
+                        + _PLAIN_SENTENCES
                     ),
                 },
                 "takes_removed_note": {
@@ -145,6 +151,7 @@ QUOTE_PRESENTATION_SCHEMA: Dict[str, Any] = {
                     "description": (
                         "Include only when the payload has takes_removed_from_player: which "
                         "player takes this take replaces, and why."
+                        + _PLAIN_SENTENCES
                     ),
                 },
                 "closing": {
@@ -152,6 +159,7 @@ QUOTE_PRESENTATION_SCHEMA: Dict[str, Any] = {
                     "description": (
                         "Asks the user to confirm this quote. The user's latest message was "
                         "before this quote and does not confirm it."
+                        + _PLAIN_SENTENCES
                     ),
                 },
             },
@@ -277,6 +285,15 @@ def _same(field: str, actual: Any, expected: Any) -> bool:
     return actual == expected
 
 
+def _has_table_delimiter_row(text: str) -> bool:
+    # Detect delimiter rows such as "| :--- | :--- |" or "--- | ---".
+    for line in str(text).splitlines():
+        line = line.strip()
+        if "|" in line and "-" in line and set(line) <= set("|-: \t"):
+            return True
+    return False
+
+
 def quote_presentation_problems(reply: Any, quote: Dict[str, Any]) -> List[str]:
     """What keeps a reply from presenting this quote; empty when it presents it exactly."""
     if not isinstance(reply, dict):
@@ -290,6 +307,9 @@ def quote_presentation_problems(reply: Any, quote: Dict[str, Any]) -> List[str]:
     for key in ("intro", "estimate_note", "closing"):
         if not str(presentation.get(key) or "").strip():
             problems.append(f"{key} is missing")
+    for key in _TEXT_FIELDS:
+        if _has_table_delimiter_row(presentation.get(key) or ""):
+            problems.append(f"{key} must not contain a table; the app adds the quote table")
     # Only a quote made without a credit lookup (the e2e credit bypass) has no
     # balance; there is nothing to check those rows against.
     unchecked_rows = {
