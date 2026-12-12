@@ -298,6 +298,14 @@ const isPlaybackTokenStale = (audioUrl: string): boolean => {
   return expiresAt !== null && expiresAt <= Date.now() + PLAYBACK_TOKEN_REFRESH_MARGIN_MS;
 };
 
+const isTimeBuffered = (audio: HTMLAudioElement, time: number): boolean => {
+  const buffered = audio.buffered;
+  for (let index = 0; index < buffered.length; index++) {
+    if (buffered.start(index) <= time && time <= buffered.end(index)) return true;
+  }
+  return false;
+};
+
 const formatDb = (db: number) => `${Number.isInteger(db) ? db : db.toFixed(1)} dB`;
 
 const GM_INSTRUMENTS = [
@@ -1413,6 +1421,21 @@ function RecoverableAudioPlayer({
     };
   }, [effectiveAudioUrl]);
 
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (
+      (stale || recovering) &&
+      audio &&
+      !audio.hasAttribute("src") &&
+      audio.networkState !== HTMLMediaElement.NETWORK_EMPTY
+    ) {
+      const resumeAt = audio.currentTime;
+      audio.load();
+      // Keep the start position for recovery after the media resource is reset.
+      if (resumeAt > 0) audio.currentTime = resumeAt;
+    }
+  }, [stale, recovering]);
+
   const recover = async (autoplay: boolean) => {
     if (refreshPromiseRef.current) return refreshPromiseRef.current;
     const audio = audioRef.current;
@@ -1465,6 +1488,16 @@ function RecoverableAudioPlayer({
     }
   };
 
+  const recoverIfStaleNeedsData = (event: React.SyntheticEvent<HTMLAudioElement>) => {
+    const audio = event.currentTarget;
+    if (refreshPromiseRef.current || stale || recovering) return;
+    if (!isPlaybackTokenStale(audio.currentSrc || audio.src)) return;
+    // A buffered seek can also emit a waiting event while the browser moves the playhead.
+    const seeking = event.type === "seeking" || audio.seeking;
+    if (seeking && isTimeBuffered(audio, audio.currentTime)) return;
+    void recover(!audio.paused || event.type === "waiting");
+  };
+
   const handlePlaybackError = () => {
     if (refreshPromiseRef.current) return;
     if (failedUrlRef.current === effectiveAudioUrl) {
@@ -1506,6 +1539,9 @@ function RecoverableAudioPlayer({
           event.currentTarget.currentTime = 0;
           resumeTimeRef.current = 0;
         }}
+        onWaiting={recoverIfStaleNeedsData}
+        onStalled={recoverIfStaleNeedsData}
+        onSeeking={recoverIfStaleNeedsData}
         onError={handlePlaybackError}
       />
       {stale || recovering ? (
