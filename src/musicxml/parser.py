@@ -108,7 +108,7 @@ def parse_musicxml(
     """
     source_path = Path(path)
     score = load_musicxml_score(source_path)
-    raw_lyric_selections = _raw_lyric_selections(source_path)
+    raw_lyric_selections, raw_single_voices = _raw_score_metadata(source_path)
     selected_raw_part_ids = _validate_lyric_selection(
         raw_lyric_selections, lyric_selection
     )
@@ -120,7 +120,6 @@ def parse_musicxml(
         for index, raw_part_id in raw_part_ids_by_index.items()
         if selected_raw_part_ids is not None and raw_part_id in selected_raw_part_ids
     }
-    raw_single_voices = _build_raw_single_voices(source_path)
     written_score = score
     if expand_repeats:
         score = _expand_repeat_navigation(score, source_path)
@@ -160,7 +159,7 @@ def parse_musicxml_with_summary(
     """Parse MusicXML and return both score data and a summary dict."""
     source_path = Path(path)
     score = load_musicxml_score(source_path)
-    raw_lyric_selections = _raw_lyric_selections(source_path)
+    raw_lyric_selections, raw_single_voices = _raw_score_metadata(source_path)
     raw_part_ids_by_index = map_parser_part_indices_to_raw_part_ids(
         source_path, score=score
     )
@@ -180,7 +179,6 @@ def parse_musicxml_with_summary(
         for index, raw_part_id in raw_part_ids_by_index.items()
         if selected_raw_part_ids is not None and raw_part_id in selected_raw_part_ids
     }
-    raw_single_voices = _build_raw_single_voices(source_path)
     written_score = score
     normalized_verse = _normalize_verse_number(verse_number)
     if normalized_verse is None:
@@ -1020,8 +1018,10 @@ def lyric_selection_id(part_id: str, number: str, name: str) -> str:
     return "lyr_" + hashlib.sha256(raw).hexdigest()[:20]
 
 
-def _raw_lyric_selections(path: Path) -> Dict[str, List[Dict[str, Any]]]:
-    """Index raw lyric line identities without interpreting exporter formats."""
+def _raw_score_metadata(
+    path: Path,
+) -> tuple[Dict[str, List[Dict[str, Any]]], Dict[tuple[str, int, str], str]]:
+    """Read written lyric-line identities and single-voice bars from one XML tree."""
     root = ElementTree.fromstring(read_musicxml_content(path))
     result: Dict[str, List[Dict[str, Any]]] = {}
     for part in (element for element in root if _xml_local_name(element.tag) == "part"):
@@ -1060,7 +1060,7 @@ def _raw_lyric_selections(path: Path) -> Dict[str, List[Dict[str, Any]]]:
         result[part_id] = sorted(
             lines.values(), key=lambda entry: (entry["number"], entry["name"])
         )
-    return result
+    return result, _build_raw_single_voices(root)
 
 
 def _validate_lyric_selection(
@@ -1290,12 +1290,8 @@ def _written_measure_positions(part: stream.Part, written_part: stream.Part) -> 
     return positions
 
 
-def _build_raw_single_voices(path: Path) -> Dict[tuple[str, int, str], str]:
+def _build_raw_single_voices(root: ElementTree.Element) -> Dict[tuple[str, int, str], str]:
     """Return the sole written voice in each raw part, measure position and staff."""
-    try:
-        root = ElementTree.fromstring(read_musicxml_content(path))
-    except (OSError, ValueError, ElementTree.ParseError):
-        return {}
 
     single_voices: Dict[tuple[str, int, str], str] = {}
     for part in root:

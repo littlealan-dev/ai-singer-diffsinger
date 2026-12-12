@@ -1082,7 +1082,8 @@ def _voice_assignment_options(
 ) -> tuple[tuple[Option, ...] | None, dict, str | None]:
     """Assign chord coverage jointly, then rank every final source group."""
     local = [{**source, "notes": [note for note in source["notes"]
-                                  if _staff_scope_key(note) == segment.scope_key]}
+                                  if _staff_scope_key(note) == segment.scope_key
+                                  and note.get("pitch_midi") is not None]}
              for source in candidates
              if source["part_index"] == segment.part_index and segment.scope_key in source["scopes"]]
     needs: dict[str, int] = {}
@@ -1116,7 +1117,8 @@ def _voice_assignment_options(
     native_counts: dict[str, int] = {}
     for lane in lanes:
         notes = _lane_own_notes(whole_part, lane, source_voice)
-        heights[lane.lane_id] = median(float(note["pitch_midi"]) for note in notes) if notes else None
+        pitches = [float(note["pitch_midi"]) for note in notes if note.get("pitch_midi") is not None]
+        heights[lane.lane_id] = median(pitches) if pitches else None
         native_counts[lane.lane_id] = sum(
             segment.start_measure <= int(note["measure_number"]) <= segment.end_measure
             for note in notes
@@ -1292,7 +1294,8 @@ def _pitch_order_when_clear(
     window = range(segment.start_measure - 1, segment.end_measure + 2)
     own = [[(*_sounding(note), float(note["pitch_midi"]))
             for note in _lane_own_notes(part, lane, source_voice)
-            if int(note.get("measure_number") or 0) in window] for lane in ordered]
+            if note.get("pitch_midi") is not None
+            and int(note.get("measure_number") or 0) in window] for lane in ordered]
     for upper_index, upper in enumerate(own):
         for lower in own[upper_index + 1:]:
             if any(low_start < up_end and up_start < low_end and low_pitch > up_pitch

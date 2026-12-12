@@ -35,7 +35,7 @@ def _score_file(tmp_path, bars, *, numbers=None, two_staves=False):
     )
     measures = "".join(
         f'<measure number="{number}">' + (attributes if index == 0 else "") + notes + "</measure>"
-        for index, (number, notes) in enumerate(zip(numbers or range(1, len(bars) + 1), bars))
+        for index, (number, notes) in enumerate(zip(numbers or range(1, len(bars) + 1), bars, strict=True))
     )
     path.write_text(
         '<score-partwise version="4.0"><part-list><score-part id="P1">'
@@ -126,7 +126,7 @@ def test_parser_keeps_untagged_bar_distinct_from_tagged_bar(tmp_path):
     assert _voices_by_bar(part) == {1: {"1", "2"}, 2: {"1"}, 3: {None}}
 
 
-def test_parser_maps_by_position_with_pickup_and_alphanumeric_bars(tmp_path):
+def test_parser_maps_by_position_with_alphanumeric_bars(tmp_path):
     path = _score_file(tmp_path, [_two_voices(), _note("E", "2"), _note("D", "1")],
                        numbers=["1", "1a", "2"])
     part, = parse_musicxml(path, lyrics_only=False).parts
@@ -187,3 +187,18 @@ def test_layout_excludes_untagged_notes_from_written_voice_counts(tmp_path):
     assert set(voices) == {"1", "2"} and counts.real_voices == 2
     assert voices["1"]["bars"] == 2 and voices["1"]["own_peak"] == 2
     assert "_default" in _voice_parts(score).values()
+
+
+
+def test_recovered_unpitched_event_does_not_break_chord_assignment(tmp_path):
+    unpitched = _note("C", "1").replace(
+        "<pitch><step>C</step><octave>4</octave></pitch>",
+        "<unpitched><display-step>C</display-step><display-octave>4</display-octave></unpitched>",
+    )
+    score = parse_score(_score_file(tmp_path, [
+        _two_voices(), unpitched, _chord("1", "GE") + _BACKUP + _note("C", "2"),
+    ]))
+    event, = [note for note in score["parts"][0]["notes"] if note["measure_number"] == 2]
+    assert event["pitch_midi"] is None and event["voice"] == "1"
+    sheet = _sheet(score)
+    assert not sheet.issues and len(sheet.lanes) == 3
