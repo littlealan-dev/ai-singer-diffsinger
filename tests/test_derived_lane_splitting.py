@@ -673,9 +673,11 @@ def _bounds_plan(kind: str, case: int) -> dict:
     [
         (1, "turns", "ready", [2, 2]),
         (2, "mixed", "ready", [3, 1, 2]),
-        (3, "mixed", "ready", [3, 2]),
+        # A voice's hidden rest is not written, so it doesn't stop a lane from singing the chord
+        # note its plan gives it there (cases 3 and 5): every written note is sung.
+        (3, "mixed", "ready", [3, 3]),
         (4, "chord_turns", "ready", [2, 2, 2, 2]),
-        (5, "chord_turns", "ready", [2, 2]),
+        (5, "chord_turns", "ready", [4, 4]),
         (6, "turns", "action_required", None),
         (7, "solo", "action_required", None),
         (8, "solo_chord", "action_required", None),

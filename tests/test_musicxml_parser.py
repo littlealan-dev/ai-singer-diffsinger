@@ -482,8 +482,8 @@ class MusicXmlParserTests(unittest.TestCase):
         # voice 2 (the stray rest), which made one sung line look like two.
         self.assertEqual(voices[(2, False)], "1")
         self.assertEqual(voices[(2, True)], "2")
-        self.assertIsNone(voices[(1, False)])
-        self.assertIsNone(voices[(3, False)])
+        self.assertEqual(voices[(1, False)], "1")
+        self.assertEqual(voices[(3, False)], "1")
 
     def test_note_under_another_voices_held_syllable_extends_it(self) -> None:
         def note(step: str, octave: int, duration: int, voice: str, kind: str, lyric: str = "") -> str:

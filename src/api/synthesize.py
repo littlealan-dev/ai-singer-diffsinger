@@ -40,6 +40,7 @@ from src.api.voicebank_cache import (
 from src.api.timing_errors import InfeasibleAnchorError
 from src.phonemizer.phonemizer import Phonemizer, UnsupportedLyricTokenError
 from src.mcp.logging_utils import get_logger, summarize_payload
+from src.musicxml.hidden_notation import visible_notes
 
 logger = get_logger(__name__)
 
@@ -91,7 +92,7 @@ def _estimated_score_duration_seconds(score: Dict[str, Any]) -> float:
     for part in score.get("parts") or []:
         if not isinstance(part, dict):
             continue
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             if not isinstance(note, dict):
                 continue
             try:
@@ -1662,7 +1663,7 @@ def align_phonemes_to_notes(
     if not score.get("parts"):
         raise ValueError("Score has no parts")
     part = score["parts"][part_index]
-    notes = part.get("notes", [])
+    notes = visible_notes(part.get("notes"))
     tempos = score.get("tempos", [{"offset_beats": 0.0, "bpm": 120.0}])
     if not notes:
         raise ValueError("Part has no notes")

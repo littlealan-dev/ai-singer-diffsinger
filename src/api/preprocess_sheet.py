@@ -32,6 +32,7 @@ from src.api.voice_parts import (
     _voice_key,
     sheet_lane_counts,
 )
+from src.musicxml.hidden_notation import visible_notes
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,8 @@ class MeasureSignature:
     density: int
     lanes: tuple[tuple[str, bool], ...]
     annotation: str | None
+    staff_line_voice: str | None = None
+    resting_voice_parts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -149,7 +152,7 @@ def staff_lyric_lines(score: dict) -> dict[tuple[int, str], StaffLyricLine]:
     collected: dict[tuple[int, str], dict[tuple[int, float], list[tuple[str, str]]]] = {}
     for part_index, part in enumerate(score.get("parts") or []):
         voice_part_ids: dict[str, str] | None = None
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             text = _word_text(note) if _is_countable_sung_note(note) else None
             if text is None:
                 continue
@@ -224,7 +227,7 @@ def staff_bar_kinds(
         str(vp["voice_part_id"]): str(vp["source_voice_id"])
         for vp in _analyze_part_voice_parts(part, part_index)["voice_parts"]
     }
-    staff_notes = [note for note in part.get("notes") or []
+    staff_notes = [note for note in visible_notes(part.get("notes"))
                    if _is_countable_sung_note(note) and _staff_scope_key(note) == staff]
     words_by_bar: dict[int, dict[tuple[int, float], list[tuple[str, str]]]] = {}
     for beat, entries in line.words.items():
@@ -280,11 +283,11 @@ def lyric_bar_cases(
     if voice is None or (part_index, staff) not in lines:
         return {}
     line = lines[(part_index, staff)]
-    notes = sorted((note for note in part.get("notes") or []
+    notes = sorted((note for note in visible_notes(part.get("notes"))
                     if _is_countable_sung_note(note)
                     and _voice_key(note.get("voice")) == voice
                     and _staff_scope_key(note) == staff), key=_beat)
-    all_notes = [note for note in part.get("notes") or []
+    all_notes = [note for note in visible_notes(part.get("notes"))
                  if _is_countable_sung_note(note) and _staff_scope_key(note) == staff]
     notes_by_bar: dict[int, list[dict]] = {}
     for note in notes:
@@ -348,7 +351,7 @@ def note_staffs_by_measure(score: dict) -> dict[tuple[int, str], dict[int, set[t
     index: dict[tuple[int, str], dict[int, set[tuple[int, str]]]] = {}
     for part_index, part in enumerate(score.get("parts") or []):
         voice_part_ids = _voice_part_ids(part, part_index)
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             voice_part_id = voice_part_ids.get(_voice_key(note.get("voice")))
             if voice_part_id is None or not _is_countable_sung_note(note):
                 continue
@@ -480,6 +483,18 @@ def _segments(
 ) -> list[Segment]:
     density = _staff_scope_measure_max_simultaneous_notes(score, part_index=part_index, staff_scope=scope)
     source_voice = {vp["voice_part_id"]: str(vp["source_voice_id"]) for vp in voice_parts}
+    written_by_bar: dict[int, set[str]] = {}
+    rests_by_bar: dict[int, set[str]] = {}
+    for event in visible_notes(part.get("notes")):
+        if _staff_scope_key(event) != scope:
+            continue
+        bar = int(event.get("measure_number") or 0)
+        voice = _voice_key(event.get("voice"))
+        if voice != "_default":
+            written_by_bar.setdefault(bar, set()).add(voice)
+            if event.get("is_rest"):
+                rests_by_bar.setdefault(bar, set()).add(voice)
+
     source_counts: dict[tuple[str, int, float], int] = {}
     for note in scope_notes:
         measure = int(note.get("measure_number") or 0)
@@ -507,10 +522,20 @@ def _segments(
         for lane, ordinal in zip(lanes, lane_ordinals):
             native = max_source_density.get((source_voice[lane.source_voice_part_id], measure), 0) > ordinal
             lane_facts.append((lane.lane_id, native))
+        bar_density = density.get(measure, 0)
+        written = written_by_bar.get(measure, set())
+        staff_line = next(iter(written)) if len(written) == 1 else None
+        if bar_density == 1 and ("_default", measure) in max_source_density:
+            staff_line = "_default"
         signature = MeasureSignature(
-            density=density.get(measure, 0),
+            density=bar_density,
             lanes=tuple(lane_facts),
             annotation=annotations.get(measure),
+            staff_line_voice=staff_line,
+            resting_voice_parts=tuple(
+                voice_part_id for voice_part_id, voice in source_voice.items()
+                if voice in rests_by_bar.get(measure, ()) and (voice, measure) not in max_source_density
+            ),
         )
         if previous is not None and (signature != previous or measure in cuts):
             result.append(Segment(part_index, scope, run_start, measure - 1, previous))
@@ -533,7 +558,7 @@ def _eligible_lyric_sources(score: dict) -> list[dict]:
             if lyric_count <= 0:
                 continue
             voice = str(voice_part["source_voice_id"])
-            notes = [note for note in part.get("notes") or []
+            notes = [note for note in visible_notes(part.get("notes"))
                      if _is_countable_sung_note(note)
                      and _voice_key(note.get("voice")) == voice]
             generated_count = sum(
@@ -585,7 +610,7 @@ def build_sheet_skeleton(
     existing_slots = _existing_lane_slots(score)
     source_slots: dict[str, int] = {}
     notes_by_scope: dict[str, list[dict]] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         if _is_countable_sung_note(note):
             notes_by_scope.setdefault(_staff_scope_key(note), []).append(note)
 
@@ -666,7 +691,7 @@ def build_sheet_skeleton(
 
 def _notes_in_range(part: dict, voice: str, start: int, end: int) -> list[dict]:
     return [
-        note for note in part.get("notes") or []
+        note for note in visible_notes(part.get("notes"))
         if _is_countable_sung_note(note)
         and _voice_key(note.get("voice")) == voice
         and start <= int(note.get("measure_number") or 0) <= end
@@ -824,7 +849,7 @@ def _staff_option_word_notes(
     part = score["parts"][part_index]
     voice_ids = _voice_part_ids(part, part_index)
     words: dict[tuple[int, float], dict] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         bar = int(note.get("measure_number") or 0)
         if (not segment.start_measure <= bar <= segment.end_measure
                 or _staff_scope_key(note) != staff
@@ -855,7 +880,7 @@ def _lyric_options(
             _is_countable_sung_note(note) and _staff_scope_key(note) == staff
             and segment.start_measure <= int(note.get("measure_number") or 0) <= segment.end_measure
             and _is_generated_solfege_lyric(note)
-            for note in part.get("notes") or []
+            for note in visible_notes(part.get("notes"))
         ):
             continue
         kinds = {bar: kind for bar, kind in staff_bar_kinds(score, lines, part_index, staff).items()
@@ -881,7 +906,7 @@ def _lyric_options(
             )
             if not word_notes:
                 continue
-            source_notes = [note for note in part.get("notes") or []
+            source_notes = [note for note in visible_notes(part.get("notes"))
                             if _is_countable_sung_note(note) and _staff_scope_key(note) == staff
                             and segment.start_measure <= int(note.get("measure_number") or 0) <= segment.end_measure
                             and (selected_voice is None
@@ -953,7 +978,7 @@ def _lyric_line_options(
         part = score["parts"][part_index]
         voice_part_ids = _voice_part_ids(part, part_index)
         clashes = clash_bars(lines[(part_index, scope)])
-        for note in part.get("notes") or []:
+        for note in visible_notes(part.get("notes")):
             if (not _is_countable_sung_note(note) or _staff_scope_key(note) != scope
                     or not segment.start_measure <= int(note.get("measure_number") or 0) <= segment.end_measure
                     or int(note.get("measure_number") or 0) not in clashes
@@ -1013,7 +1038,7 @@ def _target_notes(score: dict, lane: Lane, segment: Segment) -> list[dict]:
 
 
 def _shared_notes_in_scope(score: dict, lane: Lane) -> bool:
-    notes = [note for note in score["parts"][lane.part_index].get("notes") or []
+    notes = [note for note in visible_notes(score["parts"][lane.part_index].get("notes"))
              if _is_countable_sung_note(note) and _staff_scope_key(note) == lane.scope_key]
     voices_by_signature: dict[tuple, set[str]] = {}
     for note in notes:
@@ -1057,7 +1082,8 @@ def _voice_assignment_options(
 ) -> tuple[tuple[Option, ...] | None, dict, str | None]:
     """Assign chord coverage jointly, then rank every final source group."""
     local = [{**source, "notes": [note for note in source["notes"]
-                                  if _staff_scope_key(note) == segment.scope_key]}
+                                  if _staff_scope_key(note) == segment.scope_key
+                                  and note.get("pitch_midi") is not None]}
              for source in candidates
              if source["part_index"] == segment.part_index and segment.scope_key in source["scopes"]]
     needs: dict[str, int] = {}
@@ -1091,7 +1117,8 @@ def _voice_assignment_options(
     native_counts: dict[str, int] = {}
     for lane in lanes:
         notes = _lane_own_notes(whole_part, lane, source_voice)
-        heights[lane.lane_id] = median(float(note["pitch_midi"]) for note in notes) if notes else None
+        pitches = [float(note["pitch_midi"]) for note in notes if note.get("pitch_midi") is not None]
+        heights[lane.lane_id] = median(pitches) if pitches else None
         native_counts[lane.lane_id] = sum(
             segment.start_measure <= int(note["measure_number"]) <= segment.end_measure
             for note in notes
@@ -1215,7 +1242,7 @@ def _lane_own_notes(
     part: dict, lane: Lane, source_voice: dict[str, str], *, rests: bool = False,
 ) -> list[dict]:
     """What the score writes in the lane's own voice on its staff: sung notes, or its rests."""
-    return [note for note in part.get("notes") or []
+    return [note for note in visible_notes(part.get("notes"))
             if (bool(note.get("is_rest")) if rests else _is_countable_sung_note(note))
             and _staff_scope_key(note) == lane.scope_key
             and _voice_key(note.get("voice")) == source_voice[lane.source_voice_part_id]]
@@ -1267,7 +1294,8 @@ def _pitch_order_when_clear(
     window = range(segment.start_measure - 1, segment.end_measure + 2)
     own = [[(*_sounding(note), float(note["pitch_midi"]))
             for note in _lane_own_notes(part, lane, source_voice)
-            if int(note.get("measure_number") or 0) in window] for lane in ordered]
+            if note.get("pitch_midi") is not None
+            and int(note.get("measure_number") or 0) in window] for lane in ordered]
     for upper_index, upper in enumerate(own):
         for lower in own[upper_index + 1:]:
             if any(low_start < up_end and up_start < low_end and low_pitch > up_pitch
@@ -1281,7 +1309,7 @@ def _bar_lengths(part: dict) -> dict[int, float]:
     """Each bar's length in beats, from where the part's notes and rests put it."""
     starts: dict[int, float] = {}
     ends: dict[int, float] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         measure = int(note.get("measure_number") or 0)
         start, end = _sounding(note)
         starts[measure] = min(starts.get(measure, start), start)
@@ -1372,14 +1400,15 @@ def _greedy_when_clear(
 
 
 def _separate_voice_assignment(
-    score: dict, segment: Segment, lanes: list[Lane], candidates: list[dict],
+    segment: Segment, lanes: list[Lane], candidates: list[dict], untagged_id: str | None,
 ) -> tuple[Option, ...]:
     """Give each sounding voice only its own lanes, in pitch order."""
     local = {(source["part_index"], source["voice_part_id"]): source
              for source in candidates if source["part_index"] == segment.part_index
              and segment.scope_key in source["scopes"]}
-    default_id = _voice_part_ids(score["parts"][segment.part_index], segment.part_index).get("_default")
-    default = local.get((segment.part_index, default_id)) if default_id else None
+    # Written voices already have their own lanes in this layout. Only
+    # genuinely untagged music can have notes without an owning lane.
+    default = local.get((segment.part_index, untagged_id))
     default_peak = _peak_onset_size(
         note for note in default["notes"] if _staff_scope_key(note) == segment.scope_key
     ) if default is not None else 0
@@ -1436,7 +1465,7 @@ def _lane_layout_evidence(score: dict, part_index: int, scope: str, peak: int,
     part = score["parts"][part_index]
     ids = _voice_part_ids(part, part_index)
     by_voice: dict[str, list[dict]] = {}
-    for note in part.get("notes") or []:
+    for note in visible_notes(part.get("notes")):
         if _is_countable_sung_note(note) and _staff_scope_key(note) == scope:
             voice = _voice_key(note.get("voice"))
             if voice != "_default":
@@ -1553,6 +1582,7 @@ def build_sheet(
     staff_index = note_staffs_by_measure(score)
     case_cache: dict[tuple[int, str, str, str | None], dict[int, LyricBarCase]] = {}
     one_line_segments: dict[str, list[Segment]] = {}
+    voice_part_ids = _voice_part_ids(score["parts"][sheet.target_part_index], sheet.target_part_index)
     for segment in sheet.segments:
         lanes = [lane for lane in sheet.lanes
                  if lane.part_index == segment.part_index and lane.scope_key == segment.scope_key]
@@ -1560,13 +1590,14 @@ def build_sheet(
             continue
         separate = layouts.get((segment.part_index, segment.scope_key)) == "separate"
         candidates = _source_candidates(score, segment, derived_indices)
-        staff_line_id = _voice_part_ids(score["parts"][segment.part_index], segment.part_index).get("_default")
+        staff_line_voice = segment.signature.staff_line_voice
+        staff_line_id = voice_part_ids.get(staff_line_voice) if staff_line_voice is not None else None
         top_rank = min(lane.default_rank for lane in lanes)
         segment_slots: list[Slot] = []
         segment_one_line: list[str] = []
         freeform_reason: str | None = None
         if separate:
-            assignment = _separate_voice_assignment(score, segment, lanes, candidates)
+            assignment = _separate_voice_assignment(segment, lanes, candidates, voice_part_ids.get("_default"))
             assignment_evidence = {}
         else:
             assignment, assignment_evidence, freeform_reason = _voice_assignment_options(
@@ -1601,9 +1632,10 @@ def build_sheet(
             assigned_ref = (assignment[0].fields["melody_source_by_lane"].get(lane.lane_id)
                             if separate else None)
             staff_line = {"part_index": lane.part_index, "voice_part_id": staff_line_id}
-            # A one-line bar: the staff writes single notes outside any voice, for every lane.
+            written_rest = lane.source_voice_part_id in segment.signature.resting_voice_parts
+            # A lane can share the only written line if it has no music of its own here.
             one_line = (
-                assignment is None and not native and segment.signature.density == 1
+                assignment is None and not native and not written_rest
                 and staff_line_id is not None and staff_line_id != lane.source_voice_part_id
                 and any(source["part_index"] == lane.part_index and source["voice_part_id"] == staff_line_id
                         and lane.scope_key in source["scopes"] for source in candidates)
@@ -1626,7 +1658,7 @@ def build_sheet(
                 and bool(own_onsets) and max(own_onsets.values()) == 1
             )
             if assignment is None:
-                melody = _melody_options(lane, candidates)
+                melody = () if written_rest else _melody_options(lane, candidates)
                 own = tuple(option for option in melody if option.fields["melody_source"] == {
                     "part_index": lane.part_index, "voice_part_id": lane.source_voice_part_id,
                 })

@@ -246,7 +246,7 @@ def _no_word_two_part_score(tmp_path):
         + '<backup><duration>4</duration></backup>'
         + _rest(voice="2") + _note("E", voice="2", duration=2, lyric=None)
         + '</measure><measure number="2">'
-        + _rest(voice="2", duration=4) + '<backup><duration>4</duration></backup>'
+        + _rest(voice="3", duration=4) + '<backup><duration>4</duration></backup>'
         + _note("A", voice="1", lyric=None) + '</measure></part>'
     )
     guide = (
@@ -808,7 +808,7 @@ def test_leftover_silent_lane_joins_chord_with_distinct_rank_and_fallback(tmp_pa
         _note(step, voice=voice) for step, voice in (("G", "2"), ("B", "3"), ("D", "4"))
     )
     score = _single_staff_score(tmp_path, [
-        _note("C", voice="1") + _note("E", voice="1", chord=True, lyric=None), second,
+        _note("C") + _note("E", chord=True, lyric=None), second,
     ])
     original = deepcopy(score)
     context = {"target": {"part_id": score["parts"][0]["part_id"]}}
@@ -1007,8 +1007,10 @@ def test_lyric_donor_staff_is_fixed_and_no_extension_policy():
     tenor["lyric"] = "one"
     # A lane with its own notes sings them; the silent alto bar copies a voice.
     _silence_voice_in_bar(score, 0, "2", 1)
-    sheet = build_sheet(score, {"target": {"part_id": "P1-Staff1"}})
+    context = {"target": {"part_id": "P1-Staff1"}}
+    sheet = build_sheet(score, context)
     alto_id = next(lane.lane_id for lane in sheet.lanes if lane.source_voice_part_id == "voice part 2")
+    sheet = build_sheet(score, context, reopen={alto_id: [(1, 1)]})
     donors = [option for slot_id, option in sheet.fixed.items()
               if slot_id.startswith(alto_id + "|") and slot_id.endswith("|lyric_source")]
     assert donors
@@ -1047,9 +1049,11 @@ def test_same_part_other_staff_is_fixed_without_voice_flags():
     _silence_voice_in_bar(score, 0, "2", 1)
     voice_part_by_voice = {vp["source_voice_id"]: vp["voice_part_id"]
                            for vp in _analyze_part_voice_parts(combined, 0)["voice_parts"]}
-    sheet = build_sheet(score, {"target": {"part_id": "P1-Combined"}})
+    context = {"target": {"part_id": "P1-Combined"}}
+    sheet = build_sheet(score, context)
     alto_id = next(lane.lane_id for lane in sheet.lanes
                    if lane.source_voice_part_id == voice_part_by_voice["2"])
+    sheet = build_sheet(score, context, reopen={alto_id: [(1, 1)]})
     donors = [option for slot_id, option in sheet.fixed.items()
               if slot_id.startswith(alto_id + "|") and slot_id.endswith("lyric_source")]
     assert len(donors) == 1
