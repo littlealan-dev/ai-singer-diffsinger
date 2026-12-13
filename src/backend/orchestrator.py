@@ -8377,9 +8377,7 @@ class Orchestrator:
         self,
         synth_args: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Drop voice_color when it is not valid for the selected voicebank."""
-        if "voice_color" not in synth_args:
-            return synth_args
+        """Use the voicebank default for omitted or invalid voice colors."""
 
         raw_voicebank = synth_args.get("voicebank")
         voicebank_id = str(raw_voicebank).strip() if raw_voicebank is not None else ""
@@ -8395,7 +8393,8 @@ class Orchestrator:
             for entry in await self._get_voicebank_details()
             if isinstance(entry, dict) and entry.get("id")
         }
-        voice_colors = details_by_id.get(voicebank_id, {}).get("voice_colors")
+        details = details_by_id.get(voicebank_id, {})
+        voice_colors = details.get("voice_colors")
         valid_styles = {
             str(entry.get("name")).strip()
             for entry in voice_colors
@@ -8408,12 +8407,18 @@ class Orchestrator:
 
         updated = dict(synth_args)
         updated.pop("voice_color", None)
-        self._logger.warning(
-            "synthesize_voice_color_dropped voicebank=%s requested=%s reason=%s",
-            voicebank_id,
-            requested_style,
-            "no_voice_colors" if not valid_styles else "invalid_voice_color",
-        )
+        default_style = details.get("default_voice_color")
+        has_default = isinstance(default_style, str) and default_style in valid_styles
+        if has_default:
+            updated["voice_color"] = default_style
+        if requested_style:
+            self._logger.warning(
+                "synthesize_voice_color_dropped voicebank=%s requested=%s reason=%s%s",
+                voicebank_id,
+                requested_style,
+                "no_voice_colors" if not valid_styles else "invalid_voice_color",
+                f" replaced_with={default_style}" if has_default else "",
+            )
         return updated
 
     async def _get_voicebank_details(self) -> List[Dict[str, Any]]:

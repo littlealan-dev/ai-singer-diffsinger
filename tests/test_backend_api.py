@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
@@ -9049,6 +9050,85 @@ def test_chat_recommended_voicebank_keeps_llm_choice(client):
     _wait_for_progress(test_client, payload["progress_url"])
     assert synth_calls
     assert synth_calls[-1]["voicebank"] == "Dummy"
+
+
+@pytest.mark.parametrize(
+    ("colors", "default", "request_args", "expected", "warning"),
+    [
+        ([], None, {}, {}, None),
+        ([], None, {"voice_color": "X"}, {}, "reason=no_voice_colors"),
+        (["01", "03", "07"], "03", {}, {"voice_color": "03"}, None),
+        (["01", "03", "07"], "03", {"voice_color": ""}, {"voice_color": "03"}, None),
+        (["01", "03", "07"], "03", {"voice_color": None}, {"voice_color": "03"}, None),
+        (["01", "03", "07"], "03", {"voice_color": "03"}, {"voice_color": "03"}, None),
+        (["01", "03", "07"], "03", {"voice_color": "01"}, {"voice_color": "01"}, None),
+        (
+            ["01", "03", "07"],
+            "03",
+            {"voice_color": "bad"},
+            {"voice_color": "03"},
+            "reason=invalid_voice_color replaced_with=03",
+        ),
+        (["01", "03"], None, {}, {}, None),
+        (["01", "03"], "missing", {}, {}, None),
+        (["01", "03"], None, {"voice_color": "bad"}, {}, "reason=invalid_voice_color"),
+        (["01", "03"], "missing", {"voice_color": "bad"}, {}, "reason=invalid_voice_color"),
+    ],
+)
+def test_normalize_synthesize_voice_color(
+    client, monkeypatch, caplog, colors, default, request_args, expected, warning
+):
+    _, app = client
+    orchestrator = app.state.orchestrator
+    details = {
+        "id": "TestBank",
+        "voice_colors": [{"name": color} for color in colors],
+        "default_voice_color": default,
+    }
+    monkeypatch.setattr(orchestrator, "_get_voicebank_details", AsyncMock(return_value=[details]))
+
+    with caplog.at_level(logging.WARNING):
+        normalized = asyncio.run(
+            orchestrator._normalize_synthesize_voice_color({"voicebank": "TestBank", **request_args})
+        )
+
+    assert normalized == {"voicebank": "TestBank", **expected}
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("synthesize_voice_color_dropped ")
+    ]
+    expected_warnings = (
+        [f"synthesize_voice_color_dropped voicebank=TestBank requested={request_args['voice_color']} {warning}"]
+        if warning
+        else []
+    )
+    assert warnings == expected_warnings
+
+
+def test_default_voice_color_binds_same_quote(client, monkeypatch):
+    from src.backend.credits import canonical_render_choices_hash
+
+    _, app = client
+    orchestrator = app.state.orchestrator
+    details = {
+        "id": "TestBank",
+        "voice_colors": [{"name": "01: Default"}, {"name": "03: Solid"}],
+        "default_voice_color": "03: Solid",
+    }
+    monkeypatch.setattr(orchestrator, "_get_voicebank_details", AsyncMock(return_value=[details]))
+    quote_args = asyncio.run(
+        orchestrator._normalize_synthesize_voice_color({"voicebank": "TestBank"})
+    )
+    synthesis_args = asyncio.run(
+        orchestrator._normalize_synthesize_voice_color(
+            {"voicebank": "TestBank", "voice_color": "03: Solid"}
+        )
+    )
+
+    quote_choices = orchestrator._synthesis_render_choices(quote_args, expand_repeats=False)
+    synthesis_choices = orchestrator._synthesis_render_choices(synthesis_args, expand_repeats=False)
+    assert canonical_render_choices_hash(quote_choices) == canonical_render_choices_hash(synthesis_choices)
 
 
 @pytest.mark.skip(reason=_STALE_LLM_STUB_SKIP)

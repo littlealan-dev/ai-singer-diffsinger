@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from src.api import inference
+from src.api.voicebank import get_voicebank_info, resolve_default_voice_color
 from src.api import voicebank_cache
 from src.mcp import handlers
 from src.pipeline import Pipeline, PitchContext
@@ -36,6 +37,60 @@ def _write_manifest(path, pitch_expression=1.0, *, include_expression=True):
         ),
         encoding="utf-8",
     )
+
+
+@pytest.fixture
+def voicebank_with_colors(tmp_path, monkeypatch):
+    manifest_path = tmp_path / "manifest.json"
+    voicebank = tmp_path / "TestBank"
+    voicebank.mkdir()
+    (voicebank / "character.yaml").write_text(
+        'subbanks:\n  - color: "01: Default"\n  - color: "03: Solid"\n',
+        encoding="utf-8",
+    )
+    (voicebank / "dsconfig.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("VOICEBANK_MANIFEST_PATH", str(manifest_path))
+    return voicebank, manifest_path
+
+
+@pytest.mark.parametrize(
+    ("bank_id", "configured", "expected"),
+    [
+        ("TestBank", "03: Solid", "03: Solid"),
+        ("TestBank", "09: Missing", "01: Default"),
+        ("OtherBank", "03: Solid", "01: Default"),
+    ],
+)
+def test_resolve_default_voice_color_prefers_available_manifest_default(
+    voicebank_with_colors, bank_id, configured, expected
+):
+    voicebank, manifest = voicebank_with_colors
+    _write_color_manifest(manifest, bank_id, configured)
+    assert resolve_default_voice_color(voicebank) == expected
+
+
+def _write_color_manifest(path, bank_id, configured):
+    _write_manifest(path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["voicebanks"][0].update(id=bank_id, default_voice_color=configured)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_resolve_default_voice_color_requires_local_subbanks(voicebank_with_colors):
+    voicebank, manifest = voicebank_with_colors
+    _write_color_manifest(manifest, "TestBank", "03: Solid")
+    nested = voicebank / "dsmain"
+    nested.mkdir()
+    assert resolve_default_voice_color(nested) is None
+
+    (voicebank / "character.yaml").write_text("subbanks: []\n", encoding="utf-8")
+    assert resolve_default_voice_color(voicebank) is None
+
+
+def test_get_voicebank_info_path_uses_manifest_default_voice_color(voicebank_with_colors):
+    voicebank, manifest = voicebank_with_colors
+    _write_color_manifest(manifest, "TestBank", "03: Solid")
+    assert get_voicebank_info(voicebank)["default_voice_color"] == "03: Solid"
 
 
 def test_manifest_pitch_expression_resolves_from_nested_path(tmp_path, monkeypatch):
