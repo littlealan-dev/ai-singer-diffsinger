@@ -8,6 +8,7 @@ from src.api.preprocess_sheet import (
     Lane, Option, Segment, Sheet, StaffLyricLine, clash_bars, line_voice_for_staff, melody_line_staffs,
     note_staffs_by_measure, staff_lyric_lines, staff_bar_kinds, lyric_bar_cases,
 )
+from src.api.voice_parts import _get_measure_span
 
 
 class AssemblyError(ValueError):
@@ -377,8 +378,9 @@ def assemble_plan(
             )
         if not per_measure:
             raise AssemblyError(f"No measures for {lane.lane_id}")
+        first_bar, _ = _get_measure_span(score["parts"][lane.part_index].get("notes") or [])
         measure_numbers = sorted(per_measure)
-        if measure_numbers != list(range(1, measure_numbers[-1] + 1)):
+        if measure_numbers != list(range(first_bar, measure_numbers[-1] + 1)):
             raise AssemblyError(f"Gap in target span for {lane.lane_id}")
         sections = run_length_merge(per_measure)
         if expand(sections) != per_measure:

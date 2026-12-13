@@ -31,6 +31,7 @@ from src.backend.orchestrator import (
 from tests.test_backend_api import (  # noqa: F401 - pytest fixture
     _create_session, _preprocess_plan_response, _upload_score, client,
 )
+from tests.test_preprocess_assembler import _satb_excerpt_score
 from tests.test_preprocess_chooser import _chord_beside_a_line, _two_staff_part
 from tests.test_preprocess_sheet import (
     SATB, _chord_score, _note, _rest, _single_staff_score, _too_many_chord_claims,
@@ -348,6 +349,20 @@ def test_v2_job_asks_only_the_chooser_in_parallel_and_executes_the_assembled_pla
     expected = assembler.assemble_plan(sheet, assembler.first_option_choices(sheet), score=score)
     assert len(executed) == 1
     assert executed[0]["request"]["plan"] == expected
+
+
+def test_v2_job_prepares_a_part_whose_bars_start_at_33(client, monkeypatch, tmp_path):
+    score = _satb_excerpt_score(tmp_path)
+    context = {"target": {"part_id": score["parts"][0]["part_id"]}}
+    _, executed, run = _job(client, monkeypatch, planner="v2", llm=FakeLlm())
+
+    job = run(score, context)
+
+    assert job["status"] == "completed", job
+    assert len(executed) == 1
+    targets = executed[0]["request"]["plan"]["targets"]
+    assert targets
+    assert all(target["sections"][0]["start_measure"] == 33 for target in targets)
 
 
 def _with_budget(calls):
