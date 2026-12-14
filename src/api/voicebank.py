@@ -71,11 +71,23 @@ def _resolve_default_voice_color(voice_colors: List[Dict[str, str]]) -> Optional
     return voice_colors[0].get("name")
 
 
+def _default_voice_color_for(
+    voice_colors: List[Dict[str, str]], manifest_default: Optional[str]
+) -> Optional[str]:
+    """Prefer the manifest default when it is an available subbank color."""
+    if manifest_default and any(color["name"] == manifest_default for color in voice_colors):
+        return manifest_default
+    return _resolve_default_voice_color(voice_colors)
+
+
 def resolve_default_voice_color(voicebank: Union[str, Path]) -> Optional[str]:
     """Resolve the default voice color name from a voicebank directory."""
-    path = Path(voicebank)
-    voice_colors = _extract_voice_colors(path)
-    return _resolve_default_voice_color(voice_colors)
+    voice_colors = _extract_voice_colors(Path(voicebank))
+    if not voice_colors:
+        return None
+    voicebank_id = resolve_manifest_voicebank_id(voicebank)
+    metadata = get_manifest_voicebank_metadata(voicebank_id) if voicebank_id else {}
+    return _default_voice_color_for(voice_colors, metadata.get("default_voice_color"))
 
 
 def resolve_voice_color_suffix(
@@ -411,7 +423,6 @@ def get_voicebank_info(voicebank: Union[str, Path]) -> Dict[str, Any]:
             pass
 
     voice_colors = _extract_voice_colors(path)
-    default_voice_color = _resolve_default_voice_color(voice_colors)
     manifest_voicebank_id = resolve_manifest_voicebank_id(voicebank)
     manifest_metadata = (
         get_manifest_voicebank_metadata(manifest_voicebank_id)
@@ -419,6 +430,9 @@ def get_voicebank_info(voicebank: Union[str, Path]) -> Dict[str, Any]:
         else {}
     )
 
+    default_voice_color = _default_voice_color_for(
+        voice_colors, manifest_metadata.get("default_voice_color")
+    )
     result = {
         "name": name,
         "path": str(path.resolve()),
