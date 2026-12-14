@@ -313,6 +313,9 @@ class SingAllRunner:
             return state
         summary = snapshot.get("score_summary") or {}
         voices = await self.orchestrator._get_voicebank_details()
+        score = await self.orchestrator._sessions.score_with_snapshot_musicxml(
+            job["sessionId"], snapshot
+        )
         facts = quote_facts(
             score, summary, voices, verse_number=job["choices"]["verse"],
             evidence_max_chars=self.orchestrator._settings.preprocess_chooser_evidence_max_chars,

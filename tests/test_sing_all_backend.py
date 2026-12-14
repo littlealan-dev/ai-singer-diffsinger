@@ -263,6 +263,9 @@ def _start_route(monkeypatch, *, changed=False, reserve_status="reserved",
         return snapshot
     async def voices():
         return [{"id": "voice_a", "languages": ["en"]}]
+    async def snapshot_score(session_id, passed_snapshot):
+        return passed_snapshot["current_score"]["score"]
+
     async def history(*args, **kwargs):
         events.append(("history", kwargs["sing_all_job_id"]))
     async def enqueue(job_id):
@@ -293,7 +296,8 @@ def _start_route(monkeypatch, *, changed=False, reserve_status="reserved",
     orchestrator = SimpleNamespace(_get_voicebank_details=voices,
                                    _enqueue_sing_all_reconcile=enqueue)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-        sessions=SimpleNamespace(append_history=history), orchestrator=orchestrator,
+        sessions=SimpleNamespace(append_history=history, score_with_snapshot_musicxml=snapshot_score),
+        orchestrator=orchestrator,
         settings=main.app.state.settings)))
     endpoint = next(route.endpoint for route in main.app.routes
                     if getattr(route, "path", None) == "/sing-all/jobs")

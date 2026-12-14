@@ -2,11 +2,17 @@
 
 import asyncio
 import json
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from src.api.score import parse_score
+from src.api.sing_all_estimate import quote_facts
+from src.api.voice_parts import LaneCounts
 from src.backend import main
+from src.backend.session import SessionMusicXmlUnavailableError
 from src.backend.sing_all_judgment import QuoteUnavailable, StyleUnavailable
 
 
@@ -34,7 +40,7 @@ class _Db:
         return _Snapshot(self.user)
 
 
-def _route(monkeypatch, *, user, rows, style_fails=False):
+def _route(monkeypatch, *, user, rows, style_fails=False, early_block=False):
     snapshot = {
         "song": {"id": "song-a"}, "score_id": "score-a",
         "current_score": {"score": {"parts": []}, "version": 1},
@@ -73,8 +79,13 @@ def _route(monkeypatch, *, user, rows, style_fails=False):
             raise StyleUnavailable("bad")
         return {"inputHash": "style-a", "controls": {}}
     monkeypatch.setattr(main, "style_judgment", style)
+    async def snapshot_score(song_id, passed_snapshot):
+        return passed_snapshot["current_score"]["score"]
+
+    sessions = object() if early_block else SimpleNamespace(
+        score_with_snapshot_musicxml=snapshot_score)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-        sessions=object(), orchestrator=_Orchestrator(), settings=main.app.state.settings)))
+        sessions=sessions, orchestrator=_Orchestrator(), settings=main.app.state.settings)))
     endpoint = next(route.endpoint for route in main.app.routes
                     if getattr(route, "path", None) == "/sing-all/quote")
     return endpoint, request, snapshot
@@ -88,7 +99,7 @@ def _row():
 
 def test_already_running_blocks_before_quote_or_model(monkeypatch):
     endpoint, request, _ = _route(
-        monkeypatch, user={"activeSingAllJobId": "job-a"}, rows=[_row()])
+        monkeypatch, user={"activeSingAllJobId": "job-a"}, rows=[_row()], early_block=True)
     monkeypatch.setattr(main, "load_sing_all_job", lambda job_id: {
         "jobId": job_id, "uid": "owner", "sessionId": "another-song", "status": "running"})
     monkeypatch.setattr(main, "quote_facts", lambda *args, **kwargs: pytest.fail("facts read"))
@@ -98,7 +109,7 @@ def test_already_running_blocks_before_quote_or_model(monkeypatch):
 
 
 def test_unsupported_language_blocks_without_model(monkeypatch):
-    endpoint, request, _ = _route(monkeypatch, user={}, rows=[_row()])
+    endpoint, request, _ = _route(monkeypatch, user={}, rows=[_row()], early_block=True)
     result = asyncio.run(endpoint(main.SingAllQuoteRequest(
         songId="song-a", choices={"language": "ja"}), request))
     assert result == {"blocked": "no_voice_for_language", "language": "ja",
@@ -317,3 +328,123 @@ def test_quote_one_model_call_then_cache_across_customise_and_score_change(monke
     snapshot["current_score"]["version"] = 2
     asyncio.run(endpoint(main.SingAllQuoteRequest(songId="song-a"), request))
     assert len(calls) == 2
+
+
+def test_quote_facts_receive_the_restored_snapshot_score(monkeypatch):
+    endpoint, request, snapshot = _route(monkeypatch, user={}, rows=[_row()])
+    payload = main.SingAllQuoteRequest(songId=snapshot["song"]["id"])
+    restored = {"parts": [], "source_musicxml_path": "/restored/quote.xml"}
+    restore = AsyncMock(return_value=restored)
+    request.app.state.sessions.score_with_snapshot_musicxml = restore
+    facts = Mock(wraps=main.quote_facts)
+    monkeypatch.setattr(main, "quote_facts", facts)
+
+    asyncio.run(endpoint(payload, request))
+
+    assert facts.call_args.args[0] is restored
+    restore.assert_awaited_once_with(payload.songId, snapshot)
+
+
+def test_quote_returns_409_before_judgment_when_restoration_fails(monkeypatch):
+    endpoint, request, snapshot = _route(monkeypatch, user={}, rows=[_row()])
+    error = SessionMusicXmlUnavailableError(SessionMusicXmlUnavailableError.user_message)
+    request.app.state.sessions.score_with_snapshot_musicxml = AsyncMock(side_effect=error)
+    judgment = AsyncMock(wraps=main.quote_judgment)
+    model = AsyncMock()
+    save_quote = Mock(wraps=main.save_quote)
+    save_judgment = Mock()
+    request.app.state.orchestrator._call_sing_all_quote = model
+    monkeypatch.setattr(main, "quote_judgment", judgment)
+    monkeypatch.setattr(main, "save_quote", save_quote)
+    monkeypatch.setattr(main, "save_judgment", save_judgment)
+
+    with pytest.raises(main.HTTPException) as exc:
+        asyncio.run(endpoint(main.SingAllQuoteRequest(songId=snapshot["song"]["id"]), request))
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == {"code": "session_score_unavailable", "message": str(error)}
+    judgment.assert_not_awaited()
+    model.assert_not_awaited()
+    save_quote.assert_not_called()
+    save_judgment.assert_not_called()
+
+
+def test_quote_reads_real_split_evidence_from_the_restored_file(monkeypatch, tmp_path):
+    endpoint, request, snapshot = _route(
+        monkeypatch, user={**_PAID, "credits": {"balance": 10}}, rows=[])
+    fixture = Path(__file__).parent / "fixtures" / "sa_chord_gaps_two_bars.xml"
+    score = parse_score(fixture)
+    snapshot["current_score"]["score"] = {
+        **score, "source_musicxml_path": str(tmp_path / "missing.xml")}
+    snapshot["score_summary"] = score["score_summary"]
+    request.app.state.sessions.score_with_snapshot_musicxml = AsyncMock(
+        return_value={**score, "source_musicxml_path": str(fixture)})
+    monkeypatch.setattr("src.api.sing_all_estimate.sheet_lane_counts",
+                        lambda *args, **kwargs: LaneCounts(peak=2, real_voices=2, most=4))
+    captured = []
+
+    def capture_facts(*args, **kwargs):
+        facts = quote_facts(*args, **kwargs)
+        captured.append(facts)
+        return facts
+
+    async def judgment(facts, *args, **kwargs):
+        staff = facts["open_staffs"][0]
+        return {
+            "inputHash": "hash-a", "layouts": {staff["key"]: "shared"},
+            "voices": {row["rowId"]: "voice_a" for row in staff["rows_if"]["shared"]},
+            "roles": {}, "sounds": {},
+        }
+
+    monkeypatch.setattr(main, "quote_facts", capture_facts)
+    monkeypatch.setattr(main, "quote_judgment", judgment)
+
+    result = asyncio.run(endpoint(main.SingAllQuoteRequest(songId=snapshot["song"]["id"]), request))
+
+    staffs = captured[0]["open_staffs"]
+    assert len(staffs) == 1
+    assert staffs[0]["evidence"]["score_xml"]
+    assert result["blocked"] is None
+    assert len(result["rows"]) == len(staffs[0]["rows_if"]["shared"])
+
+
+@pytest.mark.parametrize("restore_fails", [False, True], ids=["restored-score", "restore-error"])
+def test_start_uses_snapshot_musicxml_before_reserving(monkeypatch, restore_fails):
+    quote_route, request, snapshot = _route(
+        monkeypatch, user={**_PAID, "credits": {"balance": 10}}, rows=[_row()])
+    saved = {}
+    monkeypatch.setattr(main, "save_quote", lambda db, record: saved.update(
+        record, quoteId="quote-a") or saved)
+    monkeypatch.setattr(main, "input_hash", lambda *_: "hash-a")
+    asyncio.run(quote_route(main.SingAllQuoteRequest(songId=snapshot["song"]["id"]), request))
+
+    async def auth(request):
+        return saved["uid"], ""
+
+    monkeypatch.setattr(main, "_get_user_context_or_401", auth)
+    monkeypatch.setattr(main, "read_quote", lambda *args, **kwargs: saved)
+    reserve = Mock(return_value=SimpleNamespace(status="reserved"))
+    monkeypatch.setattr(main, "create_job_with_reservations", reserve)
+    request.app.state.orchestrator._enqueue_sing_all_reconcile = AsyncMock()
+    start_route = next(route.endpoint for route in main.app.routes
+                       if getattr(route, "path", None) == "/sing-all/jobs")
+    payload = main.SingAllJobRequest(quoteId=saved["quoteId"])
+    facts = Mock(wraps=main.quote_facts)
+    monkeypatch.setattr(main, "quote_facts", facts)
+    restored = {"parts": [], "source_musicxml_path": "/restored/start.xml"}
+    error = SessionMusicXmlUnavailableError(SessionMusicXmlUnavailableError.user_message)
+    restore = AsyncMock(return_value=restored, side_effect=error if restore_fails else None)
+    request.app.state.sessions.score_with_snapshot_musicxml = restore
+
+    if restore_fails:
+        with pytest.raises(main.HTTPException) as exc:
+            asyncio.run(start_route(payload, request))
+        assert exc.value.status_code == 409
+        assert exc.value.detail == {"code": "session_score_unavailable", "message": str(error)}
+        facts.assert_not_called()
+        reserve.assert_not_called()
+    else:
+        asyncio.run(start_route(payload, request))
+        assert facts.call_args.args[0] is restored
+        reserve.assert_called_once()
+    restore.assert_awaited_once_with(saved["sessionId"], snapshot)

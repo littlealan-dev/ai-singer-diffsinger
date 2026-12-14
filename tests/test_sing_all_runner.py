@@ -5,6 +5,7 @@ import shutil
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -431,3 +432,33 @@ def test_concurrent_reconcile_starts_one_solfege_transform(monkeypatch):
     assert len(transforms) == 1
     assert record["solfegePrepared"] is True
     assert record["stage"] == "singing"
+
+
+def test_reading_stage_uses_restored_snapshot_score_for_quote_facts(monkeypatch):
+    restored = {"source_musicxml_path": "/restored/runner.xml"}
+    restore = AsyncMock(return_value=restored)
+    voices = AsyncMock(return_value=[])
+    runner = sing_all_runner.SingAllRunner(SimpleNamespace(
+        _sessions=SimpleNamespace(score_with_snapshot_musicxml=restore),
+        _get_voicebank_details=voices,
+        _settings=SimpleNamespace(preprocess_chooser_evidence_max_chars=1000),
+    ))
+    facts = Mock(return_value={"rows": []})
+    monkeypatch.setattr(sing_all_runner, "quote_facts", facts)
+    snapshot = {"score_id": "score-a", "current_score": {"score": {"selected_verse_number": "1"}}}
+    job = _job([], choices={"verse": "1", "rows": []}, judgment={})
+
+    async def score_states():
+        for inactive_job in (job, {**job, "stage": "reading", "cancelRequested": True}):
+            state = await runner._score_state(inactive_job, snapshot)
+            assert state["verse"] == "1"
+            assert "rows" not in state
+        restore.assert_not_awaited()
+        facts.assert_not_called()
+        return await runner._score_state({**job, "stage": "reading"}, snapshot)
+
+    state = asyncio.run(score_states())
+
+    assert state["rows"] == []
+    assert facts.call_args.args[0] is restored
+    restore.assert_awaited_once_with(job["sessionId"], snapshot)
