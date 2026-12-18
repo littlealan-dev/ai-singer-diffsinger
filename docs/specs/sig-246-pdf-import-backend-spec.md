@@ -1,0 +1,726 @@
+# SIG-246 PDF import: backend (Fermata read, score repair agent, deployment)
+
+Status: draft, 2026-12-18. Linear: SIG-246.
+Companion: [sig-246-pdf-import-ui-spec.md](sig-246-pdf-import-ui-spec.md). The UI spec owns the UI–backend API
+contract (its §6). This spec implements that contract and everything behind it.
+
+This spec and the UI spec replace the SIG-244 draft (`docs/specs/sig-244-engraved-pdf-import-spec.md`, untracked in
+the main checkout, 2026-12-15). What carries over from it: the credit pattern (reserve, settle, release), the
+safety rules, and the telemetry. What changed since then:
+
+- **Page selection** is new, and the draft preview has gone.
+- **The repair runs in its own Cloud Run Job**, no longer in the preprocess worker.
+- **Validation** uses the re-engrave comparison against the PDF, sorted into P0, P1 and P2. The old structural
+  checks against Fermata's draft are gone.
+- **The agent's budget** is a dollar budget with a wrap-up step, replacing the old call and token caps.
+- **There is no "use the draft as is"** option (D2).
+
+## 1. Goal
+
+A user drops a digitally engraved PDF into the studio. Within about a second the backend:
+
+1. reads the PDF with Fermata, a free rule-based reader;
+2. returns each page's bars and Fermata's doubtful spots ("questions"), which the UI circles;
+3. quotes a fixed credit price for the pages the user ticks.
+
+When the user presses **Fix It**:
+
+1. a score repair agent (an LLM with a sandbox) makes the MusicXML match the PDF;
+2. our own code checks the result against the PDF;
+3. a file that passes becomes the Song's score, and only then is the user charged.
+
+## 2. What phase 0 established (scrap worktree `scrap-sig-246-phase0-poc-885c88`, `tmp/sig246/`)
+
+| Fact | Evidence |
+|---|---|
+| Fermata alone is a good, free start: 91–98% of checks right, about 1 s per read | SIG-244; 10-score benchmark b10 |
+| Fermata plus a Gemini 4 Neon agent reaches 99.8% over 10 scores, with 8 of them perfect | b10, then the b5 re-run, then b2e (`runs/*/REPORT.md`) |
+| Model cost is about $2 per score. It tracks Fermata's **unread staff-bars** (r 0.88), not the total staff-bars (r 0.13). Fitted cost: **$0.86 + $0.21 per page + $0.033 per unread staff-bar** | b10 report |
+| A per-job budget of 3× the fitted cost, with a $0.50 wrap-up reserve, was enough: every job stopped by itself at 30–62% of its budget | b5 re-run |
+| The Agent Platform custom container sandbox works: start in about 3 s from the warm pool, no internet, no credentials, about $0.03 per run | POC report |
+| The custom container sandbox is still **Preview** | Platform release notes (POC report §"Platform go/no-go") |
+| The P0/P1/P2 validation catches the real errors, but on scores it wasn't tuned on it raises false alarms and crashes once | `runs/b2e/VALIDATION_CHECKS.md`, `runs/b2e/heldout/REPORT.md` |
+
+## 3. Scope
+
+In:
+- `POST` a PDF into a Song; the Fermata read; page facts and questions for the UI; a quote for any set of pages.
+- Fix It: the credit reservation, the repair job, the agent, the sandbox, the validation, the commit to the Song,
+  settlement or release, Stop, Cancel, expiry, and the restore on reload.
+- A chat message written by the chat model when the job ends, and an email.
+- The **full-detail parsed score** (`FullScore`, §12): built here and used by this feature. Moving the existing
+  code onto it is a later story.
+- Telemetry, the daily report section, the flag and the allowlist.
+
+Out (separate stories):
+- Scanned or photographed PDFs (Fermata refuses them), and PDFs that Fermata refuses outright.
+- The "Doesn't match my PDF?" re-check after acceptance.
+- Reading the PDF in the browser (WASM) for an instant preview.
+- Moving synthesis and the performance planner onto `FullScore` (§12.4).
+
+## 4. Architecture
+
+```
+                      Google Cloud project sightsinger-app (us-east4)                  │  project gen-lang-client-0416786104
+                                                                                         │  (SIG-246 cost only, us-central1)
+ Browser ──HTTPS──► sightsinger-api  (Cloud Run service, CPU image)                       │
+   │                  ├─ /pdf-imports endpoints (C2)                                       │
+   │                  ├─ fermata CLI, run as a subprocess (C1) ── reads the PDF in ~1 s    │
+   │                  ├─ Firestore: pdfImports/{id}, quotes; GCS: source.pdf, review.json  │
+   │                  └─ on Fix It: reserve credits (C7), then start a job execution ──┐    │
+   │                                                                                    ▼    │
+   │                pdf-import-repair  (Cloud Run Job, one execution per Fix It)  (C3)   │
+   │                  ├─ fermata CLI: facts of the chosen pages (for C6)                  │
+   │                  ├─ agent loop: ADK + model adapter (C4) ────────────────────────────┼──► Gemini API
+   │                  │                                                                    │    (AI Studio key of this project)
+   │                  ├─ SandboxClient (C5) ──────────────────────────────────────────────┼──► Agent Platform sandbox
+   │                  │                                                                    │    (our image, no egress, no creds)
+   │                  ├─ validator P0/P1/P2 (C6), runs here, never in the sandbox          │
+   │                  ├─ settle or release credits (C7); commit the score; FullScore (C8)  │
+   │                  └─ chat message (chat model, main key) + Brevo email (C8)            │
+   └──polls GET /pdf-imports/{id} ◄── Firestore progress, heartbeat                        │
+```
+
+Two rules shape it:
+- **Untrusted code never runs where our credentials live.** The agent's commands run only in the sandbox. The job
+  only copies two kinds of file out (a PNG to look at, MusicXML to check), and parses both as untrusted input.
+- **Code decides success and the charge.** The validator (C6) is the only judge. The agent's own view never is.
+
+## 5. Components
+
+| # | Component | Where it runs | New code (proposed paths) |
+|---|---|---|---|
+| C1 | **Fermata CLI**: `fermata read` and `fermata facts` | API image and repair-job image as a binary; sandbox image too | `third_party/fermata-cli/` (Rust crate pinned to a copyist commit), `src/backend/pdf_import/fermata.py` (wrapper) |
+| C2 | **Import service**: endpoints, store, quote, page trimming | `sightsinger-api` | `src/backend/pdf_import/{api,store,quote,pages}.py` |
+| C3 | **Repair job**: runs one Fix It from start to end | Cloud Run Job `pdf-import-repair` | `src/backend/pdf_import/job.py`, `Dockerfile.pdf-import-job` |
+| C4 | **Agent**: ADK loop, tools, prompt, budget, model adapter | inside C3 | `src/backend/pdf_import/{agent,agent_model,budget}.py`, `src/backend/config/system_prompt_pdf_import_agent.txt` |
+| C5 | **Sandbox**: an interface plus the Agent Platform implementation, and the in-image runner | client in C3; runner in the sandbox | `src/backend/pdf_import/sandbox.py`, `docker/pdf-import-sandbox/{Dockerfile,runner.py}`, `scripts/setup_pdf_import_sandbox.py` |
+| C6 | **Validator**: P0, P1 and P2 against the PDF | inside C3 (the `check` tool and the submit gate) | `src/backend/pdf_import/validate/` (ported from the harness, §9) |
+| C7 | **Credits**: a fixed reservation, settlement and release | C2 reserves; C3 settles or releases | uses `credits.py` (§10) |
+| C8 | **Finish**: commit to the Song, `FullScore`, chat message, email | inside C3 | `commit_score_file` (shared with upload), `src/backend/pdf_import/finish.py` |
+| C9 | **FullScore**: the lossless parsed score | anywhere MusicXML is read | `src/musicxml/full_score.py` (§12) |
+
+### C1. Fermata CLI
+
+- **Source:** a small Rust crate, `third_party/fermata-cli`, depending on `fermata-music/copyist` at a **pinned git
+  commit** (Cargo git dependency). It grows out of the two local examples from phase 0 (`sig246_draft.rs`,
+  `sig246_facts.rs`). Licence MIT/Apache-2.0, credited in `CREDITS.md`.
+- **`fermata read SOURCE.pdf`** prints one JSON document to stdout:
+  - `refusal`: `null`, or `{reason}`;
+  - `musicxml`, `fmn`;
+  - `pages[]`: `{page, width_pt, height_pt, systems, bars:[{number, staff, bbox}]}`;
+  - `unread[]`: `{bar, staff, reason}`;
+  - `questions[]` and `latent[]` in Fermata's own form: `{id, bar, bars, staves, kind, ask, why, page, spot, choices}`;
+  - `stats`: `{ms, systems, bars, notes, syllables}`;
+  - `copyist_rev`, `cli_version`.
+- **`fermata facts SOURCE.pdf [--pages 1,2,5]`** prints the PDF-side facts that the validator compares against
+  (bars, noteheads, lyric lines, text, signs, stems, beams), in the shape the harness's `pdfgate.py` and
+  `engrave_check.py` read today.
+- **Built once:** `docker/fermata-cli/Dockerfile` builds an image, `fermata-cli:<copyist-rev>-<cli-version>`,
+  holding a static binary. Every other image copies the binary out with `COPY --from=` (§7.2). One build serves
+  three images, so they never drift apart.
+- **The wrapper** (`fermata.py`) runs the binary as a subprocess with a 30 s timeout, a 1 GiB address-space limit
+  and a temp directory. It parses the JSON into typed objects. Both the API and the job use the same wrapper.
+
+### C2. Import service (in the API)
+
+- Implements the endpoints in UI spec §6.
+- `pages.py` holds the one function that maps Fermata's bars to pages, and the one function that trims a draft
+  to a set of pages (§8.4).
+- `quote.py` prices a set of pages (§11).
+- `store.py` handles Firestore and GCS (§8).
+
+### C3. Repair job
+
+One Cloud Run Job execution per Fix It. It reads its import ID from the environment, does the whole repair, then
+exits. It runs the same backend code as the API (Firestore, storage, credits, commit), plus the heavy libraries
+only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
+
+### C4. Agent
+
+- **Framework:** Google ADK (Python), as in phase 0 (ADK 2.16.1 there).
+- **Tools.** The model gets four tools. All of them are run by our job:
+
+| Tool | Does | Limits |
+|---|---|---|
+| `run(command, timeout_s)` | Runs a shell command in the sandbox's `/workspace` | `timeout_s ≤ 120`; output cut to 16 KB with a note saying so |
+| `look(path)` | Copies a PNG out of the sandbox and adds it to the next model request only | PNG only, ≤ 2000 px on a side (scaled down if larger), ≤ 8 MB |
+| `check(path)` | Copies the file out and runs the validator (C6). Returns its P0, P1 and P2 lists. Never ends the run. | Output cut to 16 KB, the most important first |
+| `submit(path, changes[], doubts[], remaining[])` | Runs the validator as the gate (§8.7) | Unlimited while budget remains |
+
+- **Each tool result** also carries `spent_usd`, `budget_usd` and `seconds_left`.
+- **Thought summaries** are logged (`include_thoughts=True`) and stripped from what goes back to the model, as in
+  phase 0.
+- **Prompt:** the final phase 0 prompt (v2.4: goals only, "use the PDF's vectors", re-engrave before you submit),
+  in `src/backend/config/system_prompt_pdf_import_agent.txt`. It names no score, font or engraver. Paths are
+  `/workspace/input/score.pdf` and `/workspace/input/score_by_fermata.musicxml`.
+- **Model:** set by configuration only, resolved by `agent_model.py`. The adapter table is the same as the SIG-244
+  draft §5.6: `gemini:`, `vertex-gemini:`, `vertex-claude:`, `anthropic:` and `openai:`. Each adapter must pass the
+  conformance test (§15). Start value: `gemini:gemini-4-neon`, reasoning `high` (the b10/b5 setting).
+- **Budget:** see §8.6.
+
+### C5. Sandbox
+
+**Interface.** C3 never calls a provider directly:
+
+```
+class Sandbox(Protocol):
+    async def put(self, path: str, data: bytes) -> None        # chunked: ≤ 1 MB per request
+    async def get(self, path: str, max_bytes: int) -> bytes
+    async def run(self, command: str, timeout_s: int) -> RunResult   # stdout, stderr, returncode, duration_ms
+    async def delete(self) -> None
+
+async def create_sandbox(settings, ttl_s) -> Sandbox           # picks the implementation from PDF_IMPORT_SANDBOX
+```
+
+- **`agent_platform`** (phase 0's, Preview): a sandbox from a `SandboxEnvironmentTemplate`. Each call is an HTTP
+  POST, forwarded by the platform to our runner's `/exec`, `/put` or `/get` on the template's port. Pin the
+  `agentplatform` SDK version: the runner protocol isn't documented.
+- **`fake`**: for tests and local runs with no cloud.
+- **A GA implementation, if phase B0 finds one** (D3). Because the runner protocol is ours, any host that runs our
+  image and forwards HTTP to its port fits behind this interface.
+
+**Sandbox image** (`docker/pdf-import-sandbox/Dockerfile`, from phase 0's `sandbox/Dockerfile`):
+- `python:3.11-slim-bookworm`, poppler-utils, librsvg2-bin, DejaVu fonts;
+- pinned with hashes: music21, verovio, pypdfium2, lxml, opencv-python-headless, pillow, numpy;
+- the `fermata` binary (from C1);
+- `runner.py`: about 100 lines of standard-library Python, serving `/exec`, `/put` and `/get`;
+- `USER appuser` (uid 1000), `WORKDIR /workspace`.
+- Licences: pypdfium2 (Apache-2.0/BSD), verovio (LGPL, run as a separate program), music21 (BSD), Fermata
+  (MIT/Apache). No PyMuPDF (AGPL).
+
+### C6. Validator
+
+The port of `harness/validate.py`, `engrave.py`, `engrave_check.py`, `marks.py` and the facts readers, as decided
+by Alan (`VALIDATION_CHECKS.md`). Details are in §9.
+
+### C7–C8. Credits and finish
+
+See §10 and §8.8.
+
+## 6. Options considered for deployment
+
+### 6.1 Where Fermata runs
+
+| Option | For | Against | Verdict |
+|---|---|---|---|
+| **Binary in the API image, run as a subprocess** | The page picker needs the read within about 1 s, so it must be synchronous. No new service. The same binary is in the job image. | The API build pulls a prebuilt binary (no Rust toolchain in its build). An untrusted PDF is parsed in the API container. Mitigations: memory-safe Rust, a subprocess with a timeout and memory limit, a temp directory. | **Chosen** |
+| Its own Cloud Run service (`fermata-reader`) | Isolates untrusted parsing; scales on its own | One more service, IAM and cold start (1–3 s). Nothing needs this yet. | Later, if reads get heavy or a parser bug shows up |
+| In the browser (WASM) | Instant, no server CPU | The quote must come from data the client can't change, and the job needs the read anyway | Later, as a preview speed-up only |
+| Only in the repair job | API stays thin | The user would wait for a job start (≥ 30 s) before seeing pages and circles | No |
+
+### 6.2 Where the agent loop runs
+
+| Option | For | Against | Verdict |
+|---|---|---|---|
+| **A Cloud Run Job, one execution per Fix It** | Runs for hours, not capped at 30 min. One execution per import keeps the work isolated. Has its own image, so the API and preprocess images stay small. `sing_all_package.py` and `song_zip.py` already use this pattern. | Takes 10–30 s to start, which is invisible in a 10-minute job. Executions count against the Cloud Run Jobs quota. | **Chosen** |
+| Preprocess worker via Cloud Tasks (the SIG-244 draft §5.8) | Reuses a worker | The 30-minute Cloud Tasks deadline cuts long scores short. ADK and Verovio would bloat the preprocess image. It would compete with preprocess jobs for capacity. | No |
+| Agent Runtime (Agent Platform) | Managed ADK hosting | Still needs our Firestore, credit and commit code; another platform to run | No |
+
+### 6.3 Where the agent's code runs (the sandbox)
+
+| Option | For | Against | Verdict |
+|---|---|---|---|
+| **Agent Platform custom container sandbox** | Proven in phase 0 and three benchmarks. gVisor in a Google tenant project, no egress, no credentials. Billed to GCP, so the Google for Startups credits may cover it. | **Preview.** The runner protocol is undocumented. Requests are capped at about 2 MB (chunking handles it). | **Dev and staging now. Prod depends on D3.** |
+| Agent Platform GA Shell sandbox, with our libraries in a snapshot used as a golden image | GA | Untested: can a snapshot carry our packages and the `fermata` binary? | **Test in phase B0** |
+| Claude Managed Agents | Managed sandbox | Forces a Claude model; not on GFS credits; a second vendor for this feature | Fallback |
+| Our own sandbox on Cloud Run | Full control | Untrusted code in a Cloud Run container can reach the metadata server and our service account's token unless it runs in a separate service. Routing one import to one instance isn't guaranteed. We would own the isolation. | No |
+
+## 7. Deployment
+
+### 7.1 What runs where
+
+| Item | Kind | Project / region | Image | Started by | Size and scaling | Identity |
+|---|---|---|---|---|---|---|
+| `sightsinger-api` | Cloud Run service (existing) | sightsinger-app / us-east4 | `sightsinger-cpu-backend` + `fermata` binary | users | unchanged | existing API service account |
+| `pdf-import-repair` | **Cloud Run Job (new)** | sightsinger-app / us-east4 | `sightsinger-pdf-import-job` | the API, via `run.googleapis.com/v2/…:run` with `PDF_IMPORT_ID` in env (the Sing All package pattern) | 2 vCPU, 4 GiB, `--task-timeout=7200s`, `--max-retries=1`, parallelism 1 | new SA `pdf-import-job@sightsinger-app` |
+| Sandbox instance and template | Agent Platform (new) | gen-lang-client-0416786104 / us-central1 | `pdf-import-sandbox:<tag>` in Artifact Registry there | created per Fix It by the job | 2 CPU, 4 GiB, TTL = wall cap + 10 min | none inside; the sandbox service agent pulls the image |
+| `fermata-cli` | build image only | Artifact Registry (sightsinger-app) | `fermata-cli:<rev>-<ver>` | used by the other image builds | – | – |
+| Gemini for the agent | API | gen-lang-client-0416786104 | – | the job | key spend cap set in AI Studio | AI Studio key in Secret Manager |
+
+- **Why the sandbox lives in the other project:** Alan's 2026-12-15 decision. All SIG-246 model and sandbox cost
+  sits in one project, so its cost per score shows on its own.
+- **Region:** the job stays in us-east4, beside Firestore and the bucket. The sandbox stays in us-central1. Only the
+  inputs (PDF ≤ 20 MB) and small outputs cross regions.
+
+### 7.2 Images and scripts
+
+| Script (new unless marked) | Does |
+|---|---|
+| `scripts/build_fermata_cli.sh` | Builds and pushes `fermata-cli:<rev>-<ver>` from `docker/fermata-cli/Dockerfile` |
+| `Dockerfile` (existing CPU backend) | Adds `COPY --from=…/fermata-cli:<tag> /fermata /usr/local/bin/fermata`. Built and deployed with the existing `build_cpu_backend_prod.sh` and `deploy_backend_cpu_prod.sh` (never the GPU-era scripts). |
+| `Dockerfile.pdf-import-job` | Like `Dockerfile.sing-all-package-job`: the backend code, plus `google-adk`, `google-cloud-aiplatform[agent_engines]`, `agentplatform` (pinned), verovio, pypdfium2 and the `fermata` binary. Entry point: `python -m src.backend.pdf_import.job`. |
+| `scripts/build_pdf_import_job_prod.sh` / `deploy_pdf_import_job_prod.sh` | `gcloud run jobs deploy pdf-import-repair …` with the settings in §7.1 and the env in §7.4 |
+| `docker/pdf-import-sandbox/Dockerfile` + `scripts/build_pdf_import_sandbox.sh` | Builds and pushes the sandbox image to the SIG-246 project's registry |
+| `scripts/setup_pdf_import_sandbox.py` | Once per image, in this order: create the instance (once), create the template from the image, grant the sandbox service agent `roles/artifactregistry.reader` (it exists only after the first template), smoke-test one sandbox, delete the old template, and write the names into the env |
+
+- **One shared starter for Cloud Run Job executions.** `sing_all_package._start_package` already starts the Sing All
+  package and the Song ZIP. PDF import would be its third caller, so it moves to `src/backend/cloud_run_jobs.py` as
+  `start_job_execution(job_name, env)`, and all three call it (rule of three).
+- **Pinned dependencies with hashes:** ADK, the Agent Platform SDK and LiteLLM. LiteLLM 1.82.7 and 1.82.8 on PyPI
+  shipped malicious code, so pin a safe version or leave it out until a non-Gemini adapter is needed.
+
+### 7.3 IAM and secrets
+
+| Grant | To | Why |
+|---|---|---|
+| Permission to run `pdf-import-repair` with overrides (the same role the API has on `sing-all-package`) | API service account | Start an execution per Fix It |
+| `roles/datastore.user`, Storage object admin on the app bucket, Secret Manager accessor on the three secrets below | `pdf-import-job` SA | Read and write the import record, files, credits and the Song |
+| `roles/aiplatform.user` **in project gen-lang-client-0416786104** | `pdf-import-job` SA | Create, run and delete sandboxes |
+| `roles/artifactregistry.reader` on the sandbox image repo | the sandbox service agent of that project | Pull the image (grant after the first template exists) |
+
+Secrets, all in Secret Manager (sightsinger-app):
+- `pdf-import-agent-gemini-key`: the AI Studio key of the SIG-246 project, set as `PDF_IMPORT_AGENT_KEY_SECRET`;
+- the chat model's existing Gemini key;
+- the existing Brevo key.
+
+Nothing inside the sandbox holds a key: no network, no credentials, and the metadata server is unreachable (all
+checked in phase 0).
+
+### 7.4 Settings (env)
+
+| Setting | API | Job | Start value |
+|---|---|---|---|
+| `PDF_IMPORT_ENABLED`, `PDF_IMPORT_ALLOWLIST` | ✓ | | off in prod; test accounts only |
+| `FERMATA_BIN` | ✓ | ✓ | `/usr/local/bin/fermata` |
+| `PDF_MAX_BYTES`, `PDF_MAX_PAGES`, `PDF_MAX_CHOSEN_PAGES` | ✓ | | 20 MB, 40, 12 |
+| `PDF_IMPORT_JOB` (full job resource name), `PDF_IMPORT_JOB_TRANSPORT` (`cloud_run_job` or `inline`) | ✓ | | like `SING_ALL_PACKAGE_*` |
+| `PDF_IMPORT_SANDBOX` (`agent_platform` or `fake`), `PDF_IMPORT_SANDBOX_PROJECT`, `_LOCATION`, `_INSTANCE`, `_TEMPLATE` | | ✓ | the SIG-246 project, us-central1 |
+| `PDF_IMPORT_AGENT_MODEL`, `PDF_IMPORT_AGENT_REASONING`, `PDF_IMPORT_AGENT_KEY_SECRET` | | ✓ | `gemini:gemini-4-neon`, `high` |
+| `PDF_IMPORT_BUDGET_MULTIPLIER`, `PDF_IMPORT_WRAPUP_RESERVE_USD`, `PDF_IMPORT_BUDGET_MIN_USD`, `PDF_IMPORT_BUDGET_MAX_USD` | | ✓ | 3, 0.50, 2, 20 |
+| `PDF_IMPORT_MAX_WALL_SECONDS` | | ✓ | 3600 (phase B0 sets it from the measured p95) |
+| `PDF_IMPORT_RATE_VERSION` and the rate settings (§11) | ✓ | | D1 |
+| `PDF_IMPORT_REPAIR_MODE` (`agent` or `fake`) | | ✓ | `fake` in dev until B2, so the UI can be built against it |
+
+### 7.5 Environments
+
+- **Local dev:**
+  - The API runs a locally built `fermata` (`cargo build` in `third_party/fermata-cli`), with `FERMATA_BIN` pointing at it.
+  - The repair runs inline in the API process (`PDF_IMPORT_JOB_TRANSPORT=inline`), as the Sing All package does locally.
+  - It uses `PDF_IMPORT_REPAIR_MODE=fake` or the dev sandbox template. Creating cloud resources for dev needs
+    Alan's yes each time.
+- **Prod:** everything in §7.1, behind `PDF_IMPORT_ENABLED` and the allowlist until launch.
+- **Templates:** dev and prod use different templates in the same SIG-246 project, and both carry the same image tag.
+
+### 7.6 Cost per Fix It (list prices; GFS credits may cover the Google parts)
+
+| Part | Estimate |
+|---|---|
+| Model | about $2 on average, capped at the job budget (3× the fit, §8.6) |
+| Sandbox | about $0.03 (phase 0: 544 s at 2 vCPU and 4 GiB). Warm-pool charges for a standing template are **unknown**: check them in B0. |
+| Job compute | about $0.04 (2 vCPU and 4 GiB for about 15 min at Cloud Run Jobs list price). Confirm on the billing report. |
+| Fermata read in the API | negligible |
+
+## 8. Data and flows
+
+### 8.1 Firestore: `pdfImports/{importId}`
+
+```
+uid, sessionId, status, createdAt, updatedAt, expiresAt          # expiresAt: 24 h after create while choosing
+file      {name, bytes, sha256, pageCount, path}                 # path: GCS source.pdf
+fermata   {copyistRev, cliVersion, readMs, refusal, reviewPath}
+pages     [{page, widthPt, heightPt, music, firstBar, lastBar, bars, staffBars, unreadStaffBars, questions}]
+questions [{id, page, kind, bar, bars, staves:[{partId, partName, staff, staffCount}], boxes}]   # boxes: [x0,y0,x1,y1], PDF points, y down
+draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
+repair    {attempt, quoteId, pages, title, credits, reservationId, execution, sandbox,
+           budgetUsd, spentUsd, startedAt, heartbeatAt, stage, fraction, etaSeconds, stopRequested}
+result    {scoreId, musicxmlPath, fullScorePath, bars, parts, charged,
+           changes[], doubts[], remaining[], warnings[]}          # warnings: P2 items
+error     {code, detail}
+followUp  {id, role, content, timestamp} | null                 # the chat model's end message (§8.8)
+```
+
+- **Quotes** live in `pdfImportQuotes/{quoteId}`:
+  `{importId, uid, pages, bars, questions, unreadStaffBars, credits, rateVersion, createdAt, expiresAt (+30 min)}`.
+- **The session** gets `activePdfImportId` while an import is choosing or repairing.
+- **Chat entries.** Session messages carrying `pdfImportId` are written at create, at Fix It and at the end, the same
+  way Sing All's `singAllJobId` entries are. Their text is context for the chat model. The chat shows the card once,
+  at the first of them.
+- **The API view.** `GET /pdf-imports/{id}` returns the UI spec §6.2 shape: the record minus `uid`, paths,
+  `fermata`, the quote and reservation ids, the budget and spend, and the result's `changes`/`doubts`/`remaining`/
+  `warnings`. The workspace response adds `song.activePdfImportId` and `pdfImportId` on messages (UI spec §6.5).
+  `GET /pdf-imports/availability` and `GET /pdf-imports/{id}/source` are in UI spec §6.1.
+
+### 8.2 GCS: `users/{uid}/sessions/{sid}/pdf-imports/{importId}/`
+
+```
+source.pdf  review.json  draft.musicxml  facts.json  (facts.json: chosen pages only, written by the job)
+runs/{attempt}/events.jsonl  looks/{n}.png  submits/{n}.musicxml  validation/{n}.json
+result.musicxml  full_score.json
+```
+
+### 8.3 Status machine
+
+```
+POST ─► choosing ─(Fix It)─► repairing ─► done
+  │        │                     ├──────► failed
+  │        ├─(DELETE)─► cancelled└──────► stopped
+  │        └─(24 h)───► expired
+  └─► refused
+```
+
+Terminal statuses: `refused`, `done`, `failed`, `stopped`, `cancelled`, `expired`. A terminal record never changes again.
+
+### 8.4 Create (in the API)
+
+```
+create_import(session, file, replace):
+    feature flag + allowlist, existing auth, owner check, _require_active_credits
+    if the Song has running work and not replace: 409 song_busy           # same rule as upload
+    stream to temp; > PDF_MAX_BYTES → 413 pdf_too_large
+    not %PDF → 400 not_pdf
+    encrypted, > PDF_MAX_PAGES → record status refused with code pdf_encrypted / pdf_too_many_pages
+    store source.pdf
+    review = fermata.read(pdf)                                   # C1, timeout 30 s
+    review.refusal → refused: no vector music on any page → pdf_scanned, else pdf_unreadable
+    draft = review.musicxml; parse it with FullScore (§12); fails → refused pdf_unreadable
+    pages = pages_from_review(review)          # music = the page has ≥ 1 bar; first/last printed bar numbers;
+                                               # staffBars and unreadStaffBars per page; questions per page
+    questions = questions_from_review(review)  # Fermata's questions only (not `latent`); staves mapped to
+                                               # {partId, partName, staff, staffCount}; spot → boxes (PDF points, y down)
+    write the record (status choosing, expiresAt now + 24 h), the card message, session.activePdfImportId
+    return the record
+```
+
+- Fermata's `ask`, `why` and `choices` stay in `review.json` for the agent and for debugging. They are never sent to
+  the UI, which words each note itself from `kind` (UI spec §5.4).
+- **Same file again:** a choosing import of the same user and Song with the same `sha256` and `copyistRev` is
+  returned as is.
+
+**Trimming to the chosen pages:** this is one function in `pages.py`, used by the job.
+
+```
+trim_to_pages(review, pages):
+    pdf_subset   = pypdfium2: a new document with the chosen pages, in order
+    draft_subset = the draft's measures whose bars sit on the chosen pages, in order;
+                   the first kept measure gets the clef, key and time signature in force at that point
+    return pdf_subset, draft_subset
+```
+
+### 8.5 Quote and Fix It (in the API)
+
+```
+quote(import, pages):
+    import is choosing; pages ⊆ 1..pageCount, at least 1, ≤ PDF_MAX_CHOSEN_PAGES (else 400 pages_invalid)
+    counts = per-page sums over the chosen pages: bars, questions, unreadStaffBars
+    credits = price(len(pages), counts.unreadStaffBars)                    # §11
+    store pdfImportQuotes/{quoteId}; return it with the user's balance and etaSeconds
+
+repair(import, quoteId, credits, title):
+    the quote is this import's, unexpired (else 409 quote_expired), and credits == quote.credits (else 409 quote_changed)
+    title: trimmed, 1–120 characters (else 400 title_invalid)
+    reserve_credits_for_items(uid, [ReservationItem(f"pdf-import-{importId}-{attempt}", credits,
+            billing_components=("pdf_import",), job_kind="pdf_import")],
+            guard=ImportStartGuard, reservation_ttl_seconds=3 h)
+        guard.read : the import is still choosing (else 409 import_not_choosing); the Song has no other running work
+                     (else 409 song_busy); the user has no other repairing import (else 409 repair_active)
+        guard.write: status repairing; repair{…}; session.activePdfImportId
+    insufficient balance → 402 insufficient_credits
+    start_job_execution(PDF_IMPORT_JOB, {"PDF_IMPORT_ID": importId})       # §7.2
+        failure to start → release, status failed (job_start_failed)
+    return the record
+```
+
+### 8.6 The job (C3)
+
+```
+main(importId):
+    rec = load; if rec.status is terminal: exit 0                   # idempotent on a retry
+    heartbeat every 30 s: repair.heartbeatAt, stage, fraction, etaSeconds
+    pdf_subset, draft_subset = trim_to_pages(review, rec.repair.pages)       # §8.4
+    facts = fermata.facts(pdf_subset)  → facts.json
+    if PDF_IMPORT_REPAIR_MODE == fake: result = draft_subset after 20 s of fake progress; go to finish
+    budget = clamp(MULTIPLIER × fit(pages, unreadStaffBars), MIN, MAX) − rec.repair.spentUsd   # spend survives a retry
+    sandbox = create_sandbox(ttl = MAX_WALL + 600)
+    try:
+        put score.pdf and score_by_fermata.musicxml into /workspace/input/
+        outcome = run_agent(sandbox, budget, facts, stop = lambda: rec.repair.stopRequested)
+    finally:
+        sandbox.delete()
+    finish(outcome)                                                  # §8.8
+```
+
+**Budget and wrap-up.** This is the phase 0 rule.
+- `fit(pages, u) = 0.86 + 0.21 × pages + 0.033 × u` dollars.
+- After each model response, the job adds up the response's token usage times the model's list price. That is
+  `spentUsd`, and it is persisted every 30 s.
+- When `budget − spent ≤ WRAPUP_RESERVE` ($0.50), the job tells the agent to stop and submit. From then on it offers
+  only `submit`, at low reasoning.
+- When `spent ≥ budget`, or the wall cap passes, the run ends. The last file submitted (or the last file `check`ed,
+  if none was submitted) is the candidate.
+
+**Progress for the UI:**
+- `stage`: `starting` (before the first model call), `working`, `checking` (inside `check` or `submit`), or `saving`
+  (from finish onwards).
+- `fraction = min(0.95, max(spent / expected_cost, elapsed / expected_wall))`, where the expected values come from
+  the fit and phase 0's timings.
+- `etaSeconds = expected_wall − elapsed`, at least 30 s while working.
+- The UI shows these as they are, without its own maths.
+
+**Stop:** `/stop` sets `repair.stopRequested`. The job checks it before each model call and inside long tool calls.
+On a stop it ends the run, deletes the sandbox, releases the credits, and sets status `stopped`.
+
+### 8.7 Submit gate and `check`
+
+```
+validate(file, pdf_subset, facts) → {p0[], p1[], p2[]}         # C6, §9
+
+check(path):  copy out (≤ 5 MB) → validate → return all three lists to the agent; nothing ends
+submit(path, changes, doubts, remaining):
+    copy out → validate
+    p0 or p1 non-empty → return them to the agent as errors; the run goes on (while budget lasts)
+    else → outcome = passed(file, changes, doubts, remaining, warnings = p2); end the run
+```
+
+### 8.8 Finish (C8)
+
+| Outcome | Score | Credits | Status | Chat message (written by the chat model) | Email |
+|---|---|---|---|---|---|
+| passed (P0 and P1 empty) | commit | settle the quote | `done` | from the result payload: bars, parts, changes, doubts, P2 warnings | "Your score is ready" |
+| budget or wall cap hit, and the candidate passes P0 but not P1 | **D4** | **D4** | **D4** | **D4** | **D4** |
+| no candidate, or the candidate fails P0 | none | release | `failed` (`no_valid_score`) | from the failure payload | "We couldn't finish" |
+| stopped | none | release | `stopped` | none (the user did it) | none |
+| the job crashed and its retry crashed too | none | release (the reservation TTL is the backstop) | `failed` (`job_failed`) | from the failure payload | "We couldn't finish" |
+
+- **Commit** goes through `commit_score_file(session_id, uid, path, display_name, extra_files)`, the second half of
+  today's `/upload`, moved into one function. It has two callers today (upload and this job), and moving it keeps
+  one path that stores, parses and commits.
+  - `display_name` is the user's title.
+  - `extra_files` adds `pdf_import_id`.
+- **Commit check:** before committing, the job re-reads `session.activePdfImportId`. If it is no longer this import
+  (the user replaced the score meanwhile), the job releases the credits and sets status `stopped`.
+- **`FullScore`:** after the commit, the job writes `full_score.json` beside the score (§12).
+- **The chat message.** Per the rule that code never writes chat text, the job hands a payload
+  (`pdf_import_result` or `pdf_import_failed`) to the chat model through the existing message-only follow-up
+  (`_decide_message_only_followup_with_llm`). The model's reply is appended to the session as an assistant message.
+  On success the model asks which part to sing first.
+- **Order of the final writes:** commit (on success) → the chat model's message (30 s timeout, one retry) → **one**
+  write that sets the terminal status, `result` or `error`, and `followUp` (`null` if the model failed) → the email.
+  So the UI's first terminal poll already holds the message (UI spec §6.3).
+- **The email** goes through Brevo, English only, reusing `sing_all_mail.py`'s sending code. The link opens the
+  Song.
+
+### 8.9 Expiry, cancel and stuck jobs
+
+- **Cancel** (`DELETE` while choosing): status `cancelled`. Delete `source.pdf` and the derived files, and clear
+  `activePdfImportId`.
+- **Expiry:** a choosing import older than 24 h is marked `expired` and its files are deleted. This happens lazily
+  on `GET`, and in the daily cleanup that already sweeps old jobs.
+- **Stuck jobs:** a repairing import whose `heartbeatAt` is more than 10 min old, and whose execution is no longer
+  running, is marked `failed` (`job_failed`), with the credits released. This is checked lazily on `GET` and by the
+  existing reservation-expiry job (whose 3 h TTL is the backstop).
+
+## 9. Validator (C6)
+
+Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
+
+| Category | Checks | Effect |
+|---|---|---|
+| **P0**, can't read or can't validate | G1 well-formed XML; G2 music21 reads it; E4 Verovio draws as many bars as the file has; the check itself crashing | blocks the file |
+| **P1**, doesn't match the PDF | E1 bars; E2 lyric lines; E3 other words; E5 every music-font sign; E6 noteheads; E7 stems and beams | blocks the file |
+| **P2**, a warning | G6 a voice longer than the time signature; G7 no voice fills a bar (first and last bar aside); E8+E9 lines and curves | shown to the agent and stored in `result.warnings` |
+
+- **Nothing is compared with Fermata's draft.**
+- **The engraving** is made by Verovio with the PDF's own line breaks, so layout never counts.
+
+**Must be done before launch (phase B0):**
+1. Fix the crash on Matthews (an index error in `beam_counts`). A crash is P0, so today a correct file fails.
+2. Judge the remaining held-out alarms: Stainer (stems), Gonzaga and Mouton (signs), Tosti, Ingalls, Burleigh, and
+   Adam's reference file. Each one is either a fixed rule (fixed for both sides alike, never per score) or a
+   reference that differs from the PDF.
+3. Make the 30 reference files (10 tuned plus 20 held out) a regression suite: every reference must pass against its
+   own PDF, and the seeded errors must be caught (§15). The reference files are for testing the validator only, and
+   are never given to the agent.
+4. Known false alarm that can't be fixed: a mark MusicXML can't hold (Sullivan's footnote pointer, Palestrina's range
+   sign). Those are E8+E9, which is P2, so they don't block.
+5. **A selection that starts mid-piece.** The first chosen page may not print a time signature, but the trimmed
+   draft carries one. The validator must not count, as "in the file but not printed", the clef, key and time
+   signature in force at the first kept bar.
+
+Speed: about 2 s for the largest score (Adam), locally.
+
+## 10. Credits (C7)
+
+This is the fixed-amount pattern from the Song ZIP export, unchanged from the SIG-244 draft §4.5:
+- **Reserve** on Fix It (§8.5), with job kind and billing component `pdf_import`.
+- **Settle** with `settle_fixed_reservation`, a thin public wrapper over `_settle_reservation_credits`
+  (`at_most_estimate=True`), like `settle_mixes_reservation`. Wrap it; don't copy it.
+- **Release** on failure, stop or replace.
+- **Reservation TTL:** 3 h, which outlasts the 2 h task timeout plus start-up and one retry.
+- **Billing history label:** "Score import (PDF)".
+- **Idempotent:** a terminal import never touches credits again.
+
+## 11. Pricing
+
+The quote is fixed at Fix It. It never changes during the repair.
+
+```
+expected_usd = fit(pages, unreadStaffBars)                  # §8.6
+credits      = max(MIN_CREDITS, ceil(PRICE_MULTIPLIER × expected_usd / CREDIT_VALUE_USD))
+```
+
+- **Priced on list cost, not on what the GFS credits pay** (the SIG-244 D7). A model change or the end of the credits
+  then doesn't break the margin.
+- **The budget is a cap, not the price.** The job may spend up to 3× the fit on a hard score. The margin has to cover
+  the average cost per *usable* score, failed jobs included. The daily report tracks that number (§14).
+- Example only: 6 pages with 20 unread staff-bars give a fit of $2.78. With a multiplier of 2 and a credit worth
+  $0.20, that is 28 credits. D1 sets the real values and `rateVersion`.
+
+## 12. FullScore: the full-detail parsed score (C9)
+
+### 12.1 Why
+
+`parse_score` (`src/api/score.py`, via `src/musicxml/parser.py`) builds what synthesis needs:
+
+- **`NoteEvent`:** pitch, duration, lyric, syllabic, tie, voice, staff, measure;
+- **`TempoEvent`:** bpm;
+- the title.
+
+It drops:
+- **marks:** dynamics, hairpins, slurs, articulations, fermatas, breath marks and ornaments;
+- **text:** text directions (*cresc.*, *rit.*, "Solo"), tempo text, credits beyond the title, part abbreviations;
+- **structure:** repeats and endings as written, octave lines, rehearsal marks, and layout hints.
+
+A PDF import transcribes all of that, and phase 0 checks it against the page, so a lossy parse would throw the work
+away. The performance planner (another Linear story) needs the same detail.
+
+### 12.2 What it holds (schema version 1)
+
+```
+FullScore
+  schema_version, source_sha256
+  meta        title, subtitle, composer, lyricist, arranger, rights, credits[{text, page, kind}]
+  parts[]     id, name, abbreviation, name_hidden, instrument{name, midi_program}, staves
+  measures[]  index (written order), number (printed), implicit, new_system, new_page
+              attributes[]   {staff, clef, key{fifths, mode}, time{beats, beat_type, symbol}, transpose}
+              barlines       {left, right, repeat{direction, times}, ending{numbers, type}}
+              directions[]   {part, staff, offset, placement, kind, …}
+                  kind: dynamic{value} | wedge{type, id} | words{text, style} |
+                        metronome{unit, dots, per_minute} | tempo_text{text} | rehearsal{text} |
+                        segno | coda | octave_shift{size, type, id} | pedal{type}
+              events[]       {part, staff, voice, offset, duration (fractions of a quarter), kind: note|rest|chord_member,
+                              pitch{step, alter, octave, accidental}, type, dots, tuplet{actual, normal},
+                              grace, cue, hidden, tie{start, stop},
+                              slurs[{number, type, placement}], articulations[], ornaments[],
+                              fermata, breath, technical[], notehead, stem, beams[],
+                              lyrics[{verse, name, text, syllabic, extend, elision}]}
+  spanners    resolved start/stop pairs for slurs, wedges, ties and octave shifts, by event reference
+```
+
+- **Parsed with lxml straight from MusicXML.** Not music21, which normalises some markings away and is slow.
+- `full_score_from_musicxml(path) → FullScore`, and `FullScore.to_json()`, which is stable and versioned.
+- **Hidden notation** (`print-object="no"`) is kept and flagged, matching `hidden_notation.py`.
+- **Lossless for music and text:** MusicXML → FullScore → (its facts) must equal MusicXML → (its facts) on every
+  test file. Layout, fonts and positions are kept only as hints (`new_system`, `new_page`), so the "lossless" claim
+  covers music and text, not engraving.
+
+### 12.3 Use in this feature
+
+- **At create:** title, composer, lyricist and parts for the card come from the FullScore of Fermata's draft
+  (`draft` on the record).
+- **At finish:** the result's bars, parts and verses for the chat payload, and `full_score.json` stored beside the
+  committed score.
+- **Existing behaviour doesn't change.** Synthesis and the planner still read `parse_score` as today.
+
+### 12.4 Moving the existing code onto it (separate stories)
+
+| Step | What changes | Touches |
+|---|---|---|
+| 1 | `parse_score` builds its `NoteEvent`s from FullScore, so there is one parser. Golden tests compare the old and new output, byte for byte, on the test corpus first. | `src/musicxml/parser.py`, `src/api/score.py` |
+| 2 | Consumers that need more than notes read FullScore directly | by `["notes"]` reads: `voice_parts.py` (41), `preprocess_sheet.py` (31), `synthesize.py` (5), `sing_all.py` (4), `syllable_alignment.py` (4), `pipeline.py` (3), `orchestrator.py`, `sing_all_estimate.py`, `preprocess_chooser.py`, `mcp/handlers.py`, `preprocess_evidence.py`; and `birthday_name.py`, `solfege.py`, `sing_all_runner.py` by parser calls |
+| 3 | Synthesis uses dynamics, hairpins, breath marks, fermatas and tempo text | synthesis and the performance planner (its own story) |
+
+- **Risk:** step 1 sits on the path every take uses. It needs a byte-for-byte equality test of `NoteEvent` output
+  on all fixtures before it switches.
+- **Why it's split out:** this feature only adds FullScore, and the change to what synthesis reads is a story of its
+  own.
+
+## 13. Limits and safety
+
+| Limit | Value |
+|---|---|
+| `PDF_MAX_BYTES` | 20 MB |
+| `PDF_MAX_PAGES` (read) | 40 (a concert programme may be long) |
+| `PDF_MAX_CHOSEN_PAGES` (repaired) | 12 |
+| Active imports per Song | 1. One repairing import per user, like Sing All. |
+| Choosing import lifetime | 24 h; then its files are deleted |
+| Source PDF after `done` | D8 |
+
+- **The PDF is untrusted.** `fermata` runs in a subprocess with a timeout, a memory limit and a temp directory.
+- **The agent's code is untrusted.** It runs only in the sandbox: gVisor, no internet, no credentials, a
+  per-command timeout and a TTL.
+- **Only two kinds of file** leave the sandbox (PNG for `look`, MusicXML for `check`/`submit`). Both are
+  size-checked and parsed as untrusted.
+- **Text printed in the PDF** can reach the model. It can at most spoil that one repair: the tools are fixed, and
+  the gate is code.
+- **Copyright:** an uploaded PDF is the user's material, handled like an uploaded MusicXML file.
+
+## 14. Telemetry and daily report
+
+**Events** (one log line each, prefixed `pdf_import_`):
+- `created{pages, music_pages, questions, read_ms, producer}`, `refused{code, producer}`;
+- `quoted{pages, credits}`, `repair_started{credits, model}`;
+- `submit{n, p0, p1, p2}`, `check{n, p0, p1, p2}`;
+- `done{charged, spent_usd, sandbox_s, wall_s, model_calls, tokens, changes, doubts, remaining, warnings}`;
+- `failed{reason, spent_usd}`, `stopped{spent_usd}`, `cancelled`, `expired`.
+
+Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and the job execution.
+
+**The daily report** (the 05:00 preprocess v2 report) gets a "PDF import" section, test accounts excluded:
+- created, refused by code and by producer;
+- quoted, Fix It, done, failed, stopped;
+- credits charged; model, sandbox and job cost; wall time p50/p90;
+- **cost per usable score** = all repair spend (failed included) ÷ `done`;
+- P2 warnings per done import;
+- re-uploads or chat edits of that Song within 24 h, as a proxy for "still wrong".
+
+## 15. Tests
+
+- **Fermata wrapper:** parsing of the `read` JSON for a scan refusal, an unreadable refusal and a normal read;
+  page facts (pages with no music, first and last printed bars, unread per page); the question mapping (staff
+  names, boxes); a timeout.
+- **`trim_to_pages`:** a pickup; the attributes carried into the first kept bar; non-adjacent pages; a bar split
+  across a page break.
+- **Quote:** sums per page, `MIN_CREDITS`, an empty selection, too many pages, expiry, `quote_changed`.
+- **Status machine and credits:** reserve, then settle on success; release on failure, stop and replace; an
+  idempotent job retry; spend carried over on a retry; insufficient credits. These follow the Song ZIP tests.
+- **Validator regression suite:** the 30 reference files, each against its own PDF, must pass (P0 and P1 empty).
+  The seeded-error files must be caught as P1 or P2, as listed in the held-out report.
+- **Agent, with a fake model and a fake sandbox:**
+  - a submit that passes;
+  - a failed submit, then fixed;
+  - the wrap-up at the reserve;
+  - the budget end with a P1 failure (D4);
+  - a stop mid-run;
+  - the sandbox always deleted, including after an exception.
+- **Conformance (opt-in, live):** one tiny task per allowed adapter against the dev template. It must call `run`,
+  `look`, `check` and `submit`; the image must reach the model; usage must be counted; the reasoning level must
+  apply. Live runs use real LLM spend, so each run needs Alan's go-ahead.
+- **API contract:** a test of the response shapes against the UI spec's TypeScript types (a JSON schema exported
+  from the Pydantic models).
+
+## 16. Phases and backend tasks
+
+| Phase | Tasks | Done when |
+|---|---|---|
+| **B0. Before the build** (part done in phase 0) | The validator items in §9; the sandbox launch path (D3: test the GA Shell sandbox with a snapshot); check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.4 and the wall cap from measured p95; D1 pricing | each item has its result, and Alan has decided D1 and D3 |
+| **B1. Read and quote** | C1 Fermata CLI and image; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
+| **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
+| **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
+
+## 17. Decisions for Alan
+
+| # | Question | Recommendation |
+|---|---|---|
+| D1 | The rate: `PRICE_MULTIPLIER`, `CREDIT_VALUE_USD`, `MIN_CREDITS` | Price on list cost from the fit (§11); set the values once B2's benchmark has the real cost per usable score; version them |
+| D2 | Offer "use Fermata's draft as is" for free? | **No, not in v1.** The agreed flow has one action, Fix It. A free draft is 2–9% wrong, and the user would find that out while singing. |
+| D3 | The sandbox at paid launch, while custom containers are Preview | Test the GA Shell sandbox with a snapshot in B0. If it works, use it in prod behind the same interface. If not, you choose: launch on Preview with Claude Managed Agents as the fallback, or wait. |
+| D4 | The budget runs out, and the last file passes P0 but fails P1 | **Commit it, charge nothing**, and the chat model says what may still differ (`remaining` plus the P1 list). This keeps "charged only for a checked score" true. The daily report watches how often it happens. |
+| D5 | Wording of the circle notes | **The UI words them from the question `kind`** (UI spec §5.4): instant, free and translatable. It isn't chat text, so the chat-text rule doesn't apply. |
+| D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
+| D7 | Email when the job ends | **Yes**, through Brevo, like Sing All. The UI promises it ("I'll email you when it's done"). |
+| D8 | Keep the source PDF after `done`? | **Keep it 30 days, not shown in the UI**, for support and a future re-check, then delete it. It is deleted with the Song before that. |
+| D9 | Allow non-adjacent pages (e.g. 2, 3, 5)? | **Yes.** The chosen pages are read as one score, in page order. |
+| D10 | FullScore scope | **Build it in B1**, used for the card's facts and the result, and stored. Moving `parse_score` and synthesis onto it is its own story (§12.4). |
+| D11 | Where the agent loop runs | **A Cloud Run Job** (§6.2), replacing the preprocess-worker plan in the SIG-244 draft |
+| D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
