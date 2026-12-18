@@ -1,0 +1,360 @@
+{
+ "file": "Minuit_chretiens_programme.pdf",
+ "title": "Cantique de No\u00ebl (Minuit, chr\u00e9tiens)",
+ "composer": "Adolphe Adam",
+ "parts": [
+  "Voice 1",
+  "Voice 2",
+  "Voice 3",
+  "Piano"
+ ],
+ "pages": [
+  {
+   "src": "page-1.png",
+   "music": false,
+   "label": "No music found"
+  },
+  {
+   "src": "page-2.png",
+   "music": true,
+   "bars": [
+    1,
+    8
+   ],
+   "parts": "Voice + piano"
+  },
+  {
+   "src": "page-3.png",
+   "music": true,
+   "bars": [
+    9,
+    15
+   ],
+   "parts": "Voice + piano"
+  },
+  {
+   "src": "page-4.png",
+   "music": true,
+   "bars": [
+    16,
+    21
+   ],
+   "parts": "Voice + piano"
+  },
+  {
+   "src": "page-5.png",
+   "music": true,
+   "bars": [
+    22,
+    27
+   ],
+   "parts": "Voice + piano"
+  },
+  {
+   "src": "page-6.png",
+   "music": true,
+   "bars": [
+    28,
+    33
+   ],
+   "parts": "Voice + piano"
+  },
+  {
+   "src": "page-7.png",
+   "music": true,
+   "bars": [
+    34,
+    44
+   ],
+   "parts": "Voice + piano"
+  }
+ ],
+ "questions": [
+  {
+   "id": 0,
+   "page": 1,
+   "box": [
+    41.5,
+    12.78,
+    52.37,
+    2.42
+   ],
+   "title": "Bar 2: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 1,
+   "page": 1,
+   "box": [
+    9.55,
+    39.88,
+    84.32,
+    2.43
+   ],
+   "title": "Bar 4: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 2,
+   "page": 1,
+   "box": [
+    9.55,
+    67.2,
+    84.32,
+    2.43
+   ],
+   "title": "Bar 7: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 3,
+   "page": 2,
+   "box": [
+    9.55,
+    8.74,
+    84.32,
+    2.43
+   ],
+   "title": "Bar 9: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 4,
+   "page": 2,
+   "box": [
+    9.55,
+    39.07,
+    84.32,
+    2.43
+   ],
+   "title": "Bar 11: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 5,
+   "page": 2,
+   "box": [
+    9.55,
+    69.41,
+    84.32,
+    2.43
+   ],
+   "title": "Bar 14: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 6,
+   "page": 5,
+   "box": [
+    9.54,
+    8.72,
+    84.33,
+    2.36
+   ],
+   "title": "Bar 28: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 7,
+   "page": 5,
+   "box": [
+    9.54,
+    60.24,
+    84.33,
+    2.35
+   ],
+   "title": "Bar 31: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 8,
+   "page": 6,
+   "box": [
+    9.54,
+    8.08,
+    84.33,
+    2.38
+   ],
+   "title": "Bar 34: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 9,
+   "page": 6,
+   "box": [
+    9.54,
+    46.76,
+    65.33,
+    2.36
+   ],
+   "title": "Bar 37: which voice is this?",
+   "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
+   "kind": "part"
+  },
+  {
+   "id": 10,
+   "page": 1,
+   "box": [
+    65.64,
+    24.17,
+    28.22,
+    2.42
+   ],
+   "title": "Bar 3, piano, right hand: rhythm doesn't add up",
+   "text": "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note.",
+   "kind": "other"
+  },
+  {
+   "id": 11,
+   "page": 2,
+   "box": [
+    9.55,
+    51.67,
+    31.51,
+    2.43
+   ],
+   "title": "Bar 11, piano, right hand: rhythm doesn't add up",
+   "text": "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note.",
+   "kind": "other"
+  },
+  {
+   "id": 12,
+   "page": 2,
+   "box": [
+    63.77,
+    51.67,
+    30.09,
+    2.43
+   ],
+   "title": "Bar 13, piano, right hand: rhythm doesn't add up",
+   "text": "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note.",
+   "kind": "other"
+  },
+  {
+   "id": 13,
+   "page": 3,
+   "box": [
+    42.54,
+    38.98,
+    24.71,
+    2.36
+   ],
+   "title": "Bar 17, piano, right hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  },
+  {
+   "id": 14,
+   "page": 3,
+   "box": [
+    67.25,
+    38.98,
+    26.61,
+    2.36
+   ],
+   "title": "Bar 18, piano, right hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  },
+  {
+   "id": 15,
+   "page": 6,
+   "box": [
+    9.54,
+    75.42,
+    26.43,
+    2.36
+   ],
+   "title": "Bar 37, piano, left hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  },
+  {
+   "id": 16,
+   "page": 6,
+   "box": [
+    35.97,
+    75.42,
+    19.86,
+    2.36
+   ],
+   "title": "Bar 38, piano, left hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  },
+  {
+   "id": 17,
+   "page": 6,
+   "box": [
+    55.83,
+    75.42,
+    19.03,
+    2.36
+   ],
+   "title": "Bar 39, piano, left hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  },
+  {
+   "id": 18,
+   "page": 6,
+   "box": [
+    74.86,
+    75.42,
+    19.0,
+    2.36
+   ],
+   "title": "Bar 40, piano, left hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  },
+  {
+   "id": 19,
+   "page": 6,
+   "box": [
+    41.31,
+    83.74,
+    12.03,
+    2.19
+   ],
+   "title": "Bar 42, piano, right hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  },
+  {
+   "id": 20,
+   "page": 6,
+   "box": [
+    63.93,
+    83.74,
+    14.19,
+    2.78
+   ],
+   "title": "Bar 43, piano, right hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  },
+  {
+   "id": 21,
+   "page": 6,
+   "box": [
+    62.45,
+    90.89,
+    20.9,
+    2.36
+   ],
+   "title": "Bar 43, piano, left hand: bar not filled",
+   "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
+   "kind": "rest-or-longer"
+  }
+ ]
+}
