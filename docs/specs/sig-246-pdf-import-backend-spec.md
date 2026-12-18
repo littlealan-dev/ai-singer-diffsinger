@@ -9,6 +9,7 @@ the main checkout, 2026-12-15). What carries over from it: the credit pattern (r
 safety rules, and the telemetry. What changed since then:
 
 - **Page selection** is new, and the draft preview has gone.
+- **Fermata runs as its own Cloud Run service**, `fermata-reader`, not as a binary inside our images.
 - **The repair runs in its own Cloud Run Job**, no longer in the preprocess worker.
 - **Validation** uses the re-engrave comparison against the PDF, sorted into P0, P1 and P2. The old structural
   checks against Fermata's draft are gone.
@@ -61,27 +62,29 @@ Out (separate stories):
 ## 4. Architecture
 
 ```
-                      Google Cloud project sightsinger-app (us-east4)                  │  project gen-lang-client-0416786104
-                                                                                         │  (SIG-246 cost only, us-central1)
- Browser ──HTTPS──► sightsinger-api  (Cloud Run service, CPU image)                       │
-   │                  ├─ /pdf-imports endpoints (C2)                                       │
-   │                  ├─ fermata CLI, run as a subprocess (C1) ── reads the PDF in ~1 s    │
-   │                  ├─ Firestore: pdfImports/{id}, quotes; GCS: source.pdf, review.json  │
-   │                  └─ on Fix It: reserve credits (C7), then start a job execution ──┐    │
-   │                                                                                    ▼    │
-   │                pdf-import-repair  (Cloud Run Job, one execution per Fix It)  (C3)   │
-   │                  ├─ fermata CLI: facts of the chosen pages (for C6)                  │
-   │                  ├─ agent loop: ADK + model adapter (C4) ────────────────────────────┼──► Gemini API
-   │                  │                                                                    │    (AI Studio key of this project)
-   │                  ├─ SandboxClient (C5) ──────────────────────────────────────────────┼──► Agent Platform sandbox
-   │                  │                                                                    │    (our image, no egress, no creds)
-   │                  ├─ validator P0/P1/P2 (C6), runs here, never in the sandbox          │
-   │                  ├─ settle or release credits (C7); commit the score; FullScore (C8)  │
-   │                  └─ chat message (chat model, main key) + Brevo email (C8)            │
-   └──polls GET /pdf-imports/{id} ◄── Firestore progress, heartbeat                        │
+        Google Cloud project sightsinger-app (us-east4)                                     │  project gen-lang-client-0416786104
+                                                                                            │  (SIG-246 cost only, us-central1)
+ Browser ──HTTPS──► sightsinger-api  (Cloud Run service, CPU image)                         │
+   │                  ├─ /pdf-imports endpoints (C2)                                        │
+   │                  ├─ HTTP ─► fermata-reader (C1, Cloud Run service): read ~1 s          │
+   │                  ├─ Firestore: pdfImports/{id}, quotes; GCS: source.pdf, review.json   │
+   │                  └─ on Fix It: reserve credits (C7), then start a job execution ─┐     │
+   │                                                                                  ▼     │
+   │                pdf-import-repair  (Cloud Run Job, one execution per Fix It)  (C3)      │
+   │                  ├─ HTTP ─► fermata-reader: facts of the chosen pages (for C6)         │
+   │                  ├─ agent loop: ADK + model adapter (C4) ──────────────────────────────┼──► Gemini API
+   │                  │                                                                     │    (AI Studio key of this project)
+   │                  ├─ SandboxClient (C5) ────────────────────────────────────────────────┼──► Agent Platform sandbox
+   │                  │                                                                     │    (our image, no egress, no creds)
+   │                  ├─ validator P0/P1/P2 (C6), runs here, never in the sandbox           │
+   │                  ├─ settle or release credits (C7); commit the score; FullScore (C8)   │
+   │                  └─ chat message (chat model, main key) + Brevo email (C8)             │
+   └──polls GET /pdf-imports/{id} ◄── Firestore progress, heartbeat                         │
 ```
 
-Two rules shape it:
+Three rules shape it:
+- **Untrusted files are parsed where they can't reach anything.** The PDF is read by `fermata-reader`, a service
+  with no permissions and no storage.
 - **Untrusted code never runs where our credentials live.** The agent's commands run only in the sandbox. The job
   only copies two kinds of file out (a PNG to look at, MusicXML to check), and parses both as untrusted input.
 - **Code decides success and the charge.** The validator (C6) is the only judge. The agent's own view never is.
@@ -90,7 +93,7 @@ Two rules shape it:
 
 | # | Component | Where it runs | New code (proposed paths) |
 |---|---|---|---|
-| C1 | **Fermata CLI**: `fermata read` and `fermata facts` | API image and repair-job image as a binary; sandbox image too | `third_party/fermata-cli/` (Rust crate pinned to a copyist commit), `src/backend/pdf_import/fermata.py` (wrapper) |
+| C1 | **Fermata reader**: `POST /read` and `POST /facts` | its own private Cloud Run service, `fermata-reader` | `services/fermata-reader/` (Rust, pinned copyist commit), `src/backend/pdf_import/fermata.py` (client) |
 | C2 | **Import service**: endpoints, store, quote, page trimming | `sightsinger-api` | `src/backend/pdf_import/{api,store,quote,pages}.py` |
 | C3 | **Repair job**: runs one Fix It from start to end | Cloud Run Job `pdf-import-repair` | `src/backend/pdf_import/job.py`, `Dockerfile.pdf-import-job` |
 | C4 | **Agent**: ADK loop, tools, prompt, budget, model adapter | inside C3 | `src/backend/pdf_import/{agent,agent_model,budget}.py`, `src/backend/config/system_prompt_pdf_import_agent.txt` |
@@ -100,27 +103,55 @@ Two rules shape it:
 | C8 | **Finish**: commit to the Song, `FullScore`, chat message, email | inside C3 | `commit_score_file` (shared with upload), `src/backend/pdf_import/finish.py` |
 | C9 | **FullScore**: the lossless parsed score | anywhere MusicXML is read | `src/musicxml/full_score.py` (§12) |
 
-### C1. Fermata CLI
+### C1. Fermata reader service (`fermata-reader`)
 
-- **Source:** a small Rust crate, `third_party/fermata-cli`, depending on `fermata-music/copyist` at a **pinned git
-  commit** (Cargo git dependency). It grows out of the two local examples from phase 0 (`sig246_draft.rs`,
-  `sig246_facts.rs`). Licence MIT/Apache-2.0, credited in `CREDITS.md`.
-- **`fermata read SOURCE.pdf`** prints one JSON document to stdout:
-  - `refusal`: `null`, or `{reason}`;
-  - `musicxml`, `fmn`;
-  - `pages[]`: `{page, width_pt, height_pt, systems, bars:[{number, staff, bbox}]}`;
-  - `unread[]`: `{bar, staff, reason}`;
-  - `questions[]` and `latent[]` in Fermata's own form: `{id, bar, bars, staves, kind, ask, why, page, spot, choices}`;
-  - `stats`: `{ms, systems, bars, notes, syllables}`;
-  - `copyist_rev`, `cli_version`.
-- **`fermata facts SOURCE.pdf [--pages 1,2,5]`** prints the PDF-side facts that the validator compares against
-  (bars, noteheads, lyric lines, text, signs, stems, beams), in the shape the harness's `pdfgate.py` and
-  `engrave_check.py` read today.
-- **Built once:** `docker/fermata-cli/Dockerfile` builds an image, `fermata-cli:<copyist-rev>-<cli-version>`,
-  holding a static binary. Every other image copies the binary out with `COPY --from=` (§7.2). One build serves
-  three images, so they never drift apart.
-- **The wrapper** (`fermata.py`) runs the binary as a subprocess with a 30 s timeout, a 1 GiB address-space limit
-  and a temp directory. It parses the JSON into typed objects. Both the API and the job use the same wrapper.
+A small private Cloud Run service, and the only place Fermata runs on our servers. The API calls it at upload; the
+repair job calls it for the validator's facts. Cloud Run owns its lifecycle (start, restart after a crash, scaling,
+request timeout, memory limit), so our code manages no process, thread pool or restart (Alan, 2026-12-18).
+
+- **Source:** `services/fermata-reader/`, the repo's first Rust code:
+  - `Cargo.toml`, depending on `fermata-music/copyist` (`fm-vector`) at a **pinned git commit**;
+  - `src/main.rs`, an axum server that grows out of phase 0's two local examples (`sig246_draft.rs`,
+    `sig246_facts.rs`);
+  - a `Dockerfile` with a Rust build stage and a `gcr.io/distroless/cc` runtime, running as non-root.
+
+  Licence MIT/Apache-2.0, credited in `CREDITS.md`.
+- **Endpoints:**
+
+| Endpoint | Request | Response |
+|---|---|---|
+| `POST /read` | the PDF bytes (`application/pdf`, ≤ 20 MB) | `200` JSON with these fields: <br>• `refusal`: `null`, or `{reason}` <br>• `musicxml`, `fmn` <br>• `pages[]`: `{page, width_pt, height_pt, systems, bars:[{number, staff, bbox}]}` <br>• `unread[]`: `{bar, staff, reason}` <br>• `questions[]` and `latent[]`, in Fermata's own form: `{id, bar, bars, staves, kind, ask, why, page, spot, choices}` <br>• `stats`: `{ms, systems, bars, notes, syllables}` |
+| `POST /facts` | the PDF bytes (the job sends the chosen pages only) | `200` JSON: the PDF-side facts the validator compares against (bars, noteheads, lyric lines, text, signs, stems, beams), in the shape the harness's `pdfgate.py` and `engrave_check.py` read today |
+| `GET /healthz` | – | `200` once the server is up (the Cloud Run startup probe) |
+
+  - Every response carries `copyistRev` and `readerVersion`.
+  - Fermata refusing a PDF is a normal `200` with `refusal` set.
+  - Errors are `{code}`:
+    - `400 not_pdf`;
+    - `413 pdf_too_large`;
+    - `500 read_crashed` (a caught panic);
+    - `503 read_timeout`.
+- **Limits inside the server:**
+  - The request body is capped at 20 MB.
+  - Each read runs on a blocking thread, one read per instance (concurrency 1).
+  - A read that passes 25 s gets `503 read_timeout`, and the server then exits. Cloud Run starts a fresh instance,
+    rather than leaving a stuck read running on this one.
+  - An instance that goes over its memory limit is killed and replaced by Cloud Run.
+- **The reader holds nothing.** It runs as its own service account with no roles. It reads no storage and keeps no
+  files: the PDF comes in the request and the result goes back in the response.
+- **Python client** (`src/backend/pdf_import/fermata.py`): one module, used by both the API and the job.
+  - Two calls, `read(pdf_bytes) -> Review` and `facts(pdf_bytes) -> Facts`, both returning typed objects.
+  - **Auth:** an ID token for the service URL, from the metadata server (`google.oauth2.id_token.fetch_id_token`).
+    Locally there is no auth (`FERMATA_READER_AUTH=none`).
+  - **Timeout and retry:** a 30 s timeout. One retry on a connection error, a timeout, `429`, `502` or `503`.
+  - **When the retry fails too, it reports one of two outcomes:**
+    - `read_timeout` or `read_crashed` both times → `FermataUnreadable`. The PDF itself is the problem, so the
+      import is refused as `pdf_unreadable`.
+    - anything else → `FermataUnavailable`. The service is the problem, so the API answers `503 reader_unavailable`
+      with no record. The job backs off for up to 5 minutes, then fails as `job_failed` and the credits are released.
+- **Version.** At any moment, one deployed revision serves both callers. The import stores the `copyistRev` it was
+  read with. The job takes the draft from the stored `review.json` and re-reads only the facts. If the reader was
+  redeployed in between, both revisions are logged. That does no harm, because both reads describe the same PDF.
 
 ### C2. Import service (in the API)
 
@@ -183,11 +214,10 @@ async def create_sandbox(settings, ttl_s) -> Sandbox           # picks the imple
 **Sandbox image** (`docker/pdf-import-sandbox/Dockerfile`, from phase 0's `sandbox/Dockerfile`):
 - `python:3.11-slim-bookworm`, poppler-utils, librsvg2-bin, DejaVu fonts;
 - pinned with hashes: music21, verovio, pypdfium2, lxml, opencv-python-headless, pillow, numpy;
-- the `fermata` binary (from C1);
 - `runner.py`: about 100 lines of standard-library Python, serving `/exec`, `/put` and `/get`;
 - `USER appuser` (uid 1000), `WORKDIR /workspace`.
-- Licences: pypdfium2 (Apache-2.0/BSD), verovio (LGPL, run as a separate program), music21 (BSD), Fermata
-  (MIT/Apache). No PyMuPDF (AGPL).
+- Licences: pypdfium2 (Apache-2.0/BSD), verovio (LGPL, run as a separate program), music21 (BSD). No PyMuPDF
+  (AGPL). The sandbox has no Fermata: phase 0 gave the agent Fermata's draft, and it never needed the reader.
 
 ### C6. Validator
 
@@ -204,8 +234,10 @@ See §10 and §8.8.
 
 | Option | For | Against | Verdict |
 |---|---|---|---|
-| **Binary in the API image, run as a subprocess** | The page picker needs the read within about 1 s, so it must be synchronous. No new service. The same binary is in the job image. | The API build pulls a prebuilt binary (no Rust toolchain in its build). An untrusted PDF is parsed in the API container. Mitigations: memory-safe Rust, a subprocess with a timeout and memory limit, a temp directory. | **Chosen** |
-| Its own Cloud Run service (`fermata-reader`) | Isolates untrusted parsing; scales on its own | One more service, IAM and cold start (1–3 s). Nothing needs this yet. | Later, if reads get heavy or a parser bug shows up |
+| **Its own Cloud Run service (`fermata-reader`)** | Cloud Run owns starting, restarting, scaling, the timeout and the memory limit; our code makes one HTTP call. One deployed version serves both the API and the job. The untrusted PDF is parsed away from the API, by a service with no permissions. The API and job images don't change, and neither build needs Rust. | One more service, deploy script and IAM grant. Tens of milliseconds per call. A cold start on the first read after idle, unless one instance stays warm. | **Chosen** (Alan, 2026-12-18) |
+| A binary in the API and job images, run as a one-shot subprocess per read | No new service | Our code would own the timeout, the memory limit and stuck processes (nothing in the backend runs subprocesses today). The two copies can drift between deploys. Untrusted parsing happens inside the API container. | No (Alan, 2026-12-18) |
+| A Python module built from the Rust code (PyO3), inside the API | No process at all; a plain call | No hard timeout or memory limit: one bad PDF can hang a thread or take down the API instance that other users are on. It still needs a thread pool to keep the event loop free. | No |
+| WASM inside the API (wasmtime) | Hard time and memory limits, in-process | An extra build target and glue code; slower than native | No |
 | In the browser (WASM) | Instant, no server CPU | The quote must come from data the client can't change, and the job needs the read anyway | Later, as a preview speed-up only |
 | Only in the repair job | API stays thin | The user would wait for a job start (≥ 30 s) before seeing pages and circles | No |
 
@@ -222,7 +254,7 @@ See §10 and §8.8.
 | Option | For | Against | Verdict |
 |---|---|---|---|
 | **Agent Platform custom container sandbox** | Proven in phase 0 and three benchmarks. gVisor in a Google tenant project, no egress, no credentials. Billed to GCP, so the Google for Startups credits may cover it. | **Preview.** The runner protocol is undocumented. Requests are capped at about 2 MB (chunking handles it). | **Dev and staging now. Prod depends on D3.** |
-| Agent Platform GA Shell sandbox, with our libraries in a snapshot used as a golden image | GA | Untested: can a snapshot carry our packages and the `fermata` binary? | **Test in phase B0** |
+| Agent Platform GA Shell sandbox, with our libraries in a snapshot used as a golden image | GA | Untested: can a snapshot carry our Python packages? | **Test in phase B0** |
 | Claude Managed Agents | Managed sandbox | Forces a Claude model; not on GFS credits; a second vendor for this feature | Fallback |
 | Our own sandbox on Cloud Run | Full control | Untrusted code in a Cloud Run container can reach the metadata server and our service account's token unless it runs in a separate service. Routing one import to one instance isn't guaranteed. We would own the isolation. | No |
 
@@ -232,10 +264,10 @@ See §10 and §8.8.
 
 | Item | Kind | Project / region | Image | Started by | Size and scaling | Identity |
 |---|---|---|---|---|---|---|
-| `sightsinger-api` | Cloud Run service (existing) | sightsinger-app / us-east4 | `sightsinger-cpu-backend` + `fermata` binary | users | unchanged | existing API service account |
+| `sightsinger-api` | Cloud Run service (existing) | sightsinger-app / us-east4 | `sightsinger-cpu-backend` (unchanged) | users | unchanged | existing API service account |
+| `fermata-reader` | **Cloud Run service (new)** | sightsinger-app / us-east4 | `fermata-reader:<copyist-rev>-<ver>` | the API (read at upload) and the job (facts), with ID tokens; `--no-allow-unauthenticated` | 1 vCPU, 2 GiB, concurrency 1, `--timeout=30s`; prod min 1 / max 10 instances, dev min 0. B0 measures memory and whether min 1 is worth its idle cost. | new SA `fermata-reader@sightsinger-app`, no roles |
 | `pdf-import-repair` | **Cloud Run Job (new)** | sightsinger-app / us-east4 | `sightsinger-pdf-import-job` | the API, via `run.googleapis.com/v2/…:run` with `PDF_IMPORT_ID` in env (the Sing All package pattern) | 2 vCPU, 4 GiB, `--task-timeout=7200s`, `--max-retries=1`, parallelism 1 | new SA `pdf-import-job@sightsinger-app` |
 | Sandbox instance and template | Agent Platform (new) | gen-lang-client-0416786104 / us-central1 | `pdf-import-sandbox:<tag>` in Artifact Registry there | created per Fix It by the job | 2 CPU, 4 GiB, TTL = wall cap + 10 min | none inside; the sandbox service agent pulls the image |
-| `fermata-cli` | build image only | Artifact Registry (sightsinger-app) | `fermata-cli:<rev>-<ver>` | used by the other image builds | – | – |
 | Gemini for the agent | API | gen-lang-client-0416786104 | – | the job | key spend cap set in AI Studio | AI Studio key in Secret Manager |
 
 - **Why the sandbox lives in the other project:** Alan's 2026-12-15 decision. All SIG-246 model and sandbox cost
@@ -247,9 +279,9 @@ See §10 and §8.8.
 
 | Script (new unless marked) | Does |
 |---|---|
-| `scripts/build_fermata_cli.sh` | Builds and pushes `fermata-cli:<rev>-<ver>` from `docker/fermata-cli/Dockerfile` |
-| `Dockerfile` (existing CPU backend) | Adds `COPY --from=…/fermata-cli:<tag> /fermata /usr/local/bin/fermata`. Built and deployed with the existing `build_cpu_backend_prod.sh` and `deploy_backend_cpu_prod.sh` (never the GPU-era scripts). |
-| `Dockerfile.pdf-import-job` | Like `Dockerfile.sing-all-package-job`: the backend code, plus `google-adk`, `google-cloud-aiplatform[agent_engines]`, `agentplatform` (pinned), verovio, pypdfium2 and the `fermata` binary. Entry point: `python -m src.backend.pdf_import.job`. |
+| `services/fermata-reader/Dockerfile`, `cloudbuild.fermata-reader.yaml`, `scripts/build_fermata_reader_prod.sh` / `deploy_fermata_reader_prod.sh` | Build the image. Then `gcloud run deploy fermata-reader` with the §7.1 settings and the `/healthz` startup probe, at 0% traffic. Smoke-test `/read` on a fixture PDF through the tagged URL, then promote. These are the same steps as the CPU backend deploy. |
+| `Dockerfile` (existing CPU backend) | **Unchanged.** The API reaches Fermata over HTTP. It is still built and deployed with `build_cpu_backend_prod.sh` and `deploy_backend_cpu_prod.sh` (never the GPU-era scripts). |
+| `Dockerfile.pdf-import-job` | Like `Dockerfile.sing-all-package-job`: the backend code, plus `google-adk`, `google-cloud-aiplatform[agent_engines]`, `agentplatform` (pinned), verovio and pypdfium2. Entry point: `python -m src.backend.pdf_import.job`. |
 | `scripts/build_pdf_import_job_prod.sh` / `deploy_pdf_import_job_prod.sh` | `gcloud run jobs deploy pdf-import-repair …` with the settings in §7.1 and the env in §7.4 |
 | `docker/pdf-import-sandbox/Dockerfile` + `scripts/build_pdf_import_sandbox.sh` | Builds and pushes the sandbox image to the SIG-246 project's registry |
 | `scripts/setup_pdf_import_sandbox.py` | Once per image, in this order: create the instance (once), create the template from the image, grant the sandbox service agent `roles/artifactregistry.reader` (it exists only after the first template), smoke-test one sandbox, delete the old template, and write the names into the env |
@@ -257,6 +289,7 @@ See §10 and §8.8.
 - **One shared starter for Cloud Run Job executions.** `sing_all_package._start_package` already starts the Sing All
   package and the Song ZIP. PDF import would be its third caller, so it moves to `src/backend/cloud_run_jobs.py` as
   `start_job_execution(job_name, env)`, and all three call it (rule of three).
+- **`deployment_architecture.md`** gets the new service and the new job.
 - **Pinned dependencies with hashes:** ADK, the Agent Platform SDK and LiteLLM. LiteLLM 1.82.7 and 1.82.8 on PyPI
   shipped malicious code, so pin a safe version or leave it out until a non-Gemini adapter is needed.
 
@@ -264,6 +297,8 @@ See §10 and §8.8.
 
 | Grant | To | Why |
 |---|---|---|
+| `roles/run.invoker` on `fermata-reader` | API service account and `pdf-import-job` SA | Call the reader |
+| none | `fermata-reader` SA | The reader reads nothing and calls nothing |
 | Permission to run `pdf-import-repair` with overrides (the same role the API has on `sing-all-package`) | API service account | Start an execution per Fix It |
 | `roles/datastore.user`, Storage object admin on the app bucket, Secret Manager accessor on the three secrets below | `pdf-import-job` SA | Read and write the import record, files, credits and the Song |
 | `roles/aiplatform.user` **in project gen-lang-client-0416786104** | `pdf-import-job` SA | Create, run and delete sandboxes |
@@ -282,7 +317,7 @@ checked in phase 0).
 | Setting | API | Job | Start value |
 |---|---|---|---|
 | `PDF_IMPORT_ENABLED`, `PDF_IMPORT_ALLOWLIST` | ✓ | | off in prod; test accounts only |
-| `FERMATA_BIN` | ✓ | ✓ | `/usr/local/bin/fermata` |
+| `FERMATA_READER_URL`, `FERMATA_READER_AUTH` (`id_token` or `none`), `FERMATA_READER_TIMEOUT_SECONDS` | ✓ | ✓ | the service URL, `id_token`, 30 |
 | `PDF_MAX_BYTES`, `PDF_MAX_PAGES`, `PDF_MAX_CHOSEN_PAGES` | ✓ | | 20 MB, 40, 12 |
 | `PDF_IMPORT_JOB` (full job resource name), `PDF_IMPORT_JOB_TRANSPORT` (`cloud_run_job` or `inline`) | ✓ | | like `SING_ALL_PACKAGE_*` |
 | `PDF_IMPORT_SANDBOX` (`agent_platform` or `fake`), `PDF_IMPORT_SANDBOX_PROJECT`, `_LOCATION`, `_INSTANCE`, `_TEMPLATE` | | ✓ | the SIG-246 project, us-central1 |
@@ -295,7 +330,9 @@ checked in phase 0).
 ### 7.5 Environments
 
 - **Local dev:**
-  - The API runs a locally built `fermata` (`cargo build` in `third_party/fermata-cli`), with `FERMATA_BIN` pointing at it.
+  - The reader runs on the laptop: `scripts/run_fermata_reader_local.sh` (`cargo run --release` in
+    `services/fermata-reader`, port 8091), with `FERMATA_READER_URL=http://localhost:8091` and
+    `FERMATA_READER_AUTH=none`. It joins the local setup steps for a new worktree.
   - The repair runs inline in the API process (`PDF_IMPORT_JOB_TRANSPORT=inline`), as the Sing All package does locally.
   - It uses `PDF_IMPORT_REPAIR_MODE=fake` or the dev sandbox template. Creating cloud resources for dev needs
     Alan's yes each time.
@@ -309,7 +346,7 @@ checked in phase 0).
 | Model | about $2 on average, capped at the job budget (3× the fit, §8.6) |
 | Sandbox | about $0.03 (phase 0: 544 s at 2 vCPU and 4 GiB). Warm-pool charges for a standing template are **unknown**: check them in B0. |
 | Job compute | about $0.04 (2 vCPU and 4 GiB for about 15 min at Cloud Run Jobs list price). Confirm on the billing report. |
-| Fermata read in the API | negligible |
+| Fermata reader | about 1 s of 1 vCPU per read. In prod, one warm instance on top (its idle cost to be checked on the billing report in B0). |
 
 ## 8. Data and flows
 
@@ -318,7 +355,7 @@ checked in phase 0).
 ```
 uid, sessionId, status, createdAt, updatedAt, expiresAt          # expiresAt: 24 h after create while choosing
 file      {name, bytes, sha256, pageCount, path}                 # path: GCS source.pdf
-fermata   {copyistRev, cliVersion, readMs, refusal, reviewPath}
+fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath}
 pages     [{page, widthPt, heightPt, music, firstBar, lastBar, bars, staffBars, unreadStaffBars, questions}]
 questions [{id, page, kind, bar, bars, staves:[{partId, partName, staff, staffCount}], boxes}]   # boxes: [x0,y0,x1,y1], PDF points, y down
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
@@ -371,7 +408,9 @@ create_import(session, file, replace):
     not %PDF → 400 not_pdf
     encrypted, > PDF_MAX_PAGES → record status refused with code pdf_encrypted / pdf_too_many_pages
     store source.pdf
-    review = fermata.read(pdf)                                   # C1, timeout 30 s
+    review = fermata.read(pdf)                                   # C1 client (HTTP): 30 s, one retry
+        FermataUnavailable → 503 reader_unavailable (no record; the UI asks the user to try again)
+        FermataUnreadable  → refused pdf_unreadable
     review.refusal → refused: no vector music on any page → pdf_scanned, else pdf_unreadable
     draft = review.musicxml; parse it with FullScore (§12); fails → refused pdf_unreadable
     pages = pages_from_review(review)          # music = the page has ≥ 1 bar; first/last printed bar numbers;
@@ -428,7 +467,7 @@ main(importId):
     rec = load; if rec.status is terminal: exit 0                   # idempotent on a retry
     heartbeat every 30 s: repair.heartbeatAt, stage, fraction, etaSeconds
     pdf_subset, draft_subset = trim_to_pages(review, rec.repair.pages)       # §8.4
-    facts = fermata.facts(pdf_subset)  → facts.json
+    facts = fermata.facts(pdf_subset)  → facts.json             # C1; unavailable: back off ≤ 5 min, then failed (job_failed)
     if PDF_IMPORT_REPAIR_MODE == fake: result = draft_subset after 20 s of fake progress; go to finish
     budget = clamp(MULTIPLIER × fit(pages, unreadStaffBars), MIN, MAX) − rec.repair.spentUsd   # spend survives a retry
     sandbox = create_sandbox(ttl = MAX_WALL + 600)
@@ -646,7 +685,9 @@ FullScore
 | Choosing import lifetime | 24 h; then its files are deleted |
 | Source PDF after `done` | D8 |
 
-- **The PDF is untrusted.** `fermata` runs in a subprocess with a timeout, a memory limit and a temp directory.
+- **The PDF is untrusted.** Fermata parses it in its own service (C1). That service has no permissions and stores no
+  files. It caps the request body, ends a read at 25 s, and runs under a memory limit. A crash costs one instance,
+  which Cloud Run replaces.
 - **The agent's code is untrusted.** It runs only in the sandbox: gVisor, no internet, no credentials, a
   per-command timeout and a TTL.
 - **Only two kinds of file** leave the sandbox (PNG for `look`, MusicXML for `check`/`submit`). Both are
@@ -676,9 +717,15 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 ## 15. Tests
 
-- **Fermata wrapper:** parsing of the `read` JSON for a scan refusal, an unreadable refusal and a normal read;
-  page facts (pages with no music, first and last printed bars, unread per page); the question mapping (staff
-  names, boxes); a timeout.
+- **Fermata client:**
+  - parsing the `/read` JSON for a scan refusal, an unreadable refusal and a normal read;
+  - page facts: pages with no music, the first and last printed bars, unread bars per page;
+  - the question mapping: staff names and boxes;
+  - the retry, and the split between unavailable and unreadable.
+- **Reader service** (Rust tests in `services/fermata-reader`):
+  - a golden read of two corpus PDFs;
+  - the body cap, `not_pdf` and a refusal;
+  - the timeout exit.
 - **`trim_to_pages`:** a pickup; the attributes carried into the first kept bar; non-adjacent pages; a bar split
   across a page break.
 - **Quote:** sums per page, `MIN_CREDITS`, an empty selection, too many pages, expiry, `quote_changed`.
@@ -704,7 +751,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | Phase | Tasks | Done when |
 |---|---|---|
 | **B0. Before the build** (part done in phase 0) | The validator items in §9; the sandbox launch path (D3: test the GA Shell sandbox with a snapshot); check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.4 and the wall cap from measured p95; D1 pricing | each item has its result, and Alan has decided D1 and D3 |
-| **B1. Read and quote** | C1 Fermata CLI and image; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
+| **B1. Read and quote** | C1 `fermata-reader` service (code, image, deploy script) and its client; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
 | **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
 | **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
 

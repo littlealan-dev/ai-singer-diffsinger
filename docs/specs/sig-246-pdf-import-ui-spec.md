@@ -365,6 +365,7 @@ export type PdfImportQuote = {
 | `pdf_too_large` | 413 | over `maxBytes` | "This PDF is over {maxBytes/1 MB} MB. Try the pages you need as a smaller PDF." |
 | `song_busy` | 409 | the Song is singing or has another import, and `replace` wasn't set | the existing "busy" copy for uploads |
 | `credits_locked` | 402 | the existing upload rule | the existing paywall |
+| `reader_unavailable` | 503 | the PDF reader service can't be reached (no record is made) | "I couldn't open PDFs just now. Try again in a minute." |
 | refused `pdf_scanned` | 201 | no printed music vectors (a scan or a photo) | "This PDF is a scan or a photo. I can read PDFs made by notation software (MuseScore, Sibelius, Finale, Dorico…). If you have the MusicXML, add that instead." |
 | refused `pdf_unreadable` | 201 | Fermata can't read it | "I couldn't read the music in this PDF. If you have the MusicXML, add that instead." |
 | refused `pdf_encrypted` | 201 | password-protected | "This PDF is password-protected. Remove the password and add it again." |
