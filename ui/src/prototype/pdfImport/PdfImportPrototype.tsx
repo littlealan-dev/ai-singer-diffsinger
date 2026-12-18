@@ -290,7 +290,7 @@ function ChatAfterStart({ stage, progress, fileName, pages, bars, questions }: {
             </>
           ) : (
             <>
-              <p>Your score is ready: <strong>{bars} bars</strong>, voice and piano. I checked every bar against your PDF.</p>
+              <p>Your score is ready: <strong>{bars} bars</strong>, voice and piano. I checked every bar against your PDF; they're side by side on the right.</p>
               <p>Which part would you like me to sing first?</p>
             </>
           )}
@@ -301,7 +301,11 @@ function ChatAfterStart({ stage, progress, fileName, pages, bars, questions }: {
 }
 
 function ScoreArea({ stage, data, ticked, progress }: { stage: Stage; data: Data | null; ticked: boolean[]; progress: number }) {
-  const [view, setView] = useState<"score" | "original">("score");
+  const [view, setView] = useState<"compare" | "score">("compare");
+  const [xml, setXml] = useState<string | null>(null);
+  useEffect(() => {
+    if (stage === "done" && xml === null) fetch(DATA_URL + "result.musicxml").then((r) => r.text()).then(setXml);
+  }, [stage, xml]);
   if (!data || stage === "studio" || stage === "reading" || stage === "pages") {
     return (
       <div className="pi-score-empty">
@@ -327,13 +331,23 @@ function ScoreArea({ stage, data, ticked, progress }: { stage: Stage; data: Data
   return (
     <div className="pi-score-done">
       <div className="pi-seg pi-view-toggle">
-        <button type="button" className={clsx({ on: view === "score" })} onClick={() => setView("score")}>Score</button>
-        <button type="button" className={clsx({ on: view === "original" })} onClick={() => setView("original")}>Original PDF</button>
+        <button type="button" className={clsx({ on: view === "compare" })} onClick={() => setView("compare")}>Side by side</button>
+        <button type="button" className={clsx({ on: view === "score" })} onClick={() => setView("score")}>Score only</button>
       </div>
-      {view === "score" ? <OsmdScore url={DATA_URL + "result.musicxml"} /> : (
-        <div className="pi-score-originals">
-          {originals.map(({ p, i }) => (
-            <div key={i} className="pi-original-page"><img src={DATA_URL + p.src} alt={`Page ${i + 1}`} /></div>
+      {view === "score" ? <OsmdScore xml={xml} /> : (
+        // one row per PDF page: the page, and the same bars as SightSinger read them, with the PDF's line breaks
+        <div className="pi-compare">
+          {originals.filter(({ p }) => p.music && p.bars).map(({ p, i }) => (
+            <div key={i} className="pi-compare-row">
+              <figure className="pi-compare-cell">
+                <figcaption>Your PDF · page {i + 1}</figcaption>
+                <img src={DATA_URL + p.src} alt={`Page ${i + 1} of your PDF`} />
+              </figure>
+              <figure className="pi-compare-cell">
+                <figcaption>SightSinger · bars {p.bars![0]}–{p.bars![1]}</figcaption>
+                <OsmdScore xml={xml} from={p.bars![0]} to={p.bars![1]} />
+              </figure>
+            </div>
           ))}
         </div>
       )}
@@ -341,22 +355,30 @@ function ScoreArea({ stage, data, ticked, progress }: { stage: Stage; data: Data
   );
 }
 
-function OsmdScore({ url }: { url: string }) {
+function OsmdScore({ xml, from, to }: { xml: string | null; from?: number; to?: number }) {
   const host = useRef<HTMLDivElement | null>(null);
+  const slice = from !== undefined;
   useEffect(() => {
+    if (!xml) return;
     let cancelled = false;
     (async () => {
       const { OpenSheetMusicDisplay } = await import("opensheetmusicdisplay");
       if (cancelled || !host.current) return;
       host.current.innerHTML = "";
-      const osmd = new OpenSheetMusicDisplay(host.current, { autoResize: true, backend: "svg", drawTitle: true });
-      const xml = await (await fetch(url)).text();
+      const credits = !slice || from === 1;
+      const osmd = new OpenSheetMusicDisplay(host.current, {
+        autoResize: true, backend: "svg", newSystemFromXML: true,
+        drawTitle: credits, drawSubtitle: credits, drawComposer: credits, drawLyricist: credits,
+        ...(slice ? { drawFromMeasureNumber: from, drawUpToMeasureNumber: to } : {}),
+      });
       await osmd.load(xml);
+      // about the PDF page's own scale, so each line holds the same bars as the PDF line next to it
+      if (slice) osmd.zoom = Math.max(0.2, Math.min(0.6, host.current.clientWidth / 1500));
       if (!cancelled) osmd.render();
     })();
     return () => { cancelled = true; };
-  }, [url]);
-  return <div className="pi-osmd" ref={host} />;
+  }, [xml, from, to, slice]);
+  return <div className={clsx("pi-osmd", slice && "pi-osmd-slice")} ref={host} />;
 }
 
 // ------------------------------------------------------------------ the import sheet
@@ -418,7 +440,7 @@ function ImportSheet(props: SheetProps) {
                 </div>
               </div>
               {nQuestions > 0 ? (
-                <p className="pi-hand pi-review-line">
+                <p className="pi-review-line">
                   {variant === "b1" ? `${nQuestions} spots circled to check.` : `${nQuestions} notes left on the pages.`} Open a page to see why.
                 </p>
               ) : null}
@@ -458,12 +480,7 @@ function ImportSheet(props: SheetProps) {
               <strong>{nTicked} {nTicked === 1 ? "page" : "pages"} · {props.bars} bars</strong>
               <span className="pi-small">About 10 min. I'll email you when it's done.</span>
             </div>
-            <div className="pi-fix">
-              <span className="pi-balance pi-small">You have {CREDITS} cr<br />{CREDITS - price} left after</span>
-              <button type="button" className="pi-primary" disabled={nTicked === 0 || price > CREDITS} onClick={props.onStart}>
-                Fix It · {price} cr
-              </button>
-            </div>
+            <FixIt price={price} nTicked={nTicked} onStart={props.onStart} />
           </div>
         ) : null}
       </div>
@@ -476,12 +493,26 @@ function ImportSheet(props: SheetProps) {
           data={data}
           index={viewer}
           ticked={ticked}
+          price={price}
+          nTicked={nTicked}
+          onStart={props.onStart}
           onToggle={toggle}
           onMove={(d) => setViewer((v) => (v === null ? v : Math.min(data.pages.length - 1, Math.max(0, v + d))))}
           onClose={() => setViewer(null)}
         />
       ) : null}
     </>
+  );
+}
+
+function FixIt({ price, nTicked, onStart }: { price: number; nTicked: number; onStart: () => void }) {
+  return (
+    <div className="pi-fix">
+      <span className="pi-balance pi-small">You have {CREDITS} cr<br />{CREDITS - price} left after</span>
+      <button type="button" className="pi-primary" disabled={nTicked === 0 || price > CREDITS} onClick={onStart}>
+        Fix It · {price} cr
+      </button>
+    </div>
   );
 }
 
@@ -521,8 +552,9 @@ function MarkerChip({ variant, n }: { variant: Variant; n: number }) {
 }
 
 // ------------------------------------------------------------------ one page, large, with the markers
-function PageViewer({ variant, data, index, ticked, onToggle, onMove, onClose }: {
-  variant: Variant; data: Data; index: number; ticked: boolean[]; onToggle: (i: number) => void; onMove: (d: number) => void; onClose: () => void;
+function PageViewer({ variant, data, index, ticked, price, nTicked, onStart, onToggle, onMove, onClose }: {
+  variant: Variant; data: Data; index: number; ticked: boolean[]; price: number; nTicked: number; onStart: () => void;
+  onToggle: (i: number) => void; onMove: (d: number) => void; onClose: () => void;
 }) {
   const page = data.pages[index];
   // in reading order, so the notes are numbered top to bottom, left to right
@@ -594,11 +626,14 @@ function PageViewer({ variant, data, index, ticked, onToggle, onMove, onClose }:
         <button type="button" className="pi-nav next" onClick={() => onMove(1)} disabled={index === data.pages.length - 1} aria-label="Next page"><ChevronRight size={22} /></button>
       </div>
       {activeQ && isTouch() ? <Explain q={activeQ} variant={variant} floating={false} onClose={() => setPinned(null)} /> : null}
-      {qs.length === 0 ? (
-        <div className="pi-viewer-foot pi-small">{page.music ? "Nothing on this page looked doubtful. The AI still checks every bar." : "I found no music on this page, so it's left out unless you tick it."}</div>
-      ) : (
-        <div className="pi-viewer-foot pi-small">{isTouch() ? "Tap" : "Point at"} a {variant === "b1" ? "circle" : "note"} to see what the first reading wasn't sure about. You don't need to fix anything: the AI does.</div>
-      )}
+      <div className="pi-bottom-bar pi-viewer-bar">
+        <span className="pi-small pi-viewer-hint">
+          {qs.length === 0
+            ? page.music ? "Nothing on this page looked doubtful. The AI still checks every bar." : "I found no music on this page, so it's left out unless you tick it."
+            : `${isTouch() ? "Tap" : "Point at"} a ${variant === "b1" ? "circle" : "note"} to see what the first reading wasn't sure about. You don't need to fix anything: the AI does.`}
+        </span>
+        <FixIt price={price} nTicked={nTicked} onStart={onStart} />
+      </div>
     </div>
   );
 }

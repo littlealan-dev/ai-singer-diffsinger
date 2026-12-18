@@ -175,7 +175,7 @@ On branch `prototype/sig-246-pdf-import-b`. It uses fake data and no backend.
   3. Choose the pages, all on one screen: the song title and composer, the original PDF pages with music pages pre-ticked and a mark count on each, and a bottom bar with pages, bars, the balance and **Fix It · N cr**.
   4. Tap a page to see it large, with the marks. Hover on desktop, or tap on a phone, to read a mark's explanation.
   5. Start with **Fix It · N cr**: progress in the chat, with the PDF shown while the AI works.
-  6. Done: the score rendered with OSMD from the agent's b5 file, with a Score / Original PDF toggle.
+  6. Done: each chosen page of the PDF beside the same bars of the new score (OSMD, from the agent's b5 file), with the PDF's line breaks. "Score only" shows the whole score.
 - **Files:**
   - `ui/prototype/pdf-import.html`;
   - `ui/src/prototype/pdfImport/`;
@@ -191,3 +191,10 @@ Alan prefers B.1 (circles): it should feel like a person has reviewed the score 
 - The marks (page chips, the summary line, the explanation cards) use Kalam, a plain handwriting font, with the titles in red ink.
 - The "Check and start" step is gone. Title and composer are now on the pages screen, and "Parts found" was dropped.
 - "Continue" became **Fix It · N cr**, with "You have 120 cr / N left after" next to it.
+
+### Feedback round 2 (2026-12-18)
+
+- Only the reviewer's notes (the cards that open from a circle) are handwritten. The pages screen is back in the normal font, because the app wrote that text, not the reviewer.
+- The page zoom screen has the same **Fix It · N cr** bar, so you don't need to go back to start.
+- After the fix, the score panel shows **Side by side** by default. It has one row per page: your PDF page, then the same bars as SightSinger read them. The fake result has the PDF's line breaks, and the score is drawn at about the PDF's scale, so each line holds the same bars. When the panel is narrower than 560px (on a phone), the two sit one above the other.
+- **Seen while testing:** at 1440px with the chat open, each side is only about 375px wide, so both are small.

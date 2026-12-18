@@ -3,7 +3,6 @@
 @import url("https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&display=swap");
 
 :root { --pi-proto-h: 54px; --pi-hand: "Kalam", "Comic Sans MS", cursive; --pi-red-ink: #d0261b; }
-.pi-hand { font-family: var(--pi-hand); }
 .pi-shell { padding-top: 46px; }
 
 /* ---------------------------------------------------------------- prototype controls */
@@ -54,6 +53,13 @@
 .pi-score-done { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
 .pi-view-toggle { align-self: flex-start; }
 .pi-osmd { flex: 1; overflow: auto; background: #fff; border-radius: 10px; padding: 8px; }
+.pi-osmd-slice { flex: none; overflow: hidden; border-radius: 6px; padding: 4px 2px; min-height: 120px; }
+.pi-compare { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; display: flex; flex-direction: column; gap: 22px; padding-right: 4px; }
+.pi-compare-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+.pi-compare-cell { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.pi-compare-cell figcaption { font-size: 12px; color: var(--text-muted); }
+.pi-compare-cell img { display: block; width: 100%; border-radius: 6px; background: #fff; }
+@container (max-width: 560px) { .pi-compare-row { grid-template-columns: 1fr; } }
 
 /* ---------------------------------------------------------------- the sheet */
 .pi-overlay {
@@ -112,7 +118,7 @@
   position: absolute; right: 6px; bottom: 6px; display: inline-flex; align-items: center; gap: 5px;
   padding: 3px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
 }
-.pi-chip-circle { background: #fff; color: var(--pi-red-ink); border: 1.5px solid var(--pi-red-ink); font-family: var(--pi-hand); font-size: 15px; font-weight: 700; padding: 1px 9px 0; }
+.pi-chip-circle { background: #fff; color: var(--pi-red-ink); border: 1.5px solid var(--pi-red-ink); }
 .pi-chip-note { background: #ffe066; color: #5c4400; border-radius: 4px 4px 4px 4px; }
 .pi-chip-ring { width: 11px; height: 11px; border: 2px solid var(--pi-red-ink); border-radius: 50%; display: inline-block; flex: none; }
 
@@ -135,7 +141,7 @@
   min-height: 44px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.04);
   color: var(--text-strong); font: inherit; font-size: 16px; padding: 0 12px;
 }
-.pi-review-line { margin: -4px 0 14px; color: #ff8a80; font-size: 19px; line-height: 1.3; }
+.pi-review-line { margin: -4px 0 14px; color: #ff8a80; font-size: 14px; }
 .pi-note { margin: 0 0 14px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 216, 77, 0.1); color: #ffe7a1; font-size: 14px; }
 .pi-fix { display: flex; align-items: center; gap: 14px; flex: none; }
 .pi-balance { text-align: right; line-height: 1.35; }
@@ -155,7 +161,7 @@
   display: flex; align-items: center; justify-content: center;
 }
 .pi-nav:disabled { opacity: 0.2; cursor: default; }
-.pi-viewer-foot { padding: 10px 16px; padding-bottom: max(10px, env(safe-area-inset-bottom)); border-top: 1px solid rgba(255, 255, 255, 0.08); text-align: center; }
+.pi-viewer-hint { flex: 1; min-width: 0; }
 
 /* B.1: a teacher's red circle around the doubtful spot */
 .pi-circle {
