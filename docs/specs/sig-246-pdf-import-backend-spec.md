@@ -208,8 +208,8 @@ async def create_sandbox(settings, ttl_s) -> Sandbox           # picks the imple
   POST, forwarded by the platform to our runner's `/exec`, `/put` or `/get` on the template's port. Pin the
   `agentplatform` SDK version: the runner protocol isn't documented.
 - **`fake`**: for tests and local runs with no cloud.
-- **A GA implementation, if phase B0 finds one** (D3). Because the runner protocol is ours, any host that runs our
-  image and forwards HTTP to its port fits behind this interface.
+- **Another host, if ever needed.** Because the runner protocol is ours, any host that runs our image and forwards
+  HTTP to its port fits behind this interface. Nothing else is built now (D3).
 
 **Sandbox image** (`docker/pdf-import-sandbox/Dockerfile`, from phase 0's `sandbox/Dockerfile`):
 - `python:3.11-slim-bookworm`, poppler-utils, librsvg2-bin, DejaVu fonts;
@@ -253,10 +253,19 @@ See §10 and §8.8.
 
 | Option | For | Against | Verdict |
 |---|---|---|---|
-| **Agent Platform custom container sandbox** | Proven in phase 0 and three benchmarks. gVisor in a Google tenant project, no egress, no credentials. Billed to GCP, so the Google for Startups credits may cover it. | **Preview.** The runner protocol is undocumented. Requests are capped at about 2 MB (chunking handles it). | **Dev and staging now. Prod depends on D3.** |
-| Agent Platform GA Shell sandbox, with our libraries in a snapshot used as a golden image | GA | Untested: can a snapshot carry our Python packages? | **Test in phase B0** |
-| Claude Managed Agents | Managed sandbox | Forces a Claude model; not on GFS credits; a second vendor for this feature | Fallback |
+| **Agent Platform custom container sandbox** | Proven in phase 0 and three benchmarks. gVisor in a Google tenant project, no egress, no credentials. Billed to GCP, so the Google for Startups credits may cover it. | **Preview.** The runner protocol is undocumented. Requests are capped at about 2 MB (chunking handles it). | **Chosen for dev and prod, in Preview** (Alan, 2026-12-18, D3) |
+| Agent Platform GA Shell sandbox, with our libraries in a snapshot used as a golden image | GA | Untested: can a snapshot carry our Python packages? | Not now; an option if Preview causes trouble |
+| Claude Managed Agents | Managed sandbox | Forces a Claude model; not on GFS credits; a second vendor for this feature | Not now; an option if Preview causes trouble |
 | Our own sandbox on Cloud Run | Full control | Untrusted code in a Cloud Run container can reach the metadata server and our service account's token unless it runs in a separate service. Routing one import to one instance isn't guaranteed. We would own the isolation. | No |
+
+**Running on Preview: what that means and how we handle it**
+- Preview has no SLA, and the service may change or be withdrawn with notice.
+- Pin the `agentplatform` SDK version. The runner protocol isn't documented, so a contract test (§15) runs one
+  `/exec`, `/put` and `/get` round trip against the dev template before each deploy of the job.
+- **If sandbox creation fails,** the job releases the credits and fails with `job_failed`, so the user isn't charged. The
+  daily report shows the sandbox failure rate (§14).
+- **Watch the platform's release notes** for the custom-container sandbox changing stage or terms.
+- **A switch to another host** goes behind the `Sandbox` interface (C5), without touching the agent.
 
 ## 7. Deployment
 
@@ -713,6 +722,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 - credits charged; model, sandbox and job cost; wall time p50/p90;
 - **cost per usable score** = all repair spend (failed included) ÷ `done`;
 - P2 warnings per done import;
+- sandbox create failures, as a count and a rate (the custom container sandbox is Preview, §6.3);
 - re-uploads or chat edits of that Song within 24 h, as a proxy for "still wrong".
 
 ## 15. Tests
@@ -740,6 +750,9 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
   - the budget end with a P1 failure (D4);
   - a stop mid-run;
   - the sandbox always deleted, including after an exception.
+- **Sandbox runner contract (live, no model):** create a sandbox from the dev template; run one `/exec`, `/put` and
+  `/get` round trip, including a file over 1 MB in chunks; then delete the sandbox. This runs before each deploy of the
+  job, because the runner protocol is undocumented and in Preview. It uses no LLM, but it does create a cloud sandbox.
 - **Conformance (opt-in, live):** one tiny task per allowed adapter against the dev template. It must call `run`,
   `look`, `check` and `submit`; the image must reach the model; usage must be counted; the reasoning level must
   apply. Live runs use real LLM spend, so each run needs Alan's go-ahead.
@@ -750,7 +763,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 | Phase | Tasks | Done when |
 |---|---|---|
-| **B0. Before the build** (part done in phase 0) | The validator items in §9; the sandbox launch path (D3: test the GA Shell sandbox with a snapshot); check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.4 and the wall cap from measured p95; D1 pricing | each item has its result, and Alan has decided D1 and D3 |
+| **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.4 and the wall cap from measured p95; D1 pricing | each item has its result, and Alan has decided D1 |
 | **B1. Read and quote** | C1 `fermata-reader` service (code, image, deploy script) and its client; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
 | **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
 | **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
@@ -761,7 +774,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 |---|---|---|
 | D1 | The rate: `PRICE_MULTIPLIER`, `CREDIT_VALUE_USD`, `MIN_CREDITS` | Price on list cost from the fit (§11); set the values once B2's benchmark has the real cost per usable score; version them |
 | D2 | Offer "use Fermata's draft as is" for free? | **No, not in v1.** The agreed flow has one action, Fix It. A free draft is 2–9% wrong, and the user would find that out while singing. |
-| D3 | The sandbox at paid launch, while custom containers are Preview | Test the GA Shell sandbox with a snapshot in B0. If it works, use it in prod behind the same interface. If not, you choose: launch on Preview with Claude Managed Agents as the fallback, or wait. |
+| D3 | The sandbox at paid launch, while custom containers are Preview | **Decided (Alan, 2026-12-18): launch on the custom container sandbox in Preview.** How Preview risk is handled is under §6.3. |
 | D4 | The budget runs out, and the last file passes P0 but fails P1 | **Commit it, charge nothing**, and the chat model says what may still differ (`remaining` plus the P1 list). This keeps "charged only for a checked score" true. The daily report watches how often it happens. |
 | D5 | Wording of the circle notes | **The UI words them from the question `kind`** (UI spec §5.4): instant, free and translatable. It isn't chat text, so the chat-text rule doesn't apply. |
 | D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
