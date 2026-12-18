@@ -172,11 +172,10 @@ On branch `prototype/sig-246-pdf-import-b`. It uses fake data and no backend.
 - **Flow:**
   1. "Choose a file" or "+" → "Add a score…" (any file loads the sample), or the sample link.
   2. Reading (thumbnails fill in).
-  3. Choose the pages: the original PDF pages, with music pages pre-ticked and a mark count on each.
+  3. Choose the pages, all on one screen: the song title and composer, the original PDF pages with music pages pre-ticked and a mark count on each, and a bottom bar with pages, bars, the balance and **Fix It · N cr**.
   4. Tap a page to see it large, with the marks. Hover on desktop, or tap on a phone, to read a mark's explanation.
-  5. Check and start: title, parts, pages, the list of marks, and the price.
-  6. Start: progress in the chat, with the PDF shown while the AI works.
-  7. Done: the score rendered with OSMD from the agent's b5 file, with a Score / Original PDF toggle.
+  5. Start with **Fix It · N cr**: progress in the chat, with the PDF shown while the AI works.
+  6. Done: the score rendered with OSMD from the agent's b5 file, with a Score / Original PDF toggle.
 - **Files:**
   - `ui/prototype/pdf-import.html`;
   - `ui/src/prototype/pdfImport/`;
@@ -184,3 +183,11 @@ On branch `prototype/sig-246-pdf-import-b`. It uses fake data and no backend.
 - **Seen while testing:**
   - On a dense page on a phone, B.2's sticky notes (9 on the last page) cover some of the music.
   - B.1's circles sit around the music and cover nothing, but a line-wide circle (a "which voice?" mark) is large.
+
+### Feedback round 1 (2026-12-18)
+
+Alan prefers B.1 (circles): it should feel like a person has reviewed the score and left notes on what to fix.
+
+- The marks (page chips, the summary line, the explanation cards) use Kalam, a plain handwriting font, with the titles in red ink.
+- The "Check and start" step is gone. Title and composer are now on the pages screen, and "Parts found" was dropped.
+- "Continue" became **Fix It · N cr**, with "You have 120 cr / N left after" next to it.

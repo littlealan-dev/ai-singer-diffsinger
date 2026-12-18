@@ -13,7 +13,7 @@ type Page = { src: string; music: boolean; bars?: [number, number]; parts?: stri
 type Question = { id: number; page: number; box: [number, number, number, number]; title: string; text: string; kind: string };
 type Data = { file: string; title: string; composer: string; parts: string[]; pages: Page[]; questions: Question[] };
 type Variant = "b1" | "b2";
-type Stage = "studio" | "reading" | "pages" | "check" | "working" | "done";
+type Stage = "studio" | "reading" | "pages" | "working" | "done";
 
 const CREDITS = 120;
 const priceOf = (pages: Page[], ticked: boolean[], questions: Question[]) => {
@@ -238,7 +238,7 @@ export default function PdfImportPrototype() {
         </div>
       </main>
 
-      {data && (stage === "reading" || stage === "pages" || stage === "check") ? (
+      {data && (stage === "reading" || stage === "pages") ? (
         <ImportSheet
           variant={variant}
           data={data}
@@ -251,8 +251,6 @@ export default function PdfImportPrototype() {
           bars={bars}
           totalBars={totalBars}
           onClose={restart}
-          onNext={() => setStage("check")}
-          onBack={() => setStage("pages")}
           onStart={() => setStage("working")}
         />
       ) : null}
@@ -304,7 +302,7 @@ function ChatAfterStart({ stage, progress, fileName, pages, bars, questions }: {
 
 function ScoreArea({ stage, data, ticked, progress }: { stage: Stage; data: Data | null; ticked: boolean[]; progress: number }) {
   const [view, setView] = useState<"score" | "original">("score");
-  if (!data || stage === "studio" || stage === "reading" || stage === "pages" || stage === "check") {
+  if (!data || stage === "studio" || stage === "reading" || stage === "pages") {
     return (
       <div className="pi-score-empty">
         <Music2 size={28} aria-hidden="true" />
@@ -365,15 +363,16 @@ function OsmdScore({ url }: { url: string }) {
 type SheetProps = {
   variant: Variant; data: Data; stage: Stage; fileName: string; ticked: boolean[]; setTicked: (t: boolean[]) => void;
   title: string; setTitle: (t: string) => void; bars: number; totalBars: number;
-  onClose: () => void; onNext: () => void; onBack: () => void; onStart: () => void;
+  onClose: () => void; onStart: () => void;
 };
 
 function ImportSheet(props: SheetProps) {
-  const { variant, data, stage, fileName, ticked, setTicked, onClose } = props;
+  const { variant, data, stage, fileName, ticked, setTicked, title, setTitle, onClose } = props;
   const [viewer, setViewer] = useState<number | null>(null);
   const price = priceOf(data.pages, ticked, data.questions);
   const nTicked = ticked.filter(Boolean).length;
   const nQuestions = data.questions.filter((q) => ticked[q.page]).length;
+  const noMusicTicked = data.pages.map((p, i) => ({ p, i })).filter(({ p, i }) => ticked[i] && !p.music);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -392,12 +391,9 @@ function ImportSheet(props: SheetProps) {
     <div className="pi-overlay" role="dialog" aria-modal="true" aria-label="Add a score">
       <div className="pi-sheet">
         <div className="pi-sheet-head">
-          {stage === "check" ? (
-            <button type="button" className="pi-icon-btn" onClick={props.onBack} aria-label="Back"><ArrowLeft size={18} /></button>
-          ) : <span className="pi-icon-spacer" />}
           <div className="pi-sheet-title">
-            <h2>{stage === "check" ? "Check and start" : "Choose the pages"}</h2>
-            <span className="pi-small">{fileName}{stage !== "reading" ? ` · step ${stage === "check" ? 2 : 1} of 2` : ""}</span>
+            <h2>Choose the pages</h2>
+            <span className="pi-small">{fileName}</span>
           </div>
           <button type="button" className="pi-icon-btn" onClick={onClose} aria-label="Close"><X size={18} /></button>
         </div>
@@ -406,6 +402,13 @@ function ImportSheet(props: SheetProps) {
           {stage === "reading" ? <Reading pages={data.pages} /> : null}
           {stage === "pages" ? (
             <>
+              <div className="pi-song-row">
+                <label className="pi-field">
+                  <span className="pi-field-label">Song title</span>
+                  <input value={title} onChange={(e) => setTitle(e.target.value)} />
+                </label>
+                <span className="pi-by">by {data.composer}</span>
+              </div>
               <div className="pi-pages-intro">
                 <p>Tick the pages you want as a score. I've already ticked the pages with music.</p>
                 <div className="pi-select-links">
@@ -414,6 +417,16 @@ function ImportSheet(props: SheetProps) {
                   <button type="button" className="pi-link" onClick={() => setTicked(data.pages.map(() => false))}>Select none</button>
                 </div>
               </div>
+              {nQuestions > 0 ? (
+                <p className="pi-hand pi-review-line">
+                  {variant === "b1" ? `${nQuestions} spots circled to check.` : `${nQuestions} notes left on the pages.`} Open a page to see why.
+                </p>
+              ) : null}
+              {noMusicTicked.length ? (
+                <p className="pi-note">
+                  I found no music on {noMusicTicked.length === 1 ? "page" : "pages"} {pageRanges(noMusicTicked.map(({ i }) => i + 1))}. If you keep {noMusicTicked.length === 1 ? "it" : "them"}, the AI looks again, for a little extra.
+                </p>
+              ) : null}
               <div className="pi-grid">
                 {data.pages.map((p, i) => {
                   const qn = data.questions.filter((q) => q.page === i).length;
@@ -437,20 +450,20 @@ function ImportSheet(props: SheetProps) {
               </div>
             </>
           ) : null}
-          {stage === "check" ? <CheckStep {...props} price={price} nQuestions={nQuestions} openPage={(i) => setViewer(i)} /> : null}
         </div>
 
         {stage !== "reading" ? (
           <div className="pi-bottom-bar">
             <div className="pi-bottom-info">
               <strong>{nTicked} {nTicked === 1 ? "page" : "pages"} · {props.bars} bars</strong>
-              <span className="pi-small">AI fix · {price} cr · about 10 min</span>
+              <span className="pi-small">About 10 min. I'll email you when it's done.</span>
             </div>
-            {stage === "pages" ? (
-              <button type="button" className="pi-primary" disabled={nTicked === 0} onClick={props.onNext}>Continue</button>
-            ) : (
-              <button type="button" className="pi-primary" disabled={nTicked === 0 || price > CREDITS} onClick={props.onStart}>Start · {price} cr</button>
-            )}
+            <div className="pi-fix">
+              <span className="pi-balance pi-small">You have {CREDITS} cr<br />{CREDITS - price} left after</span>
+              <button type="button" className="pi-primary" disabled={nTicked === 0 || price > CREDITS} onClick={props.onStart}>
+                Fix It · {price} cr
+              </button>
+            </div>
           </div>
         ) : null}
       </div>
@@ -504,46 +517,6 @@ function MarkerChip({ variant, n }: { variant: Variant; n: number }) {
     <span className="pi-chip pi-chip-note" title={`${n} notes from the first reading`}>
       <StickyNote size={13} aria-hidden="true" /> {n}
     </span>
-  );
-}
-
-function CheckStep(props: SheetProps & { price: number; nQuestions: number; openPage: (i: number) => void }) {
-  const { data, ticked, title, setTitle, price, nQuestions, variant } = props;
-  const [listOpen, setListOpen] = useState(false);
-  const chosen = data.pages.map((p, i) => ({ p, i })).filter(({ i }) => ticked[i]);
-  const noMusicChosen = chosen.filter(({ p }) => !p.music).length;
-  return (
-    <div className="pi-check">
-      <label className="pi-field">
-        <span className="pi-field-label">Song title</span>
-        <input value={title} onChange={(e) => setTitle(e.target.value)} />
-      </label>
-      <div className="pi-facts">
-        <div><span className="pi-field-label">By</span><span>{data.composer}</span></div>
-        <div><span className="pi-field-label">Parts found</span><span className="pi-parts">{data.parts.map((p) => <span key={p} className="pi-part">{p}</span>)}</span></div>
-        <div><span className="pi-field-label">Pages</span><span>{pageRanges(chosen.map(({ i }) => i + 1))} · {props.bars} bars</span></div>
-      </div>
-      {noMusicChosen ? <p className="pi-note">You ticked {noMusicChosen === 1 ? "a page" : "pages"} where I found no music. The AI will look again, for a little extra.</p> : null}
-      <div className="pi-doubts">
-        <button type="button" className="pi-doubts-head" onClick={() => setListOpen((o) => !o)} aria-expanded={listOpen}>
-          {variant === "b1" ? <span className="pi-chip-ring" aria-hidden="true" /> : <StickyNote size={15} aria-hidden="true" />}
-          <span>The first reading wasn't sure about <strong>{nQuestions} spots</strong>. The AI checks these, and every other bar too.</span>
-          <ChevronRight size={16} className={clsx("pi-caret", { open: listOpen })} aria-hidden="true" />
-        </button>
-        {listOpen ? (
-          <ul className="pi-doubt-list">
-            {data.questions.filter((q) => ticked[q.page]).map((q) => (
-              <li key={q.id}><button type="button" className="pi-link" onClick={() => props.openPage(q.page)}>Page {q.page + 1}</button> {q.title}</li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-      <div className="pi-price">
-        <div className="pi-price-row"><span>AI fix</span><strong>{price} cr</strong></div>
-        <div className="pi-price-row pi-small"><span>Takes about 10 minutes</span><span>You have {CREDITS} cr · {CREDITS - price} left after</span></div>
-        <p className="pi-small">You can close SightSinger while it works. I'll email you when your score is ready. If you stop it, unused credits come back.</p>
-      </div>
-    </div>
   );
 }
 
