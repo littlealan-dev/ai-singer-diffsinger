@@ -1,5 +1,6 @@
-/* SIG-246 option B prototype. Everything here is prefixed pi- and sits on top of the app's own styles.css. */
-/* Kalam: a reviewer's handwriting for the marks, plain enough to read at a glance */
+/* SIG-246 option B prototype. Everything here is prefixed pi- and sits on top of the app's own styles.css
+   (and SingAllCard.css: the chat card reuses the Sing All card's look). */
+/* Kalam: the reviewer's handwriting, only in the notes that open from a mark; plain enough to read at a glance */
 @import url("https://fonts.googleapis.com/css2?family=Kalam:wght@400;700&display=swap");
 
 :root { --pi-proto-h: 54px; --pi-hand: "Kalam", "Comic Sans MS", cursive; --pi-red-ink: #d0261b; }
@@ -50,28 +51,10 @@
   position: absolute; left: 0; right: 0; height: 40px; pointer-events: none;
   background: linear-gradient(180deg, transparent, rgba(183, 125, 255, 0.28), transparent); transition: top 0.25s linear;
 }
-.pi-score-done { flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-.pi-view-toggle { align-self: flex-start; }
 .pi-osmd { flex: 1; overflow: auto; background: #fff; border-radius: 10px; padding: 8px; }
-.pi-osmd-slice { flex: none; overflow: hidden; border-radius: 6px; padding: 4px 2px; min-height: 120px; }
-.pi-compare { flex: 1; min-height: 0; overflow: auto; container-type: inline-size; display: flex; flex-direction: column; gap: 22px; padding-right: 4px; }
-.pi-compare-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
-.pi-compare-cell { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
-.pi-compare-cell figcaption { font-size: 12px; color: var(--text-muted); }
-.pi-compare-cell img { display: block; width: 100%; border-radius: 6px; background: #fff; }
-@container (max-width: 560px) { .pi-compare-row { grid-template-columns: 1fr; } }
-
-/* ---------------------------------------------------------------- the sheet */
-.pi-overlay {
-  position: fixed; inset: var(--pi-proto-h) 0 0 0; z-index: 300; display: flex; align-items: center; justify-content: center;
-  background: rgba(6, 4, 14, 0.66); backdrop-filter: blur(4px); padding: 24px;
-}
-.pi-sheet {
-  width: min(980px, 100%); height: min(860px, 100%); display: flex; flex-direction: column;
-  background: linear-gradient(160deg, #1e1830, #151122); border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 22px; box-shadow: var(--shadow-strong); overflow: hidden;
-}
-.pi-sheet-head, .pi-viewer-head {
+/* ---------------------------------------------------------------- the page picker, inside the score panel */
+.pi-picker { flex: 1; min-height: 0; overflow: auto; padding: 2px 4px 8px 0; }
+.pi-viewer-head {
   display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 .pi-sheet-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -83,8 +66,6 @@
   color: var(--text-strong); cursor: pointer;
 }
 .pi-icon-btn.small { width: 28px; height: 28px; border-radius: 8px; }
-.pi-icon-spacer { width: 40px; flex: none; }
-.pi-sheet-body { flex: 1; overflow: auto; padding: 16px 18px 24px; }
 .pi-pages-intro { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 .pi-pages-intro p { margin: 0; color: var(--text-strong); }
 .pi-select-links { display: flex; gap: 8px; color: var(--text-muted); font-size: 14px; }
@@ -122,34 +103,28 @@
 .pi-chip-note { background: #ffe066; color: #5c4400; border-radius: 4px 4px 4px 4px; }
 .pi-chip-ring { width: 11px; height: 11px; border: 2px solid var(--pi-red-ink); border-radius: 50%; display: inline-block; flex: none; }
 
-.pi-bottom-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 18px;
-  padding-bottom: max(12px, env(safe-area-inset-bottom)); border-top: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(13, 11, 24, 0.7);
-}
-.pi-bottom-info { display: flex; flex-direction: column; min-width: 0; color: var(--text-strong); }
-
 .pi-reading > p { margin: 0 0 14px; color: var(--text-strong); }
 
-/* ---------------------------------------------------------------- title, review line, Fix It */
-.pi-song-row { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
-.pi-song-row .pi-field { flex: 1 1 320px; max-width: 520px; }
-.pi-by { color: var(--text-muted); padding-bottom: 11px; }
+/* ---------------------------------------------------------------- review line, and the Fix It card in the chat */
+.pi-review-line { margin: -4px 0 14px; color: #ff8a80; font-size: 14px; }
+.pi-note { margin: 0; padding: 10px 12px; border-radius: 10px; background: rgba(255, 216, 77, 0.1); color: #ffe7a1; font-size: 14px; }
 .pi-field { display: flex; flex-direction: column; gap: 6px; }
 .pi-field-label { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); }
 .pi-field input {
   min-height: 44px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.04);
   color: var(--text-strong); font: inherit; font-size: 16px; padding: 0 12px;
 }
-.pi-review-line { margin: -4px 0 14px; color: #ff8a80; font-size: 14px; }
-.pi-note { margin: 0 0 14px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 216, 77, 0.1); color: #ffe7a1; font-size: 14px; }
-.pi-fix { display: flex; align-items: center; gap: 14px; flex: none; }
-.pi-balance { text-align: right; line-height: 1.35; }
+.pi-fix-card .sing-all-muted { margin-top: -6px; }
+.pi-fix-card .sing-all-total-line .sing-all-muted, .pi-card-actions .sing-all-muted { margin-top: 0; }
+.pi-fix-table td:first-child { color: var(--text-muted); }
+.pi-fix-btn { font-size: 15px; padding: 11px 22px; }
+.pi-card-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pi-done-line { margin: 0; display: flex; align-items: center; gap: 6px; color: #7fe0a6; font-weight: 600; }
 
 /* ---------------------------------------------------------------- page viewer */
 .pi-viewer {
-  position: fixed; inset: calc(var(--pi-proto-h) + 12px) 24px 24px 24px; z-index: 320; display: flex; flex-direction: column;
-  background: #120e1e; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 22px; overflow: hidden; box-shadow: var(--shadow-strong);
+  position: absolute; inset: 0; z-index: 20; display: flex; flex-direction: column;
+  background: #120e1e; border-radius: inherit; overflow: hidden;
 }
 .pi-include { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-strong); min-height: 44px; white-space: nowrap; }
 .pi-viewer-body { flex: 1; display: flex; align-items: stretch; min-height: 0; }
@@ -161,7 +136,14 @@
   display: flex; align-items: center; justify-content: center;
 }
 .pi-nav:disabled { opacity: 0.2; cursor: default; }
+.pi-viewer-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 16px;
+  padding-bottom: max(10px, env(safe-area-inset-bottom)); border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
 .pi-viewer-hint { flex: 1; min-width: 0; }
+/* Fix It sits in the chat card beside the panel; repeat it here only when the layout stacks and the chat is out of view. */
+.pi-viewer-fix { display: none; flex: none; }
+@media (max-width: 980px) { .pi-viewer-fix { display: block; } }
 
 /* B.1: a teacher's red circle around the doubtful spot */
 .pi-circle {
@@ -206,20 +188,14 @@
   .pi-shell { padding-top: 50px; }
   .pi-proto-bar { gap: 6px; padding-left: 8px; }
   .pi-proto-label { display: none; }
-  .pi-overlay { padding: 0; }
-  .pi-sheet { width: 100%; height: 100%; border-radius: 0; border: 0; }
   .pi-grid { grid-template-columns: repeat(2, 1fr); gap: 12px; }
-  .pi-sheet-body { padding: 14px 14px 20px; }
-  .pi-viewer { inset: var(--pi-proto-h) 0 0 0; border-radius: 0; border: 0; }
+  .pi-viewer { position: fixed; inset: var(--pi-proto-h) 0 0 0; z-index: 320; border-radius: 0; }
   .pi-viewer-head { gap: 8px; padding: 10px 12px; }
   .pi-viewer-head h2 { font-size: 16px; }
   .pi-include { font-size: 14px; }
   .pi-nav { width: 34px; }
   .pi-viewer-scroll { padding: 10px 0; }
-  .pi-bottom-bar { flex-wrap: wrap; gap: 10px; }
-  .pi-fix { width: 100%; justify-content: space-between; }
-  .pi-fix .pi-primary { flex: 1; max-width: 220px; }
-  .pi-balance { text-align: left; }
-  .pi-by { padding-bottom: 0; }
+  .pi-viewer-bar { flex-wrap: wrap; gap: 8px; }
+  .pi-viewer-fix, .pi-viewer-fix .pi-fix-btn { width: 100%; }
   .pi-song-title { font-size: 16px; margin-left: 0; }
 }

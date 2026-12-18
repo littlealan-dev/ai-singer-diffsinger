@@ -198,3 +198,16 @@ Alan prefers B.1 (circles): it should feel like a person has reviewed the score 
 - The page zoom screen has the same **Fix It · N cr** bar, so you don't need to go back to start.
 - After the fix, the score panel shows **Side by side** by default. It has one row per page: your PDF page, then the same bars as SightSinger read them. The fake result has the PDF's line breaks, and the score is drawn at about the PDF's scale, so each line holds the same bars. When the panel is narrower than 560px (on a phone), the two sit one above the other.
 - **Seen while testing:** at 1440px with the chat open, each side is only about 375px wide, so both are small.
+
+### Feedback round 3 (2026-12-18): the import moves into the studio
+
+- **Removed:** the side-by-side comparison, the original PDF view and its switch. After the fix, the score panel shows only the score.
+- **New layout:** no pop-up sheet, the import happens in the studio itself, like Sing All.
+  - **Score panel:** after an upload it shows the page picker, with thumbnails, ticks and circle counts. Tapping a page opens it large inside the panel, with the circles and the reviewer's notes. On a phone, the large page opens full screen.
+  - **Chat:** it says "I've opened your PDF in the score panel…" and shows a card that looks like the Sing All card (it reuses `SingAllCard.css`). The card has:
+    - "PDF to score", with the song title (editable) and the composer;
+    - pages, bars, the number of circled spots, the time, and the Fix total;
+    - "You have 120 cr · 73 left after", the **Fix It · N cr** button, the email note and Cancel.
+  - **After Fix It:** the card shows the progress, then "Fixed · N cr". The score panel shows the chosen pages being worked on, then the score.
+  - **Fix It on the large page:** it appears there only when the layout stacks (980px wide or less), because the chat card is then out of view.
+- **Seen while testing on a phone:** the stacked studio puts the chat card above the page picker, so it's a long scroll. The mobile app will need its own layout for this.

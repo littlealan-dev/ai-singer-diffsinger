@@ -1,4 +1,4 @@
-// SIG-246 option B prototype: upload a PDF → choose pages → check and quote → start.
+// SIG-246 option B prototype: upload a PDF → choose pages in the score panel → Fix It from a card in the chat.
 // Fake data and fake timing only. B.1 marks Fermata's questions with red circles, B.2 with sticky notes.
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
@@ -55,6 +55,9 @@ const pageRanges = (ns: number[]) => {
   return out.join(", ");
 };
 
+// Everything the chat card and the score panel both need about the current choice of pages.
+type Choice = { pages: number[]; bars: number; questions: number; price: number; noMusic: number[] };
+
 export default function PdfImportPrototype() {
   const [variant, setVariant] = useVariant();
   const [data, setData] = useState<Data | null>(null);
@@ -65,7 +68,9 @@ export default function PdfImportPrototype() {
   const [dragging, setDragging] = useState(false);
   const [title, setTitle] = useState("");
   const [progress, setProgress] = useState(0);
+  const [viewer, setViewer] = useState<number | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
+  const chatStream = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     fetch(DATA_URL + "data.json").then((r) => r.json()).then((d: Data) => {
@@ -80,6 +85,8 @@ export default function PdfImportPrototype() {
     setMenuOpen(false);
     setFileName(name || data.file);
     setTicked(data.pages.map((p) => p.music));
+    setTitle(data.title);
+    setViewer(null);
     setStage("reading");
   };
 
@@ -105,16 +112,40 @@ export default function PdfImportPrototype() {
     return () => window.clearInterval(t);
   }, [stage]);
 
+  // Like the studio chat: a new message scrolls into view.
+  useEffect(() => {
+    const el = chatStream.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  }, [stage]);
+
+  useEffect(() => {
+    if (viewer === null) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setViewer(null); };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [viewer]);
+
   const restart = () => {
     setStage("studio");
     setProgress(0);
+    setViewer(null);
     if (data) setTicked(data.pages.map((p) => p.music));
   };
+  const fixIt = () => {
+    setViewer(null);
+    setStage("working");
+  };
 
-  const songOpen = stage === "working" || stage === "done";
-  const selectedPages = data ? data.pages.map((p, i) => ({ p, i })).filter(({ i }) => ticked[i]) : [];
-  const bars = selectedPages.reduce((n, { p }) => n + (p.bars ? p.bars[1] - p.bars[0] + 1 : 0), 0);
-  const totalBars = data ? data.pages.reduce((n, p) => n + (p.bars ? p.bars[1] - p.bars[0] + 1 : 0), 0) : 0;
+  const choice: Choice | null = data
+    ? {
+        pages: data.pages.map((_, i) => i).filter((i) => ticked[i]),
+        bars: data.pages.reduce((n, p, i) => n + (ticked[i] && p.bars ? p.bars[1] - p.bars[0] + 1 : 0), 0),
+        questions: data.questions.filter((q) => ticked[q.page]).length,
+        price: priceOf(data.pages, ticked, data.questions),
+        noMusic: data.pages.map((p, i) => ({ p, i })).filter(({ p, i }) => ticked[i] && !p.music).map(({ i }) => i),
+      }
+    : null;
+  const spent = stage === "working" || stage === "done";
 
   return (
     <div className="app-shell pi-shell">
@@ -125,11 +156,11 @@ export default function PdfImportPrototype() {
             <img className="brand-banner" src="/content/images/logo-hackaton-white.png" alt="" />
           </span>
         </div>
-        {songOpen ? <div className="pi-song-title">{title}</div> : null}
+        {spent ? <div className="pi-song-title">{title}</div> : null}
         <div className="pi-header-right">
           <div className="credits-pill" title="Fake balance">
             <Flame size={14} className="icon" />
-            <span className="pi-credits">{stage === "working" || stage === "done" ? CREDITS - priceOf(data!.pages, ticked, data!.questions) : CREDITS} cr</span>
+            <span className="pi-credits">{spent && choice ? CREDITS - choice.price : CREDITS} cr</span>
           </div>
         </div>
       </header>
@@ -148,8 +179,8 @@ export default function PdfImportPrototype() {
               <PanelLeftClose size={17} aria-hidden="true" />
             </button>
           </div>
-          <div className="chat-stream">
-            {!songOpen ? (
+          <div className="chat-stream" ref={chatStream}>
+            {stage === "studio" || !data || !choice ? (
               <div className="empty-state pi-empty">
                 <p>Drop a score here to begin.</p>
                 <p className="pi-empty-sub">A PDF of sheet music, or a MusicXML file.</p>
@@ -161,13 +192,23 @@ export default function PdfImportPrototype() {
                 </button>
               </div>
             ) : (
-              <ChatAfterStart stage={stage} progress={progress} fileName={fileName} pages={selectedPages.map(({ i }) => i + 1)} bars={bars} questions={data?.questions.filter((q) => ticked[q.page]).length ?? 0} />
+              <ChatFlow
+                stage={stage}
+                data={data}
+                fileName={fileName}
+                title={title}
+                setTitle={setTitle}
+                choice={choice}
+                progress={progress}
+                onFix={fixIt}
+                onCancel={restart}
+              />
             )}
             {dragging ? <div className="drop-overlay">Drop your PDF or MusicXML</div> : null}
           </div>
           <div className="composer">
             <div className="input-row composer-row">
-              <textarea placeholder={songOpen ? "Ask me to sing a specific part or verse..." : "Add a score first, then ask me to sing it"} rows={2} disabled={!songOpen} />
+              <textarea placeholder={stage === "done" ? "Ask me to sing a specific part or verse..." : "Add a score first, then ask me to sing it"} rows={2} disabled={stage !== "done"} />
               <button className="send-button" disabled aria-label="Send message">
                 <Send size={18} />
               </button>
@@ -229,31 +270,40 @@ export default function PdfImportPrototype() {
             <div className="score-header">
               <div className="score-controls">
                 <div className="score-subtitles">
-                  <span className="chat-subtitle">{stage === "done" ? "Converted from PDF" : songOpen ? "Converting your PDF…" : "No score yet"}</span>
+                  <span className="chat-subtitle">
+                    {{ studio: "No score yet", reading: "Opening your PDF…", pages: `Choose the pages · ${fileName}`, working: "Converting your PDF…", done: "Converted from PDF" }[stage]}
+                  </span>
                 </div>
               </div>
             </div>
-            <ScoreArea stage={stage} data={data} ticked={ticked} progress={progress} />
+            {data && choice ? (
+              <ScoreArea
+                stage={stage}
+                variant={variant}
+                data={data}
+                ticked={ticked}
+                setTicked={setTicked}
+                choice={choice}
+                progress={progress}
+                openPage={setViewer}
+              />
+            ) : null}
+            {data && choice && stage === "pages" && viewer !== null ? (
+              <PageViewer
+                variant={variant}
+                data={data}
+                index={viewer}
+                ticked={ticked}
+                choice={choice}
+                onFix={fixIt}
+                onToggle={(i) => setTicked(ticked.map((t, k) => (k === i ? !t : t)))}
+                onMove={(d) => setViewer((v) => (v === null ? v : Math.min(data.pages.length - 1, Math.max(0, v + d))))}
+                onClose={() => setViewer(null)}
+              />
+            ) : null}
           </section>
         </div>
       </main>
-
-      {data && (stage === "reading" || stage === "pages") ? (
-        <ImportSheet
-          variant={variant}
-          data={data}
-          stage={stage}
-          fileName={fileName}
-          ticked={ticked}
-          setTicked={setTicked}
-          title={title}
-          setTitle={setTitle}
-          bars={bars}
-          totalBars={totalBars}
-          onClose={restart}
-          onStart={() => setStage("working")}
-        />
-      ) : null}
     </div>
   );
 }
@@ -271,42 +321,121 @@ function PrototypeBar({ variant, setVariant, onRestart }: { variant: Variant; se
   );
 }
 
-function ChatAfterStart({ stage, progress, fileName, pages, bars, questions }: { stage: Stage; progress: number; fileName: string; pages: number[]; bars: number; questions: number }) {
-  const range = pages.length ? `${pages.length === 1 ? "page" : "pages"} ${pageRanges(pages)}` : "";
+// ------------------------------------------------------------------ the chat: what's happening, the song, the price, Fix It
+function ChatFlow({ stage, data, fileName, title, setTitle, choice, progress, onFix, onCancel }: {
+  stage: Stage; data: Data; fileName: string; title: string; setTitle: (t: string) => void; choice: Choice;
+  progress: number; onFix: () => void; onCancel: () => void;
+}) {
   return (
     <>
       <div className="chat-message-group">
         <div className="chat-bubble user reveal">
-          <p>Added <strong>{fileName}</strong> ({range}).</p>
+          <p>Added <strong>{fileName}</strong>.</p>
         </div>
       </div>
       <div className="chat-message-group">
-        <div className={clsx("chat-bubble assistant reveal", stage === "working" && "progress-bubble")}>
-          {stage === "working" ? (
-            <>
-              <p>I'm turning your PDF into a score. I'm checking all {bars} bars, starting with the {questions} spots the first reading wasn't sure about.</p>
-              <div className="pi-progress"><div style={{ width: `${progress}%` }} /></div>
-              <p className="pi-small">About {Math.max(1, Math.round((100 - progress) / 10))} min left. You can close SightSinger; I'll email you when it's ready.</p>
-            </>
-          ) : (
-            <>
-              <p>Your score is ready: <strong>{bars} bars</strong>, voice and piano. I checked every bar against your PDF; they're side by side on the right.</p>
-              <p>Which part would you like me to sing first?</p>
-            </>
-          )}
+        <div className="chat-bubble assistant reveal">
+          <p>
+            {stage === "reading"
+              ? "Opening your PDF in the score panel…"
+              : "I've opened your PDF in the score panel. Tick the pages you want as a score; I've already ticked the pages with music."}
+          </p>
         </div>
       </div>
+      {stage !== "reading" ? (
+        <div className="chat-message-group">
+          <div className="chat-bubble assistant sing-all-inline-bubble reveal">
+            <FixCard stage={stage} data={data} title={title} setTitle={setTitle} choice={choice} progress={progress} onFix={onFix} onCancel={onCancel} />
+          </div>
+        </div>
+      ) : null}
+      {stage === "done" ? (
+        <div className="chat-message-group">
+          <div className="chat-bubble assistant reveal">
+            <p>Your score is ready: <strong>{choice.bars} bars</strong>, voice and piano. I checked every bar against your PDF.</p>
+            <p>Which part would you like me to sing first?</p>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }
 
-function ScoreArea({ stage, data, ticked, progress }: { stage: Stage; data: Data | null; ticked: boolean[]; progress: number }) {
-  const [view, setView] = useState<"compare" | "score">("compare");
-  const [xml, setXml] = useState<string | null>(null);
-  useEffect(() => {
-    if (stage === "done" && xml === null) fetch(DATA_URL + "result.musicxml").then((r) => r.text()).then(setXml);
-  }, [stage, xml]);
-  if (!data || stage === "studio" || stage === "reading" || stage === "pages") {
+function FixCard({ stage, data, title, setTitle, choice, progress, onFix, onCancel }: {
+  stage: Stage; data: Data; title: string; setTitle: (t: string) => void; choice: Choice;
+  progress: number; onFix: () => void; onCancel: () => void;
+}) {
+  const quoting = stage === "pages";
+  const nPages = choice.pages.length;
+  return (
+    <div className="sing-all-card sing-all-inline pi-fix-card">
+      <div className="sing-all-title">
+        <span className="sing-all-step">PDF to score</span>
+      </div>
+      {quoting ? (
+        <label className="pi-field">
+          <span className="pi-field-label">Song title</span>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} />
+        </label>
+      ) : (
+        <h3 className="sing-all-step-title">{title}</h3>
+      )}
+      <span className="sing-all-muted">by {data.composer}</span>
+
+      <table className="sing-all-table pi-fix-table">
+        <tbody>
+          <tr><td>Pages</td><td className="sing-all-num">{nPages ? pageRanges(choice.pages.map((i) => i + 1)) : "none"}</td></tr>
+          <tr><td>Bars</td><td className="sing-all-num">{choice.bars}</td></tr>
+          <tr><td>Circled to check</td><td className="sing-all-num">{choice.questions}</td></tr>
+          <tr><td>Time</td><td className="sing-all-num">about 10 min</td></tr>
+          <tr className="sing-all-total"><td>Fix</td><td className="sing-all-num">{choice.price} cr</td></tr>
+        </tbody>
+      </table>
+      {quoting && choice.noMusic.length ? (
+        <p className="pi-note">
+          I found no music on {choice.noMusic.length === 1 ? "page" : "pages"} {pageRanges(choice.noMusic.map((i) => i + 1))}. If you keep {choice.noMusic.length === 1 ? "it" : "them"}, the AI looks again, for a little extra.
+        </p>
+      ) : null}
+
+      {quoting ? (
+        <>
+          <div className="sing-all-total-line">
+            <span className="sing-all-muted">You have {CREDITS} cr · {CREDITS - choice.price} left after</span>
+            <FixButton choice={choice} onFix={onFix} />
+          </div>
+          <div className="pi-card-actions">
+            <span className="sing-all-muted pi-small">I'll email you when it's done. If you stop it, unused credits come back.</span>
+            <button type="button" className="sing-all-link" onClick={onCancel}>Cancel</button>
+          </div>
+        </>
+      ) : stage === "working" ? (
+        <div>
+          <div className="pi-progress"><div style={{ width: `${progress}%` }} /></div>
+          <p className="sing-all-muted pi-small">
+            Fixing your score: checking all {choice.bars} bars, starting with the {choice.questions} circled spots. About {Math.max(1, Math.round((100 - progress) / 10))} min left. You can close SightSinger; I'll email you when it's ready.
+          </p>
+        </div>
+      ) : (
+        <p className="pi-done-line"><Check size={15} aria-hidden="true" /> Fixed · {choice.price} cr</p>
+      )}
+    </div>
+  );
+}
+
+function FixButton({ choice, onFix }: { choice: Choice; onFix: () => void }) {
+  return (
+    <button type="button" className="selection-send pi-fix-btn" disabled={choice.pages.length === 0 || choice.price > CREDITS} onClick={onFix}>
+      Fix It · {choice.price} cr
+    </button>
+  );
+}
+
+// ------------------------------------------------------------------ the score panel
+function ScoreArea({ stage, variant, data, ticked, setTicked, choice, progress, openPage }: {
+  stage: Stage; variant: Variant; data: Data; ticked: boolean[]; setTicked: (t: boolean[]) => void; choice: Choice;
+  progress: number; openPage: (i: number) => void;
+}) {
+  if (stage === "studio") {
     return (
       <div className="pi-score-empty">
         <Music2 size={28} aria-hidden="true" />
@@ -314,204 +443,83 @@ function ScoreArea({ stage, data, ticked, progress }: { stage: Stage; data: Data
       </div>
     );
   }
-  const originals = data.pages.map((p, i) => ({ p, i })).filter(({ i }) => ticked[i]);
+  if (stage === "reading") return <Reading pages={data.pages} />;
+  if (stage === "pages") return <PagePicker variant={variant} data={data} ticked={ticked} setTicked={setTicked} choice={choice} openPage={openPage} />;
   if (stage === "working") {
+    const chosen = data.pages.map((p, i) => ({ p, i })).filter(({ i }) => ticked[i]);
     return (
       <div className="pi-score-originals">
-        <p className="pi-small">Your PDF, while the AI works. The finished score replaces it here.</p>
-        {originals.map(({ p, i }) => (
+        <p className="pi-small">Your pages, while the AI works. The finished score replaces them here.</p>
+        {chosen.map(({ p, i }) => (
           <div key={i} className="pi-original-page">
             <img src={DATA_URL + p.src} alt={`Page ${i + 1}`} />
-            <div className="pi-scan" style={{ top: `${(progress * originals.length) % 100}%` }} />
+            <div className="pi-scan" style={{ top: `${(progress * chosen.length) % 100}%` }} />
           </div>
         ))}
       </div>
     );
   }
-  return (
-    <div className="pi-score-done">
-      <div className="pi-seg pi-view-toggle">
-        <button type="button" className={clsx({ on: view === "compare" })} onClick={() => setView("compare")}>Side by side</button>
-        <button type="button" className={clsx({ on: view === "score" })} onClick={() => setView("score")}>Score only</button>
-      </div>
-      {view === "score" ? <OsmdScore xml={xml} /> : (
-        // one row per PDF page: the page, and the same bars as SightSinger read them, with the PDF's line breaks
-        <div className="pi-compare">
-          {originals.filter(({ p }) => p.music && p.bars).map(({ p, i }) => (
-            <div key={i} className="pi-compare-row">
-              <figure className="pi-compare-cell">
-                <figcaption>Your PDF · page {i + 1}</figcaption>
-                <img src={DATA_URL + p.src} alt={`Page ${i + 1} of your PDF`} />
-              </figure>
-              <figure className="pi-compare-cell">
-                <figcaption>SightSinger · bars {p.bars![0]}–{p.bars![1]}</figcaption>
-                <OsmdScore xml={xml} from={p.bars![0]} to={p.bars![1]} />
-              </figure>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
+  return <OsmdScore url={DATA_URL + "result.musicxml"} />;
 }
 
-function OsmdScore({ xml, from, to }: { xml: string | null; from?: number; to?: number }) {
+function OsmdScore({ url }: { url: string }) {
   const host = useRef<HTMLDivElement | null>(null);
-  const slice = from !== undefined;
   useEffect(() => {
-    if (!xml) return;
     let cancelled = false;
     (async () => {
       const { OpenSheetMusicDisplay } = await import("opensheetmusicdisplay");
       if (cancelled || !host.current) return;
       host.current.innerHTML = "";
-      const credits = !slice || from === 1;
-      const osmd = new OpenSheetMusicDisplay(host.current, {
-        autoResize: true, backend: "svg", newSystemFromXML: true,
-        drawTitle: credits, drawSubtitle: credits, drawComposer: credits, drawLyricist: credits,
-        ...(slice ? { drawFromMeasureNumber: from, drawUpToMeasureNumber: to } : {}),
-      });
+      const osmd = new OpenSheetMusicDisplay(host.current, { autoResize: true, backend: "svg", drawTitle: true });
+      const xml = await (await fetch(url)).text();
       await osmd.load(xml);
-      // about the PDF page's own scale, so each line holds the same bars as the PDF line next to it
-      if (slice) osmd.zoom = Math.max(0.2, Math.min(0.6, host.current.clientWidth / 1500));
       if (!cancelled) osmd.render();
     })();
     return () => { cancelled = true; };
-  }, [xml, from, to, slice]);
-  return <div className={clsx("pi-osmd", slice && "pi-osmd-slice")} ref={host} />;
+  }, [url]);
+  return <div className="pi-osmd" ref={host} />;
 }
 
-// ------------------------------------------------------------------ the import sheet
-type SheetProps = {
-  variant: Variant; data: Data; stage: Stage; fileName: string; ticked: boolean[]; setTicked: (t: boolean[]) => void;
-  title: string; setTitle: (t: string) => void; bars: number; totalBars: number;
-  onClose: () => void; onStart: () => void;
-};
-
-function ImportSheet(props: SheetProps) {
-  const { variant, data, stage, fileName, ticked, setTicked, title, setTitle, onClose } = props;
-  const [viewer, setViewer] = useState<number | null>(null);
-  const price = priceOf(data.pages, ticked, data.questions);
-  const nTicked = ticked.filter(Boolean).length;
-  const nQuestions = data.questions.filter((q) => ticked[q.page]).length;
-  const noMusicTicked = data.pages.map((p, i) => ({ p, i })).filter(({ p, i }) => ticked[i] && !p.music);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (viewer !== null) setViewer(null);
-      else onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [viewer, onClose]);
-
+function PagePicker({ variant, data, ticked, setTicked, choice, openPage }: {
+  variant: Variant; data: Data; ticked: boolean[]; setTicked: (t: boolean[]) => void; choice: Choice; openPage: (i: number) => void;
+}) {
   const toggle = (i: number) => setTicked(ticked.map((t, k) => (k === i ? !t : t)));
-
   return (
-    <>
-    <div className="pi-overlay" role="dialog" aria-modal="true" aria-label="Add a score">
-      <div className="pi-sheet">
-        <div className="pi-sheet-head">
-          <div className="pi-sheet-title">
-            <h2>Choose the pages</h2>
-            <span className="pi-small">{fileName}</span>
-          </div>
-          <button type="button" className="pi-icon-btn" onClick={onClose} aria-label="Close"><X size={18} /></button>
+    <div className="pi-picker">
+      <div className="pi-pages-intro">
+        <p>Tick the pages you want as a score.</p>
+        <div className="pi-select-links">
+          <button type="button" className="pi-link" onClick={() => setTicked(data.pages.map(() => true))}>Select all</button>
+          <span aria-hidden="true">·</span>
+          <button type="button" className="pi-link" onClick={() => setTicked(data.pages.map(() => false))}>Select none</button>
         </div>
-
-        <div className="pi-sheet-body">
-          {stage === "reading" ? <Reading pages={data.pages} /> : null}
-          {stage === "pages" ? (
-            <>
-              <div className="pi-song-row">
-                <label className="pi-field">
-                  <span className="pi-field-label">Song title</span>
-                  <input value={title} onChange={(e) => setTitle(e.target.value)} />
-                </label>
-                <span className="pi-by">by {data.composer}</span>
-              </div>
-              <div className="pi-pages-intro">
-                <p>Tick the pages you want as a score. I've already ticked the pages with music.</p>
-                <div className="pi-select-links">
-                  <button type="button" className="pi-link" onClick={() => setTicked(data.pages.map(() => true))}>Select all</button>
-                  <span aria-hidden="true">·</span>
-                  <button type="button" className="pi-link" onClick={() => setTicked(data.pages.map(() => false))}>Select none</button>
-                </div>
-              </div>
-              {nQuestions > 0 ? (
-                <p className="pi-review-line">
-                  {variant === "b1" ? `${nQuestions} spots circled to check.` : `${nQuestions} notes left on the pages.`} Open a page to see why.
-                </p>
-              ) : null}
-              {noMusicTicked.length ? (
-                <p className="pi-note">
-                  I found no music on {noMusicTicked.length === 1 ? "page" : "pages"} {pageRanges(noMusicTicked.map(({ i }) => i + 1))}. If you keep {noMusicTicked.length === 1 ? "it" : "them"}, the AI looks again, for a little extra.
-                </p>
-              ) : null}
-              <div className="pi-grid">
-                {data.pages.map((p, i) => {
-                  const qn = data.questions.filter((q) => q.page === i).length;
-                  return (
-                    <div key={i} className={clsx("pi-card", { off: !ticked[i] })}>
-                      <button type="button" className="pi-thumb" onClick={() => setViewer(i)} aria-label={`Open page ${i + 1}`}>
-                        <img src={DATA_URL + p.src} alt="" />
-                        {qn > 0 ? <MarkerChip variant={variant} n={qn} /> : null}
-                      </button>
-                      <label className="pi-card-foot">
-                        <input type="checkbox" checked={ticked[i]} onChange={() => toggle(i)} />
-                        <span className={clsx("pi-tick", { on: ticked[i] })} aria-hidden="true">{ticked[i] ? <Check size={14} strokeWidth={3} /> : null}</span>
-                        <span className="pi-card-text">
-                          <span className="pi-card-name">Page {i + 1}</span>
-                          <span className="pi-card-meta">{p.music && p.bars ? `Bars ${p.bars[0]}–${p.bars[1]}` : p.label}</span>
-                        </span>
-                      </label>
-                    </div>
-                  );
-                })}
-              </div>
-            </>
-          ) : null}
-        </div>
-
-        {stage !== "reading" ? (
-          <div className="pi-bottom-bar">
-            <div className="pi-bottom-info">
-              <strong>{nTicked} {nTicked === 1 ? "page" : "pages"} · {props.bars} bars</strong>
-              <span className="pi-small">About 10 min. I'll email you when it's done.</span>
-            </div>
-            <FixIt price={price} nTicked={nTicked} onStart={props.onStart} />
-          </div>
-        ) : null}
       </div>
-    </div>
-
-      {/* outside the overlay: its backdrop-filter would make it the viewer's containing block */}
-      {viewer !== null ? (
-        <PageViewer
-          variant={variant}
-          data={data}
-          index={viewer}
-          ticked={ticked}
-          price={price}
-          nTicked={nTicked}
-          onStart={props.onStart}
-          onToggle={toggle}
-          onMove={(d) => setViewer((v) => (v === null ? v : Math.min(data.pages.length - 1, Math.max(0, v + d))))}
-          onClose={() => setViewer(null)}
-        />
+      {choice.questions > 0 ? (
+        <p className="pi-review-line">
+          {variant === "b1" ? `${choice.questions} spots circled to check.` : `${choice.questions} notes left on the pages.`} Open a page to see why.
+        </p>
       ) : null}
-    </>
-  );
-}
-
-function FixIt({ price, nTicked, onStart }: { price: number; nTicked: number; onStart: () => void }) {
-  return (
-    <div className="pi-fix">
-      <span className="pi-balance pi-small">You have {CREDITS} cr<br />{CREDITS - price} left after</span>
-      <button type="button" className="pi-primary" disabled={nTicked === 0 || price > CREDITS} onClick={onStart}>
-        Fix It · {price} cr
-      </button>
+      <div className="pi-grid">
+        {data.pages.map((p, i) => {
+          const qn = data.questions.filter((q) => q.page === i).length;
+          return (
+            <div key={i} className={clsx("pi-card", { off: !ticked[i] })}>
+              <button type="button" className="pi-thumb" onClick={() => openPage(i)} aria-label={`Open page ${i + 1}`}>
+                <img src={DATA_URL + p.src} alt="" />
+                {qn > 0 ? <MarkerChip variant={variant} n={qn} /> : null}
+              </button>
+              <label className="pi-card-foot">
+                <input type="checkbox" checked={ticked[i]} onChange={() => toggle(i)} />
+                <span className={clsx("pi-tick", { on: ticked[i] })} aria-hidden="true">{ticked[i] ? <Check size={14} strokeWidth={3} /> : null}</span>
+                <span className="pi-card-text">
+                  <span className="pi-card-name">Page {i + 1}</span>
+                  <span className="pi-card-meta">{p.music && p.bars ? `Bars ${p.bars[0]}–${p.bars[1]}` : p.label}</span>
+                </span>
+              </label>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -523,7 +531,7 @@ function Reading({ pages }: { pages: Page[] }) {
     return () => window.clearInterval(t);
   }, [pages.length]);
   return (
-    <div className="pi-reading">
+    <div className="pi-picker pi-reading">
       <p>Reading your PDF… {shown} of {pages.length} pages</p>
       <div className="pi-grid">
         {pages.map((p, i) => (
@@ -551,9 +559,9 @@ function MarkerChip({ variant, n }: { variant: Variant; n: number }) {
   );
 }
 
-// ------------------------------------------------------------------ one page, large, with the markers
-function PageViewer({ variant, data, index, ticked, price, nTicked, onStart, onToggle, onMove, onClose }: {
-  variant: Variant; data: Data; index: number; ticked: boolean[]; price: number; nTicked: number; onStart: () => void;
+// ------------------------------------------------------------------ one page, large, with the markers, inside the score panel
+function PageViewer({ variant, data, index, ticked, choice, onFix, onToggle, onMove, onClose }: {
+  variant: Variant; data: Data; index: number; ticked: boolean[]; choice: Choice; onFix: () => void;
   onToggle: (i: number) => void; onMove: (d: number) => void; onClose: () => void;
 }) {
   const page = data.pages[index];
@@ -626,13 +634,14 @@ function PageViewer({ variant, data, index, ticked, price, nTicked, onStart, onT
         <button type="button" className="pi-nav next" onClick={() => onMove(1)} disabled={index === data.pages.length - 1} aria-label="Next page"><ChevronRight size={22} /></button>
       </div>
       {activeQ && isTouch() ? <Explain q={activeQ} variant={variant} floating={false} onClose={() => setPinned(null)} /> : null}
-      <div className="pi-bottom-bar pi-viewer-bar">
+      <div className="pi-viewer-bar">
         <span className="pi-small pi-viewer-hint">
           {qs.length === 0
             ? page.music ? "Nothing on this page looked doubtful. The AI still checks every bar." : "I found no music on this page, so it's left out unless you tick it."
             : `${isTouch() ? "Tap" : "Point at"} a ${variant === "b1" ? "circle" : "note"} to see what the first reading wasn't sure about. You don't need to fix anything: the AI does.`}
         </span>
-        <FixIt price={price} nTicked={nTicked} onStart={onStart} />
+        {/* The chat's card has Fix It beside the panel; on a stacked (phone or tablet) layout the chat is out of view, so repeat it here. */}
+        <span className="pi-viewer-fix"><FixButton choice={choice} onFix={onFix} /></span>
       </div>
     </div>
   );
