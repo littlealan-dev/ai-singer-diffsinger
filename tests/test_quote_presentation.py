@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from src.backend.quote_presentation import (
     QUOTE_PRESENTATION_SCHEMA,
     presentation_for_quote,
@@ -47,6 +49,21 @@ def _reply(**changes):
 
 def test_an_exact_presentation_has_no_problems():
     assert quote_presentation_problems(_reply(), QUOTE) == []
+
+
+@pytest.mark.parametrize("field", ("intro", "estimate_note", "closing", "takes_removed_note"))
+def test_quote_text_fields_reject_a_table(field):
+    reply = _reply(**{field: "Here it is. | Attribute | Value |\n| :--- | :--- |\n| Vocal part | Voice |"})
+    assert quote_presentation_problems(reply, QUOTE) == [
+        f"{field} must not contain a table; the app adds the quote table"
+    ]
+
+
+def test_quote_intro_rejects_a_table_delimiter_but_accepts_prose():
+    assert quote_presentation_problems(_reply(intro="Voice 2 - Scarlet | English"), QUOTE) == []
+    assert quote_presentation_problems(_reply(intro="| --- | --- |"), QUOTE) == [
+        "intro must not contain a table; the app adds the quote table"
+    ]
 
 
 def test_ids_numbers_and_flags_must_be_exact_copies():
@@ -169,6 +186,14 @@ STYLED = {
     **QUOTE,
     "render_choices": {**QUOTE["render_choices"], "gender": 20.0, "voice_color": "Soft"},
 }
+
+
+def test_quote_text_schema_descriptions_say_the_app_shows_the_table():
+    styled_replacing = {**STYLED, "takes_removed_from_player": {"takes": [{}]}}
+    for schema in (QUOTE_PRESENTATION_SCHEMA, quote_presentation_schema(styled_replacing)):
+        fields = schema["properties"]["quote_presentation"]["properties"]
+        for key in ("intro", "estimate_note", "takes_removed_note", "closing"):
+            assert "Plain sentences, no table" in fields[key]["description"]
 
 
 def test_a_styled_quote_requires_the_style_row_with_exact_copies():
