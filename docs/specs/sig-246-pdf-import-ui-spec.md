@@ -32,11 +32,11 @@ this:
 | # | The user | Chat panel (left) | Score panel (right) |
 |---|---|---|---|
 | 1 | Drops a PDF anywhere on the studio, or picks one with "Choose a file" or **+** → "Add a score…" | User bubble "Added {file}". The card bubble, with the lead line "Opening your PDF in the score panel…" | Header "Opening your PDF…". One skeleton thumbnail per page (the count comes from the PDF, read locally) |
-| 2 | Waits about 1 s (`POST` returns `choosing`) | Lead line: "I've opened your PDF in the score panel. Tick the pages you want as a score; I've already ticked the pages with music." The card shows its title, composer, table and **Fix It · N cr** | Header "Choose the pages · {file}". `PagePicker`: thumbnails with ticks, "N to check" red chips, a "No music found" label, Select all / Select none, and a review line |
-| 3 | Ticks or unticks pages | The table (pages, bars, circled to check, time, total) and the button price update | Ticks change |
+| 2 | Waits about 1 s (`POST` returns `choosing`) | Lead line: "I've opened your PDF in the score panel. Tick the pages you want as a score; I've already ticked the pages with music." The card shows its title, composer, table and **Fix It · N cr** | Header "Choose the pages · {file}". `PagePicker`: thumbnails with ticks, "N bars to check" red chips, a "No music found" label, Select all / Select none, and a review line |
+| 3 | Ticks or unticks pages | The table (pages, bars, circled bars, time, total) and the button price update | Ticks change |
 | 4 | Clicks a page | – | `PageViewer` opens inside the panel: the page at full width, with red circles. Hover or tap a circle for its handwritten note. ‹ › move between pages; Esc or ✕ closes. At 980 px wide or less, the viewer bar has its own **Fix It · N cr** |
 | 5 | Edits the title (optional) | The title field in the card | – |
-| 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} circled spots. About {m} min left. You can close SightSinger; I'll email you when it's ready." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
+| 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} circled bars. About {m} min left. You can close SightSinger; I'll email you when it's ready." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
 | 7 | Waits, or leaves and comes back | – | – |
 | 8 | – | The card shows "✓ Fixed · {N} cr" (or "✓ Done · not charged"). Below it, the chat model's message, e.g. "Your score is ready… Which part would you like me to sing first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
 
@@ -121,15 +121,20 @@ PDF to score
 ┌───────────────────┬──────────┐
 │ Pages             │ 2–7      │                       # pageRanges(): "2–5, 7"
 │ Bars              │ 42       │                       # the sum of pages[].bars over the ticked pages
-│ Circled to check  │ 9        │                       # the sum of pages[].questions over the ticked pages
+│ Circled bars      │ 24       │                       # the sum of pages[].circledBars over the ticked pages
 │ Time              │ ~10 min  │                       # quote.etaSeconds
-│ Fix total         │ 28 cr    │                       # quote.credits
+│ Fix total         │ 42 cr    │                       # quote.credits
 └───────────────────┴──────────┘
+30 credits, plus 1 for every 2 circled bars.           # from quote.rule (§6.2), never hard-coded
 Page 1 has no music, so it isn't ticked.               # only when a non-music page exists
-You have 120 cr · 92 left after      [ Fix It · 28 cr ]
+You have 120 cr · 78 left after      [ Fix It · 42 cr ]
 I'll email you when it's done. If you stop it, unused credits come back.      Cancel
 ```
 
+- **The price rule line** shows how the price is made: "{baseCredits} credits, plus 1 for every
+  {circledBarsPerCredit} circled bars." The numbers come from `quote.rule`, so the line always agrees with the
+  server. A **circled bar** is one bar on one staff inside a red circle. A circle around a whole system counts every
+  bar on every staff in it (backend §11).
 - **The quote.** The UI never computes a price. Each selection change calls `POST …/quote`, debounced by 300 ms, and
   drops any reply that doesn't match the current selection. While the quote loads, the button reads
   "Fix It · …" and is disabled.
@@ -146,10 +151,10 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 
 - **`Reading`:** one skeleton thumbnail per page, shown in the panel.
 - **`PagePicker`:**
-  - a grid of page thumbnails, each with a checkbox, the page number, the "N to check" red-ring chip (when the
-    page has questions), and "No music found" on pages without music;
+  - a grid of page thumbnails, each with a checkbox, the page number, the "N bars to check" red-ring chip (N is
+    `page.circledBars`; shown when it is above 0), and "No music found" on pages without music;
   - **Select all / Select none**;
-  - the review line: "{q} circled spots to check on the ticked pages · click a page to see them";
+  - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.
 - **The default selection** is every page with `music = true`. Pages without music can be ticked, and are priced
   like any page.
@@ -287,6 +292,7 @@ export type PdfPage = {
   lastBar: string | null;
   bars: number;                  // bars that start on this page
   questions: number;             // circles on this page
+  circledBars: number;           // bars on each staff inside this page's circles; prices the fix (§5.2)
 };
 
 export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | (string & {});
@@ -331,8 +337,9 @@ export type PdfImportQuote = {
   quoteId: string;
   pages: number[];
   bars: number;
-  questions: number;
-  credits: number;
+  circledBars: number;
+  credits: number;               // rule.baseCredits + ceil(circledBars / rule.circledBarsPerCredit)
+  rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
   balance: number;               // the user's spendable credits now
   etaSeconds: number;
   expiresAt: string;
@@ -340,7 +347,7 @@ export type PdfImportQuote = {
 ```
 
 - **What the client doesn't get:** Fermata's draft MusicXML, its `ask`/`why`/`choices`, the agent's budget and
-  spend, the validation results, and the staff-bar counts behind the price.
+  spend, the validation results, and the unread staff-bar counts (telemetry only; the price uses `circledBars`).
 - **One source for these types.** The backend's Pydantic models are the source. A contract test compares their
   exported JSON schema with these types (backend §15).
 
@@ -413,10 +420,10 @@ chat model, through `followUp`.
 | Event | Fields |
 |---|---|
 | `pdf_import_dropped` | `bytes`, `pages` |
-| `pdf_import_pages_shown` | `pages`, `music_pages`, `questions` |
+| `pdf_import_pages_shown` | `pages`, `music_pages`, `questions`, `circled_bars` |
 | `pdf_import_viewer_opened` | `page` |
 | `pdf_import_note_opened` | `kind` |
-| `pdf_import_fix_clicked` | `pages`, `credits`, `title_edited` |
+| `pdf_import_fix_clicked` | `pages`, `circled_bars`, `credits`, `title_edited` |
 | `pdf_import_topup_opened` | `needed` |
 | `pdf_import_cancelled` | – |
 | `pdf_import_stopped` | `fraction` |

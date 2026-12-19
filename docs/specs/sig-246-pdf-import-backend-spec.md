@@ -38,6 +38,7 @@ When the user presses **Fix It**:
 | Fermata plus a Gemini 4 Neon agent reaches 99.8% over 10 scores, with 8 of them perfect | b10, then the b5 re-run, then b2e (`runs/*/REPORT.md`) |
 | Model cost is about $2 per score. It tracks Fermata's **unread staff-bars** (r 0.88), not the total staff-bars (r 0.13). Fitted cost: **$0.86 + $0.21 per page + $0.033 per unread staff-bar** | b10 report |
 | A per-job budget of 3× the fitted cost, with a $0.50 wrap-up reserve, was enough: every job stopped by itself at 30–62% of its budget | b5 re-run |
+| With the current prompt, cost barely grows with page count. Refitted on each score's latest run: **$1.52 + $0.024 per circled bar**. This is the basis of the price (§11). | b5, b2e (2026-12-19) |
 | The Agent Platform custom container sandbox works: start in about 3 s from the warm pool, no internet, no credentials, about $0.03 per run | POC report |
 | The custom container sandbox is still **Preview** | Platform release notes (POC report §"Platform go/no-go") |
 | The P0/P1/P2 validation catches the real errors, but on scores it wasn't tuned on it raises false alarms and crashes once | `runs/b2e/VALIDATION_CHECKS.md`, `runs/b2e/heldout/REPORT.md` |
@@ -331,9 +332,9 @@ checked in phase 0).
 | `PDF_IMPORT_JOB` (full job resource name), `PDF_IMPORT_JOB_TRANSPORT` (`cloud_run_job` or `inline`) | ✓ | | like `SING_ALL_PACKAGE_*` |
 | `PDF_IMPORT_SANDBOX` (`agent_platform` or `fake`), `PDF_IMPORT_SANDBOX_PROJECT`, `_LOCATION`, `_INSTANCE`, `_TEMPLATE` | | ✓ | the SIG-246 project, us-central1 |
 | `PDF_IMPORT_AGENT_MODEL`, `PDF_IMPORT_AGENT_REASONING`, `PDF_IMPORT_AGENT_KEY_SECRET` | | ✓ | `gemini:gemini-4-neon`, `high` |
-| `PDF_IMPORT_BUDGET_MULTIPLIER`, `PDF_IMPORT_WRAPUP_RESERVE_USD`, `PDF_IMPORT_BUDGET_MIN_USD`, `PDF_IMPORT_BUDGET_MAX_USD` | | ✓ | 3, 0.50, 2, 20 |
+| `PDF_IMPORT_WRAPUP_RESERVE_USD` | | ✓ | 0.50 |
 | `PDF_IMPORT_MAX_WALL_SECONDS` | | ✓ | 3600 (phase B0 sets it from the measured p95) |
-| `PDF_IMPORT_RATE_VERSION` and the rate settings (§11) | ✓ | | D1 |
+| `PDF_IMPORT_BASE_CREDITS`, `PDF_IMPORT_CIRCLED_BARS_PER_CREDIT`, `PDF_IMPORT_BUDGET_USD_PER_CREDIT`, `PDF_IMPORT_RATE_VERSION` (§11) | ✓ | | 30, 2, 0.10, `2026-12-19` |
 | `PDF_IMPORT_REPAIR_MODE` (`agent` or `fake`) | | ✓ | `fake` in dev until B2, so the UI can be built against it |
 
 ### 7.5 Environments
@@ -352,7 +353,7 @@ checked in phase 0).
 
 | Part | Estimate |
 |---|---|
-| Model | about $2 on average, capped at the job budget (3× the fit, §8.6) |
+| Model | about $2 on average, capped at the job budget (quoted credits × $0.10, §11) |
 | Sandbox | about $0.03 (phase 0: 544 s at 2 vCPU and 4 GiB). Warm-pool charges for a standing template are **unknown**: check them in B0. |
 | Job compute | about $0.04 (2 vCPU and 4 GiB for about 15 min at Cloud Run Jobs list price). Confirm on the billing report. |
 | Fermata reader | about 1 s of 1 vCPU per read. In prod, one warm instance on top (its idle cost to be checked on the billing report in B0). |
@@ -365,7 +366,7 @@ checked in phase 0).
 uid, sessionId, status, createdAt, updatedAt, expiresAt          # expiresAt: 24 h after create while choosing
 file      {name, bytes, sha256, pageCount, path}                 # path: GCS source.pdf
 fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath}
-pages     [{page, widthPt, heightPt, music, firstBar, lastBar, bars, staffBars, unreadStaffBars, questions}]
+pages     [{page, widthPt, heightPt, music, firstBar, lastBar, bars, staffBars, unreadStaffBars, circledBars, questions}]
 questions [{id, page, kind, bar, bars, staves:[{partId, partName, staff, staffCount}], boxes}]   # boxes: [x0,y0,x1,y1], PDF points, y down
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
 repair    {attempt, quoteId, pages, title, credits, reservationId, execution, sandbox,
@@ -377,7 +378,7 @@ followUp  {id, role, content, timestamp} | null                 # the chat model
 ```
 
 - **Quotes** live in `pdfImportQuotes/{quoteId}`:
-  `{importId, uid, pages, bars, questions, unreadStaffBars, credits, rateVersion, createdAt, expiresAt (+30 min)}`.
+  `{importId, uid, pages, bars, circledBars, credits, budgetUsd, rateVersion, createdAt, expiresAt (+30 min)}`.
 - **The session** gets `activePdfImportId` while an import is choosing or repairing.
 - **Chat entries.** Session messages carrying `pdfImportId` are written at create, at Fix It and at the end, the same
   way Sing All's `singAllJobId` entries are. Their text is context for the chat model. The chat shows the card once,
@@ -423,7 +424,9 @@ create_import(session, file, replace):
     review.refusal → refused: no vector music on any page → pdf_scanned, else pdf_unreadable
     draft = review.musicxml; parse it with FullScore (§12); fails → refused pdf_unreadable
     pages = pages_from_review(review)          # music = the page has ≥ 1 bar; first/last printed bar numbers;
-                                               # staffBars and unreadStaffBars per page; questions per page
+                                               # staffBars and unreadStaffBars (telemetry), circledBars (§11)
+                                               # and questions per page; a bar sits on one page, so the
+                                               # per-page circledBars add up across pages
     questions = questions_from_review(review)  # Fermata's questions only (not `latent`); staves mapped to
                                                # {partId, partName, staff, staffCount}; spot → boxes (PDF points, y down)
     write the record (status choosing, expiresAt now + 24 h), the card message, session.activePdfImportId
@@ -450,9 +453,10 @@ trim_to_pages(review, pages):
 ```
 quote(import, pages):
     import is choosing; pages ⊆ 1..pageCount, at least 1, ≤ PDF_MAX_CHOSEN_PAGES (else 400 pages_invalid)
-    counts = per-page sums over the chosen pages: bars, questions, unreadStaffBars
-    credits = price(len(pages), counts.unreadStaffBars)                    # §11
-    store pdfImportQuotes/{quoteId}; return it with the user's balance and etaSeconds
+    counts = per-page sums over the chosen pages: bars, circledBars
+    credits = BASE_CREDITS + ceil(counts.circledBars / CIRCLED_BARS_PER_CREDIT)      # §11
+    budgetUsd = credits × BUDGET_USD_PER_CREDIT
+    store pdfImportQuotes/{quoteId}; return it with the user's balance, etaSeconds and the rule (base, bars per credit)
 
 repair(import, quoteId, credits, title):
     the quote is this import's, unexpired (else 409 quote_expired), and credits == quote.credits (else 409 quote_changed)
@@ -462,7 +466,7 @@ repair(import, quoteId, credits, title):
             guard=ImportStartGuard, reservation_ttl_seconds=3 h)
         guard.read : the import is still choosing (else 409 import_not_choosing); the Song has no other running work
                      (else 409 song_busy); the user has no other repairing import (else 409 repair_active)
-        guard.write: status repairing; repair{…}; session.activePdfImportId
+        guard.write: status repairing; repair{…, budgetUsd: quote.budgetUsd}; session.activePdfImportId
     insufficient balance → 402 insufficient_credits
     start_job_execution(PDF_IMPORT_JOB, {"PDF_IMPORT_ID": importId})       # §7.2
         failure to start → release, status failed (job_start_failed)
@@ -478,7 +482,7 @@ main(importId):
     pdf_subset, draft_subset = trim_to_pages(review, rec.repair.pages)       # §8.4
     facts = fermata.facts(pdf_subset)  → facts.json             # C1; unavailable: back off ≤ 5 min, then failed (job_failed)
     if PDF_IMPORT_REPAIR_MODE == fake: result = draft_subset after 20 s of fake progress; go to finish
-    budget = clamp(MULTIPLIER × fit(pages, unreadStaffBars), MIN, MAX) − rec.repair.spentUsd   # spend survives a retry
+    budget = rec.repair.budgetUsd − rec.repair.spentUsd             # fixed at Fix It (§11); spend survives a retry
     sandbox = create_sandbox(ttl = MAX_WALL + 600)
     try:
         put score.pdf and score_by_fermata.musicxml into /workspace/input/
@@ -488,8 +492,8 @@ main(importId):
     finish(outcome)                                                  # §8.8
 ```
 
-**Budget and wrap-up.** This is the phase 0 rule.
-- `fit(pages, u) = 0.86 + 0.21 × pages + 0.033 × u` dollars.
+**Budget and wrap-up.** The budget comes from the quote (§11): the quoted credits × $0.10, fixed at Fix It. The
+wrap-up is the phase 0 rule.
 - After each model response, the job adds up the response's token usage times the model's list price. That is
   `spentUsd`, and it is persisted every 30 s.
 - When `budget − spent ≤ WRAPUP_RESERVE` ($0.50), the job tells the agent to stop and submit. From then on it offers
@@ -500,8 +504,8 @@ main(importId):
 **Progress for the UI:**
 - `stage`: `starting` (before the first model call), `working`, `checking` (inside `check` or `submit`), or `saving`
   (from finish onwards).
-- `fraction = min(0.95, max(spent / expected_cost, elapsed / expected_wall))`, where the expected values come from
-  the fit and phase 0's timings.
+- `fraction = min(0.95, max(spent / expected_cost, elapsed / expected_wall))`, where `expected_cost = budgetUsd ÷ 2` (the cost
+  fit, §11) and `expected_wall` comes from phase 0's timings.
 - `etaSeconds = expected_wall − elapsed`, at least 30 s while working.
 - The UI shows these as they are, without its own maths.
 
@@ -598,21 +602,67 @@ This is the fixed-amount pattern from the Song ZIP export, unchanged from the SI
 - **Billing history label:** "Score import (PDF)".
 - **Idempotent:** a terminal import never touches credits again.
 
-## 11. Pricing
+## 11. Pricing and the agent's budget
 
-The quote is fixed at Fix It. It never changes during the repair.
+Decided by Alan on 2026-12-19 (D1). The quote is fixed at Fix It. It never changes during the repair.
 
 ```
-expected_usd = fit(pages, unreadStaffBars)                  # §8.6
-credits      = max(MIN_CREDITS, ceil(PRICE_MULTIPLIER × expected_usd / CREDIT_VALUE_USD))
+credits   = BASE_CREDITS + ceil(circledBars / CIRCLED_BARS_PER_CREDIT)    # 30 + 1 for every 2 circled bars
+budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.10 of model spend per credit
 ```
 
-- **Priced on list cost, not on what the GFS credits pay** (the SIG-244 D7). A model change or the end of the credits
-  then doesn't break the margin.
-- **The budget is a cap, not the price.** The job may spend up to 3× the fit on a hard score. The margin has to cover
-  the average cost per *usable* score, failed jobs included. The daily report tracks that number (§14).
-- Example only: 6 pages with 20 unread staff-bars give a fit of $2.78. With a multiplier of 2 and a credit worth
-  $0.20, that is 28 credits. D1 sets the real values and `rateVersion`.
+- **Circled bars** are counted over the chosen pages. Each bar on each staff inside a red circle counts once.
+  - A circle around a whole system (a `part` question) counts every bar on every staff in it.
+  - This is the number the card shows, so users can check their price.
+  - In phase 0 it equalled the unread staff-bars plus one bar for each `ink` circle.
+- **Users are told:** "Fix It costs 30 credits, plus 1 for every 2 bars I've circled."
+- **There is no page term.** With the current prompt, each page adds only about $0.05 of cost.
+
+**How the values were set:**
+
+| Input | Value | Source |
+|---|---|---|
+| Cost fit | $1.52 + $0.024 per circled bar (model spend) | The latest run of each of the 10 scores: b5 and b2e, or b10 for four of them |
+| Credit value | $0.130 | Average net revenue per paid credit: Alan's 14 Nov figure, £0.10278 at $1.26/£. It is a floor: Solo lists at $0.233 a credit. |
+| Price target | A clean one-page score at $5 of credits or less, with a margin that stays about the same across scores and is below 3× | Alan, 2026-12-19 |
+| Budget | 2× the cost fit | Covers every observed run. The highest was Fauré, at 1.64× the fit. |
+| Budget per credit | $0.10 = $0.130 ÷ 1.3 | The price came out at about 1.3× the 2× budget for every score |
+
+**The 10 scores at these values:**
+
+| Score | Circled bars | Credits | Revenue | Cost (latest run) | Margin | Budget | Cost ÷ budget |
+|---|---|---|---|---|---|---|---|
+| Liu | 3 | 32 | $4.16 | $1.98 | 2.1× | $3.20 | 62% |
+| Ave de Fátima | 2 | 31 | $4.03 | $1.39 | 2.9× | $3.10 | 45% |
+| Aoi kotori | 24 | 42 | $5.46 | $1.47 | 3.7× | $4.20 | 35% |
+| Vásquez | 18 | 39 | $5.07 | $1.96 | 2.6× | $3.90 | 50% |
+| Obradors | 35 | 48 | $6.24 | $3.05 | 2.0× | $4.80 | 64% |
+| Kapsperger | 10 | 35 | $4.55 | $1.82 | 2.5× | $3.50 | 52% |
+| Fauré | 0 | 30 | $3.90 | $2.49 | 1.6× | $3.00 | 83% |
+| Sullivan | 1 | 31 | $4.03 | $1.68 | 2.4× | $3.10 | 54% |
+| Weelkes | 1 | 31 | $4.03 | $1.39 | 2.9× | $3.10 | 45% |
+| Adam | 78 | 69 | $8.97 | $4.29 | 2.1× | $6.90 | 62% |
+| **All 10** | | **388** | **$50.44** | **$21.52** | **2.34×** | $38.80 | 55% |
+
+- **No job can lose money.**
+  - Revenue is about 1.3× the most the model may spend.
+  - The sandbox and the job add about $0.07, so in the worst case revenue is still about 1.27× the total cost.
+- **Priced on list cost, not on what the GFS credits pay** (SIG-244 D7). Then a model change, or the end of the
+  credits, doesn't break the margin.
+- **The values depend on each other.**
+  - `BUDGET_USD_PER_CREDIT` is the credit value ÷ 1.3.
+  - If the credit value or the price formula changes, work it out again.
+  - Every change gets a new `rateVersion`, which the quote and the events carry.
+- **What isn't measured yet** (phase B0):
+  - **Long scores with no circles (8–12 pages).** A clean 12-page score pays the base 30 credits and gets a $3.00
+    budget. If such scores cost more, the job reaches the wrap-up early: it loses accuracy, not money.
+  - **Four of the costs come from the older prompt** (b10).
+  - **Fauré sits at the edge.** Its wrap-up would start at $2.50, and it spent $2.49.
+  - **Refit the cost fit on the current prompt** before launch.
+- **The daily report watches** (§14):
+  - the margin per import;
+  - the cost per usable score;
+  - the share of jobs that reach the wrap-up.
 
 ## 12. FullScore: the full-detail parsed score (C9)
 
@@ -709,9 +759,9 @@ FullScore
 
 **Events** (one log line each, prefixed `pdf_import_`):
 - `created{pages, music_pages, questions, read_ms, producer}`, `refused{code, producer}`;
-- `quoted{pages, credits}`, `repair_started{credits, model}`;
+- `quoted{pages, circled_bars, credits, budget_usd}`, `repair_started{credits, budget_usd, model}`;
 - `submit{n, p0, p1, p2}`, `check{n, p0, p1, p2}`;
-- `done{charged, spent_usd, sandbox_s, wall_s, model_calls, tokens, changes, doubts, remaining, warnings}`;
+- `done{charged, spent_usd, budget_usd, wrapped_up, sandbox_s, wall_s, model_calls, tokens, changes, doubts, remaining, warnings}`;
 - `failed{reason, spent_usd}`, `stopped{spent_usd}`, `cancelled`, `expired`.
 
 Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and the job execution.
@@ -721,6 +771,8 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 - quoted, Fix It, done, failed, stopped;
 - credits charged; model, sandbox and job cost; wall time p50/p90;
 - **cost per usable score** = all repair spend (failed included) ÷ `done`;
+- **margin per import** = credits × $0.130 ÷ (model + sandbox + job cost), by circled-bar band and by page count;
+- the share of jobs that reached the wrap-up;
 - P2 warnings per done import;
 - sandbox create failures, as a count and a rate (the custom container sandbox is Preview, §6.3);
 - re-uploads or chat edits of that Song within 24 h, as a proxy for "still wrong".
@@ -738,7 +790,12 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
   - the timeout exit.
 - **`trim_to_pages`:** a pickup; the attributes carried into the first kept bar; non-adjacent pages; a bar split
   across a page break.
-- **Quote:** sums per page, `MIN_CREDITS`, an empty selection, too many pages, expiry, `quote_changed`.
+- **Quote:**
+  - circled bars: a `part` question counts every bar on every staff of its system;
+  - per-page counts add up across pages;
+  - the base and the rounding up;
+  - `budgetUsd = credits × 0.10`;
+  - an empty selection, too many pages, expiry, `quote_changed`.
 - **Status machine and credits:** reserve, then settle on success; release on failure, stop and replace; an
   idempotent job retry; spend carried over on a retry; insufficient credits. These follow the Song ZIP tests.
 - **Validator regression suite:** the 30 reference files, each against its own PDF, must pass (P0 and P1 empty).
@@ -763,7 +820,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 | Phase | Tasks | Done when |
 |---|---|---|
-| **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.4 and the wall cap from measured p95; D1 pricing | each item has its result, and Alan has decided D1 |
+| **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.4 and the wall cap from measured p95; measure long scores with no circles (8–12 pages) and refit §11's cost fit on the current prompt | each item has its result; §11's values hold, or Alan has agreed new ones |
 | **B1. Read and quote** | C1 `fermata-reader` service (code, image, deploy script) and its client; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
 | **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
 | **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
@@ -772,7 +829,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 | # | Question | Recommendation |
 |---|---|---|
-| D1 | The rate: `PRICE_MULTIPLIER`, `CREDIT_VALUE_USD`, `MIN_CREDITS` | Price on list cost from the fit (§11); set the values once B2's benchmark has the real cost per usable score; version them |
+| D1 | The price and the agent's budget | **Decided (Alan, 2026-12-19):** 30 credits + 1 for every 2 circled bars; the budget is the quoted credits × $0.10 (§11). Long scores with no circles are measured in B0. |
 | D2 | Offer "use Fermata's draft as is" for free? | **No, not in v1.** The agreed flow has one action, Fix It. A free draft is 2–9% wrong, and the user would find that out while singing. |
 | D3 | The sandbox at paid launch, while custom containers are Preview | **Decided (Alan, 2026-12-18): launch on the custom container sandbox in Preview.** How Preview risk is handled is under §6.3. |
 | D4 | The budget runs out, and the last file passes P0 but fails P1 | **Commit it, charge nothing**, and the chat model says what may still differ (`remaining` plus the P1 list). This keeps "charged only for a checked score" true. The daily report watches how often it happens. |
