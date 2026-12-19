@@ -1,0 +1,25 @@
+[package]
+name = "chimera-sing"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "SIG-247 evaluation: a thin offline score renderer over the CHIMERA engine (plan_song + HumanVoice, as its `render notes` CLI does)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pinned to main as of 2026-12-18 (the 2026-12-16 evaluation used 7580c2d, 31 commits earlier).
+chimera = { git = "https://github.com/jamesondh/chimera-vocal-synth", rev = "ee2eb0281ac72d1f1dda711ede810908f28b05dc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+debug = false
+
+[workspace]

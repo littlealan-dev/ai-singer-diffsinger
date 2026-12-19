@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CHIMERA singing test · SIG-247</title>
+<style>
+  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --line:#e2e0da; --accent:#3d5afe; --warn:#a15c00; --bad:#b3261e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:18px 24px 8px; }
+  header h1 { margin:0; font-size:20px; }
+  header p { margin:4px 0 0; color:var(--muted); font-size:13px; }
+  main { display:grid; grid-template-columns:minmax(320px, 420px) 1fr; gap:16px; padding:12px 24px 32px; }
+  @media (max-width:900px){ main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:14px; }
+  .card h2 { margin:0 0 10px; font-size:14px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+  #drop { border:2px dashed #b9b6ad; border-radius:10px; padding:22px; text-align:center; cursor:pointer; background:#fbfaf7; }
+  #drop.over { border-color:var(--accent); background:#eef1ff; }
+  #drop b { display:block; margin-bottom:4px; }
+  .samples { margin-top:10px; font-size:13px; color:var(--muted); }
+  .samples button { margin:4px 4px 0 0; }
+  label.row { display:grid; grid-template-columns:120px 1fr; align-items:center; gap:8px; margin:6px 0; font-size:14px; }
+  select, input[type=number] { font:inherit; padding:4px 6px; border:1px solid var(--line); border-radius:6px; background:#fff; width:100%; }
+  button { font:inherit; padding:6px 12px; border-radius:7px; border:1px solid var(--line); background:#fff; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; padding:8px 16px; }
+  button:disabled { opacity:.5; cursor:default; }
+  .about { font-size:13px; color:var(--muted); margin:2px 0 8px; }
+  .ctl { display:grid; grid-template-columns:18px 104px 1fr 54px; gap:6px; align-items:center; font-size:13px; margin:3px 0; }
+  .ctl input[type=range] { width:100%; }
+  .ctl .v { text-align:right; font-variant-numeric:tabular-nums; }
+  .ctl.off .v, .ctl.off span.name { color:var(--muted); }
+  details summary { cursor:pointer; font-size:14px; margin:6px 0; }
+  .info { font-size:13px; }
+  .info .warn { color:var(--warn); }
+  .info .bad { color:var(--bad); }
+  progress { width:100%; height:8px; }
+  .render { border-top:1px solid var(--line); padding:10px 0; }
+  .render:first-child { border-top:0; }
+  .render .label { font-weight:600; }
+  .render .meta { font-size:12px; color:var(--muted); margin:2px 0 6px; }
+  .render audio { width:100%; }
+  .render details { font-size:13px; }
+  table { border-collapse:collapse; font-size:13px; width:100%; }
+  td, th { text-align:left; padding:2px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td.ipa { font-family:"Doulos SIL","Charis SIL","Gentium Plus","Lucida Sans Unicode",serif; font-size:15px; }
+  pre { font-size:12px; background:#f4f3ef; padding:8px; border-radius:6px; overflow:auto; max-height:260px; }
+  #previewCard { position:sticky; top:8px; z-index:2; }
+  #previewCard h2 span { text-transform:none; letter-spacing:0; font-weight:400; }
+  #sheet { position:relative; max-height:46vh; overflow:auto; }
+  #sheet .bad { color:var(--bad); font-size:13px; }
+  #measureBox { position:absolute; background:rgba(61,90,254,.12); border:1.5px solid rgba(61,90,254,.6); border-radius:4px; pointer-events:none; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:10px; background:#eef1ff; color:#2f3fae; font-size:12px; margin-left:6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CHIMERA singing test <span class="pill" id="engine">loading engine…</span></h1>
+  <p>Drop a single-part, single-voice MusicXML melody. It is sung by the CHIMERA physical airway model (lungs, vocal folds, vocal tract), rendered offline in your browser. SIG-247 evaluation.</p>
+</header>
+<main>
+  <section>
+    <div class="card">
+      <div id="drop" tabindex="0"><b>Drop a .musicxml, .xml or .mxl here</b>or click to choose a file<input type="file" id="file" accept=".musicxml,.xml,.mxl" hidden></div>
+      <div class="samples">Test scores:
+        <button data-score="en_o_come_all_ye_faithful.musicxml" data-lang="en">O Come, All Ye Faithful (en)</button>
+        <button data-score="la_adeste_fideles.musicxml" data-lang="la">Adeste Fideles (la)</button>
+        <button data-score="de_ode_an_die_freude.musicxml" data-lang="de">Ode an die Freude (de)</button>
+        <button data-score="de_stille_nacht.musicxml" data-lang="de">Stille Nacht (de)</button>
+        <br>Language tests, the song's opening:
+        <button data-score="fr_il_est_ne.musicxml" data-lang="fr">Il est né (fr)</button>
+        <button data-score="it_tu_scendi.musicxml" data-lang="it">Tu scendi dalle stelle (it)</button>
+        <button data-score="zh_mo_li_hua.musicxml" data-lang="zh">茉莉花 (zh)</button>
+        <br>Text only, on a test tune (no notated melody found):
+        <button data-score="pt_ciranda.musicxml" data-lang="pt">Ciranda, cirandinha (pt)</button>
+        <button data-score="yue_yut_gwong_gwong.musicxml" data-lang="yue">月光光 (yue)</button>
+      </div>
+      <div class="info" id="scoreInfo"></div>
+    </div>
+
+    <div class="card">
+      <h2>Singer</h2>
+      <label class="row">Lyrics language
+        <select id="lang">
+          <option value="en">English (engine: CMUdict + rules)</option>
+          <option value="la">Latin, ecclesiastical (rules, this test)</option>
+          <option value="de">German (rules, this test)</option>
+          <option value="fr">French, sung diction (rules, this test)</option>
+          <option value="it">Italian (rules, this test)</option>
+          <option value="pt">Portuguese, Brazilian (rules, this test)</option>
+          <option value="es">Spanish, Latin American (engine)</option>
+          <option value="es-rioplatense">Spanish, Rioplatense (engine)</option>
+          <option value="es-castellano">Spanish, Castilian (engine)</option>
+          <option value="zh">Mandarin: Han characters or pinyin (engine)</option>
+          <option value="yue">Cantonese: Han characters or Jyutping (ToJyutping dictionary + rules, this test)</option>
+          <option value="ipa">IPA (each lyric syllable is IPA)</option>
+          <option value="tr">Turkish (engine)</option>
+          <option value="fi">Finnish (engine)</option>
+        </select></label>
+      <label class="row">Voice
+        <select id="voice"></select></label>
+      <label class="row">Transpose
+        <select id="transpose"></select></label>
+      <label class="row">Verse
+        <select id="verse"><option value="">(first)</option></select></label>
+      <label class="row">Tempo (BPM)
+        <input type="number" id="bpm" min="20" max="300" placeholder="from the score"></label>
+      <label class="row">Breathe
+        <select id="breaths"><option value="punctuation">at rests and lyric punctuation</option><option value="rests">only at rests</option></select></label>
+      <label class="row">Sample rate
+        <select id="sr"><option value="48000">48 kHz (96 kHz inside)</option><option value="44100">44.1 kHz</option><option value="32000">32 kHz (faster)</option></select></label>
+      <details><summary>Body (anatomy blend)</summary>
+        <div class="ctl" id="bodyF"><input type="checkbox"><span class="name">female</span><input type="range" min="0" max="1" step="0.05"><span class="v"></span></div>
+        <div class="ctl" id="bodyC"><input type="checkbox"><span class="name">child</span><input type="range" min="0" max="1" step="0.05"><span class="v"></span></div>
+        <div class="about">Tick to override the voice's body. CHIMERA blends calibrated male, female and child anatomies continuously.</div>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2>Style</h2>
+      <label class="row">Style
+        <select id="style"></select></label>
+      <label class="row">Intensity
+        <input type="range" id="intensity" min="0" max="1" step="0.05" value="0.7"></label>
+      <div class="about" id="styleAbout"></div>
+      <details open><summary>Engine controls (tick a control to override the style)</summary>
+        <div id="controls"></div>
+      </details>
+      <details><summary>What the engine receives</summary><pre id="effective"></pre></details>
+    </div>
+  </section>
+
+  <section>
+    <div class="card">
+      <button class="primary" id="go" disabled>Render &amp; play</button>
+      <span id="status" class="about"></span>
+      <progress id="prog" value="0" max="1" hidden></progress>
+    </div>
+    <div class="card" id="previewCard">
+      <h2>Score <span id="previewNote"></span></h2>
+      <div id="sheet"><div class="about" id="sheetEmpty">Load a score to see it here. While a render plays, its current measure is highlighted.</div><div id="osmd"></div><div id="measureBox" hidden></div></div>
+    </div>
+    <div class="card">
+      <h2>Renders (newest first: compare by ear)</h2>
+      <div id="renders"><div class="about">Nothing rendered yet.</div></div>
+    </div>
+  </section>
+</main>
+<script src="./opensheetmusicdisplay.min.js"></script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
