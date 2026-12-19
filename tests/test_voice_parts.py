@@ -35,6 +35,7 @@ from src.api.voice_parts import (
     validate_voice_part_status,
 )
 from src.musicxml.parser import parse_musicxml_with_summary
+from tests.test_preprocess_assembler import _satb_excerpt_score
 
 
 ROOT_DIR = Path(__file__).parent.parent
@@ -2045,6 +2046,32 @@ class VoicePartAnalysisAndPlanTests(unittest.TestCase):
         parsed = parse_voice_part_plan(plan, score=score)
         self.assertFalse(parsed.get("ok"))
         self.assertEqual(parsed["error"]["action"], "non_contiguous_sections")
+
+    def test_plan_parser_starts_coverage_at_the_parts_first_bar(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            score = _satb_excerpt_score(Path(directory))
+        section = {
+            "start_measure": 33,
+            "end_measure": 34,
+            "mode": "derive",
+            "lyric_source": {"part_index": 0, "voice_part_id": "voice part 1"},
+        }
+        plan = {"targets": [{
+            "target": {"part_index": 0, "voice_part_id": "voice part 2"},
+            "sections": [section],
+        }]}
+        parsed = parse_voice_part_plan(plan, score=score)
+        self.assertTrue(parsed["ok"], parsed)
+
+        section["start_measure"] = 1
+        parsed = parse_voice_part_plan(plan, score=score)
+        self.assertTrue(parsed["ok"], parsed)
+
+        section["start_measure"] = 34
+        parsed = parse_voice_part_plan(plan, score=score)
+        self.assertFalse(parsed["ok"])
+        self.assertEqual(parsed["error"]["action"], "non_contiguous_sections")
+        self.assertIn("at or before measure 33", parsed["error"]["message"])
 
     def test_preprocess_plan_executes_timeline_sections(self) -> None:
         score = parse_score(TEST_XML, part_index=0, verse_number=1)
