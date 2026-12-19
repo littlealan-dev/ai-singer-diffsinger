@@ -39,6 +39,7 @@ When the user presses **Fix It**:
 | Model cost is about $2 per score. It tracks Fermata's **unread staff-bars** (r 0.88), not the total staff-bars (r 0.13). Fitted cost: **$0.86 + $0.21 per page + $0.033 per unread staff-bar** | b10 report |
 | A per-job budget of 3× the fitted cost, with a $0.50 wrap-up reserve, was enough: every job stopped by itself at 30–62% of its budget | b5 re-run |
 | With the current prompt, cost barely grows with page count. Refitted on each score's latest run: **$1.52 + $0.024 per circled bar**. This is the basis of the price (§11). | b5, b2e (2026-12-19) |
+| **The wrap-up works live.** Obradors was run twice with a $1.50 budget. Both times the forced wrap-up call was a submit with a detailed `remaining` list, and spend stayed under the budget. With prompt v2.4 the agent had written no fix when the wrap-up came, so it handed back Fermata's draft (207/607). With v2.5 ("partial wins count") it wrote the whole file one call before the wrap-up and scored 607/607. Both wrap-up calls missed the prompt cache: $0.29 and $0.32 for 90–99k tokens. | b1p5, b1p5v25 (2026-12-19), with harness tests on a fake model |
 | The Agent Platform custom container sandbox works: start in about 3 s from the warm pool, no internet, no credentials, about $0.03 per run | POC report |
 | The custom container sandbox is still **Preview** | Platform release notes (POC report §"Platform go/no-go") |
 | The P0/P1/P2 validation catches the real errors, but on scores it wasn't tuned on it raises false alarms and crashes once | `runs/b2e/VALIDATION_CHECKS.md`, `runs/b2e/heldout/REPORT.md` |
@@ -183,7 +184,9 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
 - **Each tool result** also carries `spent_usd`, `budget_usd` and `seconds_left`.
 - **Thought summaries** are logged (`include_thoughts=True`) and stripped from what goes back to the model, as in
   phase 0.
-- **Prompt:** the final phase 0 prompt (v2.4: goals only, "use the PDF's vectors", re-engrave before you submit),
+- **Prompt:** the final phase 0 prompt (v2.5: goals only, "use the PDF's vectors", re-engrave before you submit,
+  "partial wins count": write fixes into the working file in batches of the agent's choosing, and at the wrap-up
+  submit the working file as it is),
   in `src/backend/config/system_prompt_pdf_import_agent.txt`. It names no score, font or engraver. Paths are
   `/workspace/input/score.pdf` and `/workspace/input/score_by_fermata.musicxml`.
 - **Model:** set by configuration only, resolved by `agent_model.py`. The adapter table is the same as the SIG-244
@@ -493,13 +496,30 @@ main(importId):
 ```
 
 **Budget and wrap-up.** The budget comes from the quote (§11): the quoted credits × $0.10, fixed at Fix It. The
-wrap-up is the phase 0 rule.
+wrap-up rule below was tested live on 2026-12-19 (§2) and with a fake model in phase 0's harness.
 - After each model response, the job adds up the response's token usage times the model's list price. That is
   `spentUsd`, and it is persisted every 30 s.
-- When `budget − spent ≤ WRAPUP_RESERVE` ($0.50), the job tells the agent to stop and submit. From then on it offers
-  only `submit`, at low reasoning.
-- When `spent ≥ budget`, or the wall cap passes, the run ends. The last file submitted (or the last file `check`ed,
-  if none was submitted) is the candidate.
+- **The wrap-up starts** when `budget − spent ≤ WRAPUP_RESERVE` ($0.50), or when one call has already taken spend
+  past the budget. From then on, every model request carries a note: stop working, submit the working file as it is,
+  and list in `remaining` what is still left to do.
+- **The wrap-up call must be a submit:** function calling mode `ANY`, with `submit` the only allowed function.
+  - Nothing else in the request changes: every tool stays declared, and the reasoning level stays `high`.
+  - The other tools refuse if called ("the budget is nearly used up: submit now").
+  - The agent still picks the file and writes its own `changes`, `doubts` and `remaining`.
+- **The agent always gets one wrap-up turn,** even when a single call has jumped past the budget. The hard stop (no
+  new model call) applies only when `spent ≥ budget` and the wrap-up turn has been given. So spend can pass the
+  budget by that one call (§11).
+- **The wrap-up call may cost full price.** Both live wrap-up calls missed the prompt cache: $0.29 and $0.32 for
+  90–99k tokens, which would be up to about $0.70 at the largest prompts seen (216k tokens). **Accepted (Alan,
+  2026-12-19):** the quote doesn't change, only this job's cost. Tune it later; the daily report tracks it (§14).
+- **The run also ends** when the wall cap passes, with no wrap-up turn.
+- **The candidate** is the last file submitted. If none was submitted, it is the last file `check`ed. If neither
+  exists, there is no candidate (§8.8).
+- **The agent's last answer is kept in full** in the job's result, for the chat model's message (§8.8):
+  - the last submit's `changes`, `doubts` and `remaining`;
+  - the last model reply: its text, its tool calls with their arguments, the finish reason and any error. This
+    keeps the answer when the wrap-up reply is text, or a submit whose file can't be read;
+  - the error and traceback if the run stopped on one.
 
 **Progress for the UI:**
 - `stage`: `starting` (before the first model call), `working`, `checking` (inside `check` or `submit`), or `saving`
@@ -644,9 +664,15 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
 | Adam | 78 | 69 | $8.97 | $4.29 | 2.1× | $6.90 | 62% |
 | **All 10** | | **388** | **$50.44** | **$21.52** | **2.34×** | $38.80 | 55% |
 
-- **No job can lose money.**
-  - Revenue is about 1.3× the most the model may spend.
-  - The sandbox and the job add about $0.07, so in the worst case revenue is still about 1.27× the total cost.
+- **Revenue covers the most a job can spend, with almost nothing to spare at the smallest budget.**
+  - Revenue is about 1.3× the budget, and the sandbox and the job add about $0.07.
+  - A job can pass its budget by one call (§8.6). The worst case seen is about $0.90 over: a dear ordinary call
+    ($0.67 is the highest seen) that jumps past the reserve, then a wrap-up call at full price. That needs the
+    largest prompts, which come with large scores and larger budgets.
+  - At the smallest budget ($3.00, from 30 credits = $3.90 of revenue), the prompts are about 90–130k tokens, so the
+    worst case is about $3.70: the $3.00 budget, plus $0.17 (a $0.67 call that started with $0.50 left), plus $0.45
+    (a full-price wrap-up at 130k tokens), plus $0.07 for the sandbox and job. That is still under the revenue.
+  - In both live wrap-up tests, spend stayed under the budget.
 - **Priced on list cost, not on what the GFS credits pay** (SIG-244 D7). Then a model change, or the end of the
   credits, doesn't break the margin.
 - **The values depend on each other.**
@@ -773,6 +799,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 - **cost per usable score** = all repair spend (failed included) ÷ `done`;
 - **margin per import** = credits × $0.130 ÷ (model + sandbox + job cost), by circled-bar band and by page count;
 - the share of jobs that reached the wrap-up;
+- the wrap-up call's cost and cached tokens, and the spend over budget, to tune the forced submit later (§8.6);
 - P2 warnings per done import;
 - sandbox create failures, as a count and a rate (the custom container sandbox is Preview, §6.3);
 - re-uploads or chat edits of that Song within 24 h, as a proxy for "still wrong".
@@ -803,7 +830,12 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 - **Agent, with a fake model and a fake sandbox:**
   - a submit that passes;
   - a failed submit, then fixed;
-  - the wrap-up at the reserve;
+  - the wrap-up at the reserve: the request keeps every tool and the reasoning level, and forces `submit`;
+  - one call jumping past the budget still gets its wrap-up turn, then the hard stop;
+  - a text reply at the wrap-up: the text is kept in full, and the last `check`ed file is the candidate;
+  - a model API error: the error and traceback are kept, and the last `check`ed file is the candidate;
+  - a wrap-up submit whose file can't be read: its arguments (`remaining`) are kept, then the hard stop;
+  - phase 0's `harness/test_wrapup.py` covers the five cases above and can be the model for these tests;
   - the budget end with a P1 failure (D4);
   - a stop mid-run;
   - the sandbox always deleted, including after an exception.
@@ -820,7 +852,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 | Phase | Tasks | Done when |
 |---|---|---|
-| **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.4 and the wall cap from measured p95; measure long scores with no circles (8–12 pages) and refit §11's cost fit on the current prompt | each item has its result; §11's values hold, or Alan has agreed new ones |
+| **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.5 and the wall cap from measured p95; measure long scores with no circles (8–12 pages) and refit §11's cost fit on the current prompt | each item has its result; §11's values hold, or Alan has agreed new ones |
 | **B1. Read and quote** | C1 `fermata-reader` service (code, image, deploy script) and its client; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
 | **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
 | **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
@@ -841,3 +873,4 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D10 | FullScore scope | **Build it in B1**, used for the card's facts and the result, and stored. Moving `parse_score` and synthesis onto it is its own story (§12.4). |
 | D11 | Where the agent loop runs | **A Cloud Run Job** (§6.2), replacing the preprocess-worker plan in the SIG-244 draft |
 | D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
+| D13 | The wrap-up call misses the prompt cache when the submit is forced | **Decided (Alan, 2026-12-19): force the submit and pay full price.** The quote doesn't change. Tune it later from the daily report (§8.6, §14). |
