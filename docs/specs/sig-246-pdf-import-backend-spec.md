@@ -179,7 +179,7 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
 | `run(command, timeout_s)` | Runs a shell command in the sandbox's `/workspace` | `timeout_s ≤ 120`; output cut to 16 KB with a note saying so |
 | `look(path)` | Copies a PNG out of the sandbox and adds it to the next model request only | PNG only, ≤ 2000 px on a side (scaled down if larger), ≤ 8 MB |
 | `check(path)` | Copies the file out and runs the validator (C6). Returns its P0, P1 and P2 lists. Never ends the run. | Output cut to 16 KB, the most important first |
-| `submit(path, changes[], doubts[], remaining[])` | Runs the validator as the gate (§8.7) | Unlimited while budget remains |
+| `submit(path, changes[], doubts[], remaining[])` | Runs the validator as the gate (§8.7). Each `remaining` item is `{bars, staves, what, why}`: `bars` is a range such as "12–14", a list, or "all"; `staves` is a list of staff numbers, or "all". The continue quote counts them (§11). | Unlimited while budget remains |
 
 - **Each tool result** also carries `spent_usd`, `budget_usd` and `seconds_left`.
 - **Thought summaries** are logged (`include_thoughts=True`) and stripped from what goes back to the model, as in
@@ -189,6 +189,11 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
   submit the working file as it is),
   in `src/backend/config/system_prompt_pdf_import_agent.txt`. It names no score, font or engraver. Paths are
   `/workspace/input/score.pdf` and `/workspace/input/score_by_fermata.musicxml`.
+- **A continuation** ("Fix the rest", §8.5) uses the same prompt with two changes:
+  - the starting file is `/workspace/input/score_so_far.musicxml`: the last result, or Fermata's draft when the
+    last attempt fixed nothing;
+  - a paragraph lists the last attempt's `remaining` items and says they may not be complete. Alan words that
+    paragraph before B2.
 - **Model:** set by configuration only, resolved by `agent_model.py`. The adapter table is the same as the SIG-244
   draft §5.6: `gemini:`, `vertex-gemini:`, `vertex-claude:`, `anthropic:` and `openai:`. Each adapter must pass the
   conformance test (§15). Start value: `gemini:gemini-4-neon`, reasoning `high` (the b10/b5 setting).
@@ -374,20 +379,23 @@ questions [{id, page, kind, bar, bars, staves:[{partId, partName, staff, staffCo
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
 repair    {attempt, quoteId, pages, title, credits, reservationId, execution, sandbox,
            budgetUsd, spentUsd, startedAt, heartbeatAt, stage, fraction, etaSeconds, stopRequested}
-result    {scoreId, musicxmlPath, fullScorePath, bars, parts, charged,
-           changes[], doubts[], remaining[], warnings[]}          # warnings: P2 items
+result    {finished, scoreId, musicxmlPath, fullScorePath, bars, parts, charged,
+           changes[], doubts[], remaining[], warnings[]}          # warnings: P2 items; scoreId null if nothing was committed
+continueOffer {quoteId, credits, budgetUsd, staffBarsLeft, startFrom, expiresAt} | null   # while unfinished (§8.8, §11)
 error     {code, detail}
 followUp  {id, role, content, timestamp} | null                 # the chat model's end message (§8.8)
 ```
 
 - **Quotes** live in `pdfImportQuotes/{quoteId}`:
   `{importId, uid, pages, bars, circledBars, credits, budgetUsd, rateVersion, createdAt, expiresAt (+30 min)}`.
+  A continue quote has `kind: "continue"` and `staffBarsLeft` in place of `pages` and `circledBars`, and it lasts
+  7 days (§11).
 - **The session** gets `activePdfImportId` while an import is choosing or repairing.
 - **Chat entries.** Session messages carrying `pdfImportId` are written at create, at Fix It and at the end, the same
   way Sing All's `singAllJobId` entries are. Their text is context for the chat model. The chat shows the card once,
   at the first of them.
 - **The API view.** `GET /pdf-imports/{id}` returns the UI spec §6.2 shape: the record minus `uid`, paths,
-  `fermata`, the quote and reservation ids, the budget and spend, and the result's `changes`/`doubts`/`remaining`/
+  `fermata`, the quote and reservation ids, the budget and spend (`continueOffer.budgetUsd` included), and the result's `changes`/`doubts`/`remaining`/
   `warnings`. The workspace response adds `song.activePdfImportId` and `pdfImportId` on messages (UI spec §6.5).
   `GET /pdf-imports/availability` and `GET /pdf-imports/{id}/source` are in UI spec §6.1.
 
@@ -402,14 +410,20 @@ result.musicxml  full_score.json
 ### 8.3 Status machine
 
 ```
-POST ─► choosing ─(Fix It)─► repairing ─► done
-  │        │                     ├──────► failed
-  │        ├─(DELETE)─► cancelled└──────► stopped
+POST ─► choosing ─(Fix It)─► repairing ─┬─► done
+  │        │                    ▲       ├─► failed
+  │        │                    │       ├─► stopped
+  │        │                    │       └─► unfinished ─(offer lapses)─► unfinished, no offer
+  │        │                    │              │
+  │        │                    └─(Fix the rest)┘
+  │        ├─(DELETE)─► cancelled
   │        └─(24 h)───► expired
   └─► refused
 ```
 
-Terminal statuses: `refused`, `done`, `failed`, `stopped`, `cancelled`, `expired`. A terminal record never changes again.
+Terminal statuses: `refused`, `done`, `failed`, `stopped`, `cancelled`, `expired`, and `unfinished` once its offer
+has lapsed. Until then, "Fix the rest" takes an `unfinished` import back to `repairing` as a new attempt. A terminal
+record never changes again.
 
 ### 8.4 Create (in the API)
 
@@ -474,6 +488,16 @@ repair(import, quoteId, credits, title):
     start_job_execution(PDF_IMPORT_JOB, {"PDF_IMPORT_ID": importId})       # §7.2
         failure to start → release, status failed (job_start_failed)
     return the record
+
+continue(import, quoteId, credits):                                  # "Fix the rest" (§8.8, §11)
+    import is unfinished, its continueOffer.quoteId == quoteId and the offer is unexpired (else 409 offer_expired)
+    credits == offer.credits (else 409 quote_changed)
+    offer.startFrom == result → the Song's score is still result.scoreId (else 409 score_changed)
+    reserve as in repair, with the item f"pdf-import-{importId}-{attempt + 1}"
+        guard.read : as in repair, except that the import must be unfinished, not choosing
+        guard.write: status repairing; repair{attempt + 1, the same pages and title, credits,
+                     budgetUsd: offer.budgetUsd, startFrom}; continueOffer null; session.activePdfImportId
+    start the job as in repair
 ```
 
 ### 8.6 The job (C3)
@@ -488,7 +512,8 @@ main(importId):
     budget = rec.repair.budgetUsd − rec.repair.spentUsd             # fixed at Fix It (§11); spend survives a retry
     sandbox = create_sandbox(ttl = MAX_WALL + 600)
     try:
-        put score.pdf and score_by_fermata.musicxml into /workspace/input/
+        put score.pdf into /workspace/input/, with score_by_fermata.musicxml (draft_subset), or on a
+            continuation score_so_far.musicxml (the last result, or draft_subset when repair.startFrom == draft)
         outcome = run_agent(sandbox, budget, facts, stop = lambda: rec.repair.stopRequested)
     finally:
         sandbox.delete()
@@ -548,17 +573,23 @@ submit(path, changes, doubts, remaining):
 
 | Outcome | Score | Credits | Status | Chat message (written by the chat model) | Email |
 |---|---|---|---|---|---|
-| passed (P0 and P1 empty) | commit | settle the quote | `done` | from the result payload: bars, parts, changes, doubts, P2 warnings | "Your score is ready" |
-| budget or wall cap hit, and the candidate passes P0 but not P1 | **D4** | **D4** | **D4** | **D4** | **D4** |
-| no candidate, or the candidate fails P0 | none | release | `failed` (`no_valid_score`) | from the failure payload | "We couldn't finish" |
+| passed: a submit passed P0 and P1, and its `remaining` is empty | commit | settle the quote | `done` (`finished: true`) | from the result payload: bars, parts, changes, doubts, P2 warnings | "Your score is ready" |
+| **unfinished, partly fixed:** the run ended any other way (budget, wall cap, or the agent stopped without a passing submit, or a passing submit still listed `remaining`); the last submit listed `changes`; the candidate passes P0 | commit | settle the quote | `unfinished` (`finished: false`), with a continue offer from the result | from the unfinished payload | "Your score is partly fixed" |
+| **unfinished, nothing fixed:** as above, but no `changes` were listed, the candidate fails P0, or there is no candidate | none | release | `unfinished`, with a continue offer from Fermata's draft | from the unfinished payload, `charged: 0` | "We couldn't finish your score" |
 | stopped | none | release | `stopped` | none (the user did it) | none |
 | the job crashed and its retry crashed too | none | release (the reservation TTL is the backstop) | `failed` (`job_failed`) | from the failure payload | "We couldn't finish" |
 
-- **When the budget runs out,** the wrap-up submit is checked like any submit, and the table above applies: P0 and
-  P1 pass → passed and charged; P0 passes but P1 fails → D4; P0 fails or there is no candidate → `no_valid_score`.
-  - For D4, the chat payload is `pdf_import_result` with `charged: 0`, plus the agent's last answer (§8.6) and the P1
-    list, so the chat model can say what may still be wrong.
-  - What the user sees, step by step, with the two Obradors test runs as examples: UI spec §2.1.
+- **When the budget runs out** (D4, decided by Alan on 2026-12-19):
+  - **If the agent fixed something,** the user is charged the quote and gets the partly fixed score. They are told
+    it isn't finished because the budget ran out and what's left, and they're offered a new quote for the rest (§11).
+  - **If it fixed nothing,** nothing is charged or committed, and the same kind of offer is made, starting from
+    Fermata's draft.
+  - **"Fixed something"** means the last submit listed `changes` and its file opens (passes P0). This rests on the
+    agent's word, by Alan's choice.
+  - **The chat payload** is `pdf_import_unfinished`: `charged`, the agent's last answer (§8.6), the P1 list and the
+    offer (`credits`, `staffBarsLeft`). The chat model explains and asks whether to fix the rest. The user accepts
+    with the card's button (UI spec §5.2).
+  - **What the user sees,** step by step, with the two Obradors test runs as examples: UI spec §2.1.
 - **Commit** goes through `commit_score_file(session_id, uid, path, display_name, extra_files)`, the second half of
   today's `/upload`, moved into one function. It has two callers today (upload and this job), and moving it keeps
   one path that stores, parses and commits.
@@ -583,6 +614,9 @@ submit(path, changes, doubts, remaining):
   `activePdfImportId`.
 - **Expiry:** a choosing import older than 24 h is marked `expired` and its files are deleted. This happens lazily
   on `GET`, and in the daily cleanup that already sweeps old jobs.
+- **Offer lapse:** an unfinished import's `continueOffer` is cleared 7 days after it was made, or as soon as the
+  Song's score is no longer its result (a new upload, import or edit). This happens lazily on `GET`, in the daily
+  cleanup, and in `continue` itself. The import then stays `unfinished`, with no offer.
 - **Stuck jobs:** a repairing import whose `heartbeatAt` is more than 10 min old, and whose execution is no longer
   running, is marked `failed` (`job_failed`), with the credits released. This is checked lazily on `GET` and by the
   existing reservation-expiry job (whose 3 h TTL is the backstop).
@@ -622,7 +656,9 @@ This is the fixed-amount pattern from the Song ZIP export, unchanged from the SI
 - **Reserve** on Fix It (§8.5), with job kind and billing component `pdf_import`.
 - **Settle** with `settle_fixed_reservation`, a thin public wrapper over `_settle_reservation_credits`
   (`at_most_estimate=True`), like `settle_mixes_reservation`. Wrap it; don't copy it.
-- **Release** on failure, stop or replace.
+- **Release** on failure, stop or replace, and when an unfinished run fixed nothing.
+- **Settle** an unfinished run that fixed something, as for `done` (D4).
+- **Fix the rest** is a new reservation for the continue offer's credits, under the next attempt number.
 - **Reservation TTL:** 3 h, which outlasts the 2 h task timeout plus start-up and one retry.
 - **Billing history label:** "Score import (PDF)".
 - **Idempotent:** a terminal import never touches credits again.
@@ -694,6 +730,27 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
   - the margin per import;
   - the cost per usable score;
   - the share of jobs that reach the wrap-up.
+
+**The continue quote** ("Fix the rest", Alan, 2026-12-19) uses the same rule. It counts the staff-bars the agent
+reported as left, in place of the circled bars:
+
+```
+staffBarsLeft = the staff-bars named in the last submit's `remaining` items, each counted once
+                (an item covers its bars × its staves; "all" means every bar or every staff;
+                 an item that names no bar counts 1)
+credits       = BASE_CREDITS + ceil(staffBarsLeft / CIRCLED_BARS_PER_CREDIT)     # 30 + 1 for every 2
+budgetUsd     = credits × BUDGET_USD_PER_CREDIT
+```
+
+- **With no submit at all,** the offer uses the first quote's count of circled bars again.
+- **The offer lasts 7 days,** and only while the Song's score is still the one this import committed (§8.9).
+- **A continuation can run out too.** The same rule applies again.
+- **In the Obradors tests** (UI spec §2.1), both offers would be higher than the first quote of 48 credits:
+  - **63 credits after the v2.5 run.** One of its 3 items was "final re-check of all 22 bars, all staves, not run",
+    so all 66 staff-bars count.
+  - **64 credits after the v2.4 run.** One of its 8 items was "renumber all 22 bars", so all 66 count, plus 1 for
+    the missing credits text.
+  - See D14.
 
 ## 12. FullScore: the full-detail parsed score (C9)
 
@@ -793,13 +850,16 @@ FullScore
 - `quoted{pages, circled_bars, credits, budget_usd}`, `repair_started{credits, budget_usd, model}`;
 - `submit{n, p0, p1, p2}`, `check{n, p0, p1, p2}`;
 - `done{charged, spent_usd, budget_usd, wrapped_up, sandbox_s, wall_s, model_calls, tokens, changes, doubts, remaining, warnings}`;
+- `unfinished{charged, changes, staff_bars_left, offer_credits, start_from}`, `continued{attempt, credits}`,
+  `offer_lapsed{reason}`;
 - `failed{reason, spent_usd}`, `stopped{spent_usd}`, `cancelled`, `expired`.
 
 Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and the job execution.
 
 **The daily report** (the 05:00 preprocess v2 report) gets a "PDF import" section, test accounts excluded:
 - created, refused by code and by producer;
-- quoted, Fix It, done, failed, stopped;
+- quoted, Fix It, done, unfinished (partly fixed and nothing fixed), failed, stopped;
+- continue offers made, accepted and lapsed, and the credits from continuations;
 - credits charged; model, sandbox and job cost; wall time p50/p90;
 - **cost per usable score** = all repair spend (failed included) ÷ `done`;
 - **margin per import** = credits × $0.130 ÷ (model + sandbox + job cost), by circled-bar band and by page count;
@@ -828,6 +888,12 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
   - the base and the rounding up;
   - `budgetUsd = credits × 0.10`;
   - an empty selection, too many pages, expiry, `quote_changed`.
+- **Unfinished and Fix the rest:**
+  - the two unfinished endings: settle when the last submit listed changes and its file opens, release when not;
+  - counting `remaining` items: overlaps counted once, "all", an item with no bar, no submit at all;
+  - `continue`: an expired offer, a changed score, a changed quote, insufficient credits, a repair already running;
+  - the offer lapsing after 7 days and when the Song's score changes;
+  - a continuation that runs out again.
 - **Status machine and credits:** reserve, then settle on success; release on failure, stop and replace; an
   idempotent job retry; spend carried over on a retry; insufficient credits. These follow the Song ZIP tests.
 - **Validator regression suite:** the 30 reference files, each against its own PDF, must pass (P0 and P1 empty).
@@ -859,7 +925,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 |---|---|---|
 | **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.5 and the wall cap from measured p95; measure long scores with no circles (8–12 pages) and refit §11's cost fit on the current prompt | each item has its result; §11's values hold, or Alan has agreed new ones |
 | **B1. Read and quote** | C1 `fermata-reader` service (code, image, deploy script) and its client; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
-| **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
+| **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); the unfinished endings, the continue quote and `continue` (§8.5, §8.8, §11); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
 | **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
 
 ## 17. Decisions for Alan
@@ -869,7 +935,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D1 | The price and the agent's budget | **Decided (Alan, 2026-12-19):** 30 credits + 1 for every 2 circled bars; the budget is the quoted credits × $0.10 (§11). Long scores with no circles are measured in B0. |
 | D2 | Offer "use Fermata's draft as is" for free? | **No, not in v1.** The agreed flow has one action, Fix It. A free draft is 2–9% wrong, and the user would find that out while singing. |
 | D3 | The sandbox at paid launch, while custom containers are Preview | **Decided (Alan, 2026-12-18): launch on the custom container sandbox in Preview.** How Preview risk is handled is under §6.3. |
-| D4 | The budget runs out, and the last file passes P0 but fails P1 | **Commit it, charge nothing**, and the chat model says what may still differ (`remaining` plus the P1 list). This keeps "charged only for a checked score" true. The daily report watches how often it happens. **Open (2026-12-19), from the Obradors test runs (UI spec §2.1):** (a) as written, D4 also commits Fermata's draft when the agent changed nothing, which in the v2.4 run left most of the piano part missing. Suggestion: commit under D4 only when the agent's file has fewer P1 items than Fermata's draft (validated at the job's start); otherwise end as `no_valid_score`. (b) The email for this ending isn't specified. Suggestion: "Your score is ready", saying it wasn't charged. |
+| D4 | The budget runs out before the agent finishes | **Decided (Alan, 2026-12-19):** if the last submit listed `changes` and its file opens, commit it, **charge the quote**, say it isn't finished because the budget ran out and what's left, and offer a new quote for the rest (§11). If it fixed nothing, charge nothing, commit nothing, and make the same kind of offer from Fermata's draft. This replaces "charged only for a checked score" (§8.8). |
 | D5 | Wording of the circle notes | **The UI words them from the question `kind`** (UI spec §5.4): instant, free and translatable. It isn't chat text, so the chat-text rule doesn't apply. |
 | D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
 | D7 | Email when the job ends | **Yes**, through Brevo, like Sing All. The UI promises it ("I'll email you when it's done"). |
@@ -879,3 +945,4 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D11 | Where the agent loop runs | **A Cloud Run Job** (§6.2), replacing the preprocess-worker plan in the SIG-244 draft |
 | D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
 | D13 | The wrap-up call misses the prompt cache when the submit is forced | **Decided (Alan, 2026-12-19): force the submit and pay full price.** The quote doesn't change. Tune it later from the daily report (§8.6, §14). |
+| D14 | The continue quote counts every staff-bar the agent lists as left. In both Obradors tests, one item covered every bar, so the offer (63–64 credits) was higher than the first quote (48). | **Open.** Options: (a) cap the continue quote at the first quote; (b) ask the agent, in the prompt, to list only bars that may still be wrong, and to report a skipped final check separately, where it isn't counted; (c) both. |

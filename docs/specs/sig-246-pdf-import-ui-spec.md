@@ -38,7 +38,7 @@ this:
 | 5 | Edits the title (optional) | The title field in the card | – |
 | 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} circled bars. About {m} min left. You can close SightSinger; I'll email you when it's ready." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
 | 7 | Waits, or leaves and comes back | – | – |
-| 8 | – | The card shows "✓ Fixed · {N} cr" (or "✓ Done · not charged"). Below it, the chat model's message, e.g. "Your score is ready… Which part would you like me to sing first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
+| 8 | – | The card shows "✓ Fixed · {N} cr", or an unfinished ending if the budget ran out first (§2.1). Below it, the chat model's message, e.g. "Your score is ready… Which part would you like me to sing first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
 
 - **Cancel** (a link on the card while choosing): the import is deleted and the studio returns to what it was
   before the drop.
@@ -46,14 +46,21 @@ this:
 
 ### 2.1 When the budget runs out
 
-The user never sees the agent's budget or its wrap-up (backend §8.6). The card shows the usual progress until the
-job ends. The ending depends on the checks on the agent's last file (backend §8.8):
+Decided by Alan on 2026-12-19 (backend D4). The user never sees the agent's budget or its wrap-up (backend §8.6).
+The card shows the usual progress until the job ends. Then:
 
-| The agent's last file | Score panel | Card | Credits | Chat message (written by the chat model) | Email |
+| Ending | Score panel | Card | Credits | Chat message (written by the chat model) | Email |
 |---|---|---|---|---|---|
-| passes P0 and P1 | the new score | "✓ Fixed · N cr" | the quote is charged | as for any finished fix | "Your score is ready" |
-| passes P0, fails P1 (backend D4) | the new score | "✓ Done · not charged" | none | what may still be wrong: the agent's `remaining` and `doubts`, and the P1 list | not specified yet (backend D4) |
-| fails P0, or there is no file | back to before | "I couldn't get this score right, so nothing was charged." | none | why, from the failure payload | "We couldn't finish" |
+| **Finished:** the checks pass and the agent reports nothing left | the new score | "✓ Fixed · N cr" | the quote is charged | as for any finished fix | "Your score is ready" |
+| **Partly fixed:** the agent listed changes and its file opens | the partly fixed score | "Partly fixed · N cr", the bars left and **Fix the rest · M cr** | the quote is charged | the fix isn't finished because the budget ran out; what's left; would they like to fix the rest for M credits | "Your score is partly fixed" |
+| **Nothing fixed:** no changes listed, or the file doesn't open | back to before | "Not fixed · nothing charged", the bars left and **Fix the rest · M cr** | none | the same, starting again from Fermata's file | "We couldn't finish your score" |
+
+- **The new quote, M,** uses the same rule as the first one, counting the bars the agent reported as left in place
+  of the circled bars: "30 credits, plus 1 for every 2 bars left" (backend §11). A bar on two staves counts twice.
+- **Fix the rest** works like Fix It. The card turns into progress, and the job starts from the partly fixed score
+  (or from Fermata's file).
+- **The offer lasts 7 days,** and only while the Song's score is this one. After that the button goes, and the card
+  keeps its first line.
 
 **While it runs:**
 - The progress bar reaches 95% once spend passes the cost fit (half the budget), and stays there until the end.
@@ -69,23 +76,30 @@ With prompt v2.5 (run b1p5v25):
    min left…".
 2. **About 7 minutes of progress.** With this budget, the bar passes 95% about half way and stays there.
 3. **At $1.15 the budget runs low.** The agent is told to stop. It submits its file with 5 changes, 2 doubts and
-   3 items left, all of them checks it had no budget for. The user sees no change.
-4. **The check:** P0 passes. P1 has one item: in bar 20 of the piano's lower staff, the noteheads sit at bass-clef
-   positions where the PDF has treble ones, so the clef change is probably placed late. D4 applies.
+   3 items left. The user sees no change.
+4. **The ending:** the agent listed changes and its file opens, so the score is **partly fixed**.
+   - The checks found one problem: in bar 20 of the piano's lower staff, the clef change is probably placed late.
+   - The 3 items left include "final re-check of all 22 bars, all staves, not run", so all 66 staff-bars count, and
+     the new quote is 30 + 33 = **63 credits**.
 5. **The user sees:**
    - the score in the panel: all 607 notes, lyrics and slurs match the reference;
-   - the card "✓ Done · not charged";
-   - the chat model's message, for example: "Your score is ready. I didn't charge for it, because I ran out of time
-     to check everything. In bar 20, the piano's left hand may change clef in the wrong place, and I couldn't
-     re-check the slurs and tuplet brackets in the piano arpeggios. Which part would you like me to sing first?"
+   - the card "Partly fixed · 48 cr", "Bars left to fix: 66" and **Fix the rest · 63 cr**;
+   - the chat model's message, for example: "Your score is ready, but I ran out of budget before I could finish
+     checking it, so it may still have mistakes. Bar 20 of the piano's left hand may change clef in the wrong place,
+     I didn't re-check the slurs and tuplet brackets in the piano arpeggios, and I didn't run a final check of the
+     whole score against the PDF. I can fix the rest for 63 credits. Would you like me to?"
 
-With prompt v2.4 (run b1p5): the same steps, but the agent had written no fix when it was told to stop.
-- It submitted Fermata's file unchanged. Its 8 items left included the missing piano arpeggios in 18 bars, 5 lyric
-  elisions and the vocal beams.
-- P0 passes and P1 has 74 items, so D4 applies again.
-- The user gets Fermata's file as their score, not charged, with a message listing those 8 items. The piano part is
-  mostly missing.
-- Whether that should be committed at all is an open question in backend D4.
+With prompt v2.4 (run b1p5):
+- The agent listed no changes and submitted Fermata's file unchanged, so **nothing was fixed**: nothing is charged,
+  and the score panel goes back to before.
+- Its 8 items left include "renumber all 22 bars", so all 66 staff-bars count, plus 1 for the missing credits text:
+  67, so the new quote is 30 + 34 = **64 credits**.
+- The card reads "Not fixed · nothing charged", "Bars left to fix: 67" and **Fix the rest · 64 cr**.
+- The chat model says nothing was fixed before the budget ran out, lists the 8 items (the missing piano arpeggios in
+  18 bars, 5 lyric elisions, the vocal beams…) and offers to fix it for 64 credits.
+
+**Both offers are higher than the first quote of 48 credits,** because each time the agent listed one item that
+covers every bar. That is open point D14 in the backend spec.
 
 ## 3. UI states
 
@@ -97,7 +111,8 @@ on the client.
 | `reading` | the PDF is dropped and the `POST` is in flight | lead line only, with a spinner | skeletons |
 | `pages` | `status = choosing` | full card, Fix It enabled when ≥ 1 page is ticked and the quote is loaded | `PagePicker` (+ `PageViewer`) |
 | `working` | `status = repairing` | progress, Stop | scan view |
-| `done` | `status = done` | "✓ Fixed · N cr" or "✓ Done · not charged" | the committed score |
+| `done` | `status = done` | "✓ Fixed · N cr" | the committed score |
+| `unfinished` | `status = unfinished` | "Partly fixed · N cr" or "Not fixed · nothing charged"; while the offer lasts, the bars left and **Fix the rest · M cr** (§5.2) | the partly fixed score, or back to before |
 | `refused` | `status = refused`, or the `POST` failed | the reason (§6.4), and "Upload a MusicXML file instead" | back to before |
 | `ended` | `failed`, `stopped`, `cancelled` or `expired` | one line by status (§6.4). For `failed`, the chat model's message follows | back to before |
 
@@ -187,7 +202,16 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 - **In `working`:** the progress text from §2 step 6. The bar width is `repair.fraction`, and "About {m} min left"
   comes from `repair.etaSeconds`, rounded up to whole minutes, at least 1. A **Stop** link sends `POST …/stop`; it
   asks first: "Stop fixing? Nothing will be charged."
-- **In `done`:** "✓ Fixed · {result.charged} cr", or "✓ Done · not charged" when `result.charged == 0`.
+- **In `done`:** "✓ Fixed · {result.charged} cr".
+- **In `unfinished`:**
+  - The first line is "Partly fixed · {result.charged} cr", or "Not fixed · nothing charged" when
+    `result.charged == 0`.
+  - While `continueOffer` is set, a table follows ("Bars left to fix: {staffBarsLeft}", "Fix the rest:
+    {credits} cr"), then the rule line "{baseCredits} credits, plus 1 for every {circledBarsPerCredit} bars left.",
+    the credit line and **Fix the rest · {credits} cr**.
+  - **Fix the rest** sends `POST …/continue {quoteId, credits}`, and the card turns into progress as after Fix It.
+    Not enough credits → **Top up**, as for Fix It.
+  - Once the offer has lapsed, only the first line stays.
 - **In `refused` and `ended`:** one line of copy by code (§6.4). The card shows no price.
 
 ### 5.3 Score panel: `PdfImportPanel`
@@ -292,6 +316,7 @@ status shown (§6.4).
 | `GET /pdf-imports/{importId}/source` | – | `application/pdf` bytes | For pdf.js after a reload. `410 import_expired` once the files are gone. |
 | `POST /pdf-imports/{importId}/quote` | `{pages: number[]}` (1-based, ascending, no repeats) | `PdfImportQuote` | Cheap; no model call. Valid for 30 min. |
 | `POST /pdf-imports/{importId}/repair` | `{quoteId: string, credits: number, title: string}` | `PdfImport` with `status = repairing` | `credits` must equal the quote's. The server re-checks everything. |
+| `POST /pdf-imports/{importId}/continue` | `{quoteId: string, credits: number}` | `PdfImport` with `status = repairing` | "Fix the rest". Only while `unfinished` with a `continueOffer`; `credits` must equal the offer's. |
 | `POST /pdf-imports/{importId}/stop` | – | `PdfImport` | Sent while `repairing`. Once the import is terminal, it returns the record unchanged. |
 | `DELETE /pdf-imports/{importId}` | – | `PdfImport` with `status = cancelled` | Only while `choosing` |
 
@@ -306,7 +331,7 @@ export type PdfImportAvailability = {
 };
 
 export type PdfImportStatus =
-  | "choosing" | "repairing" | "done"
+  | "choosing" | "repairing" | "done" | "unfinished"
   | "refused" | "failed" | "stopped" | "cancelled" | "expired";
 
 export type PdfImport = {
@@ -321,7 +346,8 @@ export type PdfImport = {
   questions: PdfQuestion[];      // [] when refused
   draft: PdfDraftInfo | null;    // null when refused
   repair: PdfRepair | null;      // set from Fix It on
-  result: PdfResult | null;      // set when done
+  result: PdfResult | null;      // set when done or unfinished
+  continueOffer: PdfContinueOffer | null;      // while unfinished and the offer lasts
   error: { code: PdfImportErrorCode } | null;   // set when refused or failed
   followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
 };
@@ -370,10 +396,22 @@ export type PdfRepair = {
 };
 
 export type PdfResult = {
-  scoreId: string;
+  finished: boolean;             // false when the budget ran out first (§2.1)
+  scoreId: string | null;        // null when nothing was committed (unfinished, nothing fixed)
   bars: number;
   parts: string[];
-  charged: number;               // credits charged; 0 = done, not charged (backend D4)
+  charged: number;               // credits charged; 0 when nothing was fixed
+};
+
+export type PdfContinueOffer = {
+  quoteId: string;
+  staffBarsLeft: number;         // staff-bars the agent reported as left (backend §11)
+  credits: number;               // rule.baseCredits + ceil(staffBarsLeft / rule.circledBarsPerCredit)
+  rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
+  startFrom: "result" | "draft"; // the partly fixed score, or Fermata's file when nothing was fixed
+  balance: number;               // the user's spendable credits now
+  etaSeconds: number;
+  expiresAt: string;             // 7 days, and only while the Song's score is this import's result
 };
 
 export type PdfImportQuote = {
@@ -401,8 +439,8 @@ export type PdfImportQuote = {
 | `POST …/pdf-imports` ends in `choosing` or `refused`, never in between | treat the `POST` reply as final for `reading` |
 | A quote is for exactly the pages sent. Its `credits` never change, and the repair charges at most that. | show the quote's credits as the price, with no client maths |
 | `repair` refuses a stale or changed quote (`quote_expired`, `quote_changed`) | re-quote and show the new price; never charge silently |
-| Credits are charged only for a committed score that passed the checks | say "If you stop it, unused credits come back" |
-| A terminal record never changes again. `followUp` is set in the same write that makes the status `done` or `failed` (`null` if the chat model failed) | stop polling at the first terminal reply |
+| Credits are charged only when a score is committed: one that passed the checks, or one the agent partly fixed before the budget ran out (backend D4). Stopping charges nothing. | say "If you stop it, unused credits come back" |
+| A terminal record never changes again. `followUp` is set in the same write that makes the status `done`, `unfinished` or `failed` (`null` if the chat model failed) | stop polling at the first `done`, `unfinished` or terminal reply; poll again only after Fix the rest |
 | One `choosing` or `repairing` import per Song, and one `repairing` per user | show one card per Song |
 | A choosing import expires 24 h after it is created | show `expiresAt` nowhere; just handle `expired` |
 
@@ -428,7 +466,10 @@ export type PdfImportQuote = {
 | `repair_active` | 409 | this user already has a repair running | "You already have a score being fixed. You can fix this one when it's done." |
 | `import_not_found` | 404 | wrong user or id | the studio drops the card |
 | `import_expired` | 410 | the source is gone | the `expired` line |
-| failed `no_valid_score` | – | no file passed the checks; nothing charged | "I couldn't get this score right, so nothing was charged." followed by the chat model's message |
+| status `unfinished`, charged | – | the budget ran out after the agent fixed part of the score | "Partly fixed · {N} cr" and the offer (§5.2), then the chat model's message |
+| status `unfinished`, not charged | – | the budget ran out before the agent fixed anything | "Not fixed · nothing charged" and the offer (§5.2), then the chat model's message |
+| `offer_expired` | 409 | Fix the rest after the offer lapsed | none: re-fetch the import; the button goes |
+| `score_changed` | 409 | Fix the rest after the Song's score was replaced or edited | "This score has changed since, so I can't continue that fix. Add the PDF again to start over." |
 | failed `job_failed`, `job_start_failed` | – | the repair crashed or didn't start; nothing charged | "Something went wrong while fixing your score. Nothing was charged." |
 | status `stopped` | – | the user stopped it | "Stopped. Nothing was charged." |
 | status `cancelled` | – | the user cancelled while choosing | "Cancelled." |
@@ -454,8 +495,10 @@ chat model, through `followUp`.
 
 - **Only while `repairing`.** Use the studio's existing back-off, `progressPollDelayMs` (1.2 s, 2.4 s, 4.8 s, then
   every 5 s, with its failure retry). It moves into a shared helper, because this is its second user.
-- **Stop** at the first terminal reply.
+- **Stop** at the first `done`, `unfinished` or terminal reply. Fix the rest starts polling again.
 - **On `done`:** call `applyCommittedScore` (§5.1), then add `followUp`.
+- **On `unfinished`:** call `applyCommittedScore` only when `result.scoreId` is set (partly fixed); otherwise the
+  panel goes back to before. Then add `followUp`.
 - **While `choosing`:** no polling. The UI refetches on window focus, so a Fix It in another tab shows up.
 
 ## 7. Analytics (the UI's existing `analytics.ts`)
@@ -471,6 +514,8 @@ chat model, through `followUp`.
 | `pdf_import_cancelled` | – |
 | `pdf_import_stopped` | `fraction` |
 | `pdf_import_done_seen` | `charged` |
+| `pdf_import_unfinished_seen` | `charged`, `staff_bars_left`, `credits` |
+| `pdf_import_continue_clicked` | `staff_bars_left`, `credits` |
 
 No file names and no titles are logged.
 
@@ -484,6 +529,8 @@ No file names and no titles are logged.
 - Top up;
 - Cancel;
 - working → done → the score shown and the follow-up added once;
+- working → unfinished, both kinds: the first line, the offer, Fix the rest → working again; `offer_expired` and
+  `score_changed`; the offer gone after it lapses;
 - every refusal code;
 - `quote_changed` re-quotes;
 - a reload during `working` resumes the card and the panel;
@@ -499,7 +546,7 @@ No file names and no titles are logged.
 |---|---|---|
 | U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, pdf.js loading; `applyCommittedScore` and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
 | U2 | Wire to dev: the availability check, create, quote, repair with the fake repair, stop, cancel, the workspace restore | backend B1 |
-| U3 | Real repair on dev: progress, the `followUp`, the email link opening the Song | backend B2 |
+| U3 | Real repair on dev: progress, the `followUp`, the email link opening the Song; the `unfinished` card and Fix the rest | backend B2 |
 | U4 | Launch behind the flag; the copy into the message catalog | backend B3 |
 
 The prototype code under `ui/src/prototype/pdfImport/` is a reference, not production code. Rebuild the components
@@ -515,3 +562,4 @@ inside the studio, and don't ship `/prototype/pdf-import.html`.
 | D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Allowed** (backend D9). The table shows "2–3, 5". |
 | D-U5 | After `failed`: offer "Try again" with the stored PDF? | **Not in v1.** The user adds the PDF again. Revisit if the daily report shows failures. |
 | D-U6 | Show the P2 warnings (lines and curves) anywhere? | **No.** The chat model may mention them in its follow-up; there is no list in the UI. |
+| D-U7 | Accept the "Fix the rest" offer by replying in chat, as well as with the button? | **Button only in v1.** The chat model's message points to it. Accepting in chat would need a new chat tool that spends credits. |
