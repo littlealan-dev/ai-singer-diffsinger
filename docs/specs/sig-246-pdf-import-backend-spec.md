@@ -554,6 +554,11 @@ submit(path, changes, doubts, remaining):
 | stopped | none | release | `stopped` | none (the user did it) | none |
 | the job crashed and its retry crashed too | none | release (the reservation TTL is the backstop) | `failed` (`job_failed`) | from the failure payload | "We couldn't finish" |
 
+- **When the budget runs out,** the wrap-up submit is checked like any submit, and the table above applies: P0 and
+  P1 pass → passed and charged; P0 passes but P1 fails → D4; P0 fails or there is no candidate → `no_valid_score`.
+  - For D4, the chat payload is `pdf_import_result` with `charged: 0`, plus the agent's last answer (§8.6) and the P1
+    list, so the chat model can say what may still be wrong.
+  - What the user sees, step by step, with the two Obradors test runs as examples: UI spec §2.1.
 - **Commit** goes through `commit_score_file(session_id, uid, path, display_name, extra_files)`, the second half of
   today's `/upload`, moved into one function. It has two callers today (upload and this job), and moving it keeps
   one path that stores, parses and commits.
@@ -864,7 +869,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D1 | The price and the agent's budget | **Decided (Alan, 2026-12-19):** 30 credits + 1 for every 2 circled bars; the budget is the quoted credits × $0.10 (§11). Long scores with no circles are measured in B0. |
 | D2 | Offer "use Fermata's draft as is" for free? | **No, not in v1.** The agreed flow has one action, Fix It. A free draft is 2–9% wrong, and the user would find that out while singing. |
 | D3 | The sandbox at paid launch, while custom containers are Preview | **Decided (Alan, 2026-12-18): launch on the custom container sandbox in Preview.** How Preview risk is handled is under §6.3. |
-| D4 | The budget runs out, and the last file passes P0 but fails P1 | **Commit it, charge nothing**, and the chat model says what may still differ (`remaining` plus the P1 list). This keeps "charged only for a checked score" true. The daily report watches how often it happens. |
+| D4 | The budget runs out, and the last file passes P0 but fails P1 | **Commit it, charge nothing**, and the chat model says what may still differ (`remaining` plus the P1 list). This keeps "charged only for a checked score" true. The daily report watches how often it happens. **Open (2026-12-19), from the Obradors test runs (UI spec §2.1):** (a) as written, D4 also commits Fermata's draft when the agent changed nothing, which in the v2.4 run left most of the piano part missing. Suggestion: commit under D4 only when the agent's file has fewer P1 items than Fermata's draft (validated at the job's start); otherwise end as `no_valid_score`. (b) The email for this ending isn't specified. Suggestion: "Your score is ready", saying it wasn't charged. |
 | D5 | Wording of the circle notes | **The UI words them from the question `kind`** (UI spec §5.4): instant, free and translatable. It isn't chat text, so the chat-text rule doesn't apply. |
 | D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
 | D7 | Email when the job ends | **Yes**, through Brevo, like Sing All. The UI promises it ("I'll email you when it's done"). |

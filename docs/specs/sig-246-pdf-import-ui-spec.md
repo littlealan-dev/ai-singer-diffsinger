@@ -44,6 +44,49 @@ this:
   before the drop.
 - **Stop** (while fixing): the repair stops, nothing is charged, and the studio returns to what it was before.
 
+### 2.1 When the budget runs out
+
+The user never sees the agent's budget or its wrap-up (backend §8.6). The card shows the usual progress until the
+job ends. The ending depends on the checks on the agent's last file (backend §8.8):
+
+| The agent's last file | Score panel | Card | Credits | Chat message (written by the chat model) | Email |
+|---|---|---|---|---|---|
+| passes P0 and P1 | the new score | "✓ Fixed · N cr" | the quote is charged | as for any finished fix | "Your score is ready" |
+| passes P0, fails P1 (backend D4) | the new score | "✓ Done · not charged" | none | what may still be wrong: the agent's `remaining` and `doubts`, and the P1 list | not specified yet (backend D4) |
+| fails P0, or there is no file | back to before | "I couldn't get this score right, so nothing was charged." | none | why, from the failure payload | "We couldn't finish" |
+
+**While it runs:**
+- The progress bar reaches 95% once spend passes the cost fit (half the budget), and stays there until the end.
+- "About {m} min left" counts down and stays at "About 1 min left" if the job runs long.
+- The wrap-up shows nothing new. `stage` is `checking` while the last file is checked, then `saving`.
+
+**Example: Obradors with a $1.50 budget** (the live tests of 2026-12-19, backend §2). In the product, Obradors would
+be quoted 48 credits with a $4.80 budget, and it normally costs about $3.05. So this shows what a user would see if a
+score like it ran out of budget.
+
+With prompt v2.5 (run b1p5v25):
+1. **Fix It:** the card reads "Fixing your score: checking all 22 bars, starting with the 35 circled bars. About {m}
+   min left…".
+2. **About 7 minutes of progress.** With this budget, the bar passes 95% about half way and stays there.
+3. **At $1.15 the budget runs low.** The agent is told to stop. It submits its file with 5 changes, 2 doubts and
+   3 items left, all of them checks it had no budget for. The user sees no change.
+4. **The check:** P0 passes. P1 has one item: in bar 20 of the piano's lower staff, the noteheads sit at bass-clef
+   positions where the PDF has treble ones, so the clef change is probably placed late. D4 applies.
+5. **The user sees:**
+   - the score in the panel: all 607 notes, lyrics and slurs match the reference;
+   - the card "✓ Done · not charged";
+   - the chat model's message, for example: "Your score is ready. I didn't charge for it, because I ran out of time
+     to check everything. In bar 20, the piano's left hand may change clef in the wrong place, and I couldn't
+     re-check the slurs and tuplet brackets in the piano arpeggios. Which part would you like me to sing first?"
+
+With prompt v2.4 (run b1p5): the same steps, but the agent had written no fix when it was told to stop.
+- It submitted Fermata's file unchanged. Its 8 items left included the missing piano arpeggios in 18 bars, 5 lyric
+  elisions and the vocal beams.
+- P0 passes and P1 has 74 items, so D4 applies again.
+- The user gets Fermata's file as their score, not charged, with a message listing those 8 items. The piano part is
+  mostly missing.
+- Whether that should be committed at all is an open question in backend D4.
+
 ## 3. UI states
 
 The UI state comes from the local upload state plus the import's `status` (§6.2). There is no second state machine
