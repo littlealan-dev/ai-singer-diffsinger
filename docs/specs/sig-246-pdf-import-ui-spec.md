@@ -24,6 +24,9 @@ this:
   follows.
 - **When it is done**, the score panel shows the new score, as if a MusicXML file had been uploaded. The chat asks
   which part to sing first.
+- **If the budget runs out first,** the studio goes back to choosing pages, as a new round. The score panel shows the
+  score so far, with the spots still left circled, and the same card's Fix It carries on where the AI stopped
+  (§2.1).
 
 **The PDF is gone after Fix It.** There is no side-by-side view and no "original PDF" switch (Alan, round 3).
 
@@ -38,29 +41,44 @@ this:
 | 5 | Edits the title (optional) | The title field in the card | – |
 | 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} circled bars. About {m} min left. You can close SightSinger; I'll email you when it's ready." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
 | 7 | Waits, or leaves and comes back | – | – |
-| 8 | – | The card shows "✓ Fixed · {N} cr", or an unfinished ending if the budget ran out first (§2.1). Below it, the chat model's message, e.g. "Your score is ready… Which part would you like me to sing first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
+| 8 | – | The card shows "✓ Fixed · {N} cr". (If the budget ran out first, the studio goes back to step 2 as the next round, §2.1.) Below it, the chat model's message, e.g. "Your score is ready… Which part would you like me to sing first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
 
 - **Cancel** (a link on the card while choosing): the import is deleted and the studio returns to what it was
-  before the drop.
-- **Stop** (while fixing): the repair stops, nothing is charged, and the studio returns to what it was before.
+  before the drop. From round 2, it asks first and reminds the user to download the score so far (§5.2).
+- **Stop** (while fixing): the repair stops, and nothing is charged for this round. In round 1 the studio returns to
+  what it was before. From round 2 it goes back to the page choice as it was when this round started.
 
-### 2.1 When the budget runs out
+### 2.1 When the budget runs out: the next round
 
-Decided by Alan on 2026-12-19 (backend D4). The user never sees the agent's budget or its wrap-up (backend §8.6).
-The card shows the usual progress until the job ends. Then:
+Decided by Alan on 2026-12-19 (backend D4). It isn't a new flow: the import goes back to step 2 as the next round,
+and the user fixes the rest with the same screen, the same card and the same Fix It.
 
-| Ending | Score panel | Card | Credits | Chat message (written by the chat model) | Email |
-|---|---|---|---|---|---|
-| **Finished:** the checks pass and the agent reports nothing left | the new score | "✓ Fixed · N cr" | the quote is charged | as for any finished fix | "Your score is ready" |
-| **Partly fixed:** the agent listed changes and its file opens | the partly fixed score | "Partly fixed · N cr", the bars left and **Fix the rest · M cr** | the quote is charged | the fix isn't finished because the budget ran out; what's left; would they like to fix the rest for M credits | "Your score is partly fixed" |
-| **Nothing fixed:** no changes listed, or the file doesn't open | back to before | "Not fixed · nothing charged", the bars left and **Fix the rest · M cr** | none | the same, starting again from Fermata's file | "We couldn't finish your score" |
+**How a round ends.** The user never sees the agent's budget or its wrap-up (backend §8.6). The card shows the usual
+progress until the job ends. Then:
 
-- **The new quote, M,** uses the same rule as the first one, counting the bars the agent reported as left in place
-  of the circled bars: "30 credits, plus 1 for every 2 bars left" (backend §11). A bar on two staves counts twice.
-- **Fix the rest** works like Fix It. The card turns into progress, and the job starts from the partly fixed score
-  (or from Fermata's file).
-- **The offer lasts 7 days,** and only while the Song's score is this one. After that the button goes, and the card
-  keeps its first line.
+| Ending | Credits | The Song's score | Next |
+|---|---|---|---|
+| **Finished:** the checks pass and the agent reports nothing left | this round's quote | the new score is committed | `done` (step 8) |
+| **Partly fixed:** the agent listed changes and its file opens | this round's quote | **unchanged** (Alan, 2026-12-19); the score so far can be downloaded | the next round, showing the agent's file |
+| **Nothing fixed:** no changes listed, or the file doesn't open | none | unchanged | the next round, showing the same pages as before |
+
+The score is committed only when a round finishes. Each round that fixes something is charged. Email: "Your score is
+partly fixed" or "Your score isn't fixed yet", with the link to the Song and the 7-day limit.
+
+**What round 2 changes** (and every round after it):
+
+| | Round 1 | From round 2 |
+|---|---|---|
+| Score panel pages | the PDF's pages | the **score so far:** the agent's last file, engraved with the PDF's own systems and page breaks, so page n holds the same bars as the PDF's page n. While no round has fixed anything, the PDF's pages again. |
+| Circles | the spots Fermata wasn't sure of | the spots the agent reported as left. One with no bar (a missing subtitle) is circled in page 1's title area. |
+| Notes | worded by the UI from `kind` (§5.4) | the agent's own words: what's left and why |
+| Ticks | the pages with music, changeable | the same pages as round 1, all ticked and locked |
+| Card | title, table, rule line, Fix It | the same, with a reason section on top (§5.2) |
+| Price | 30 + 1 for every 2 circled bars | the same rule, on the new circles |
+| Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
+| Cancel | deletes the import | asks first, and reminds the user to download the score so far (§5.2) |
+| Expires | 24 h after the drop | 7 days after the round ended |
+| Score actions (sing, Sing All…) | disabled while the import is open (D-U3) | the same, for up to 7 days; Cancel frees the Song |
 
 **While it runs:**
 - The progress bar reaches 95% once spend passes the cost fit (half the budget), and stays there until the end.
@@ -77,29 +95,34 @@ With prompt v2.5 (run b1p5v25):
 2. **About 7 minutes of progress.** With this budget, the bar passes 95% about half way and stays there.
 3. **At $1.15 the budget runs low.** The agent is told to stop. It submits its file with 5 changes, 2 doubts and
    3 items left. The user sees no change.
-4. **The ending:** the agent listed changes and its file opens, so the score is **partly fixed**.
-   - The checks found one problem: in bar 20 of the piano's lower staff, the clef change is probably placed late.
-   - The 3 items left include "final re-check of all 22 bars, all staves, not run", so all 66 staff-bars count, and
-     the new quote is 30 + 33 = **63 credits**.
-5. **The user sees:**
-   - the score in the panel: all 607 notes, lyrics and slurs match the reference;
-   - the card "Partly fixed · 48 cr", "Bars left to fix: 66" and **Fix the rest · 63 cr**;
-   - the chat model's message, for example: "Your score is ready, but I ran out of budget before I could finish
-     checking it, so it may still have mistakes. Bar 20 of the piano's left hand may change clef in the wrong place,
-     I didn't re-check the slurs and tuplet brackets in the piano arpeggios, and I didn't run a final check of the
-     whole score against the PDF. I can fix the rest for 63 credits. Would you like me to?"
+4. **The round ends partly fixed:** 48 credits are charged, and the Song's score doesn't change.
+5. **Round 2. The score panel** shows the agent's file, engraved: all 607 notes, lyrics and slurs match the
+   reference. Its 3 items left are circled:
+   - all 22 bars, all staves: "final check of the re-engraving against the PDF not run" (every system circled);
+   - bars 1–10 and 13–20, piano: "cross-staff slurs, tuplet brackets and hidden rests not checked";
+   - bars 12 and 22, piano right hand, and bars 21–22, voice: "trill lines and hairpins not checked".
+
+   All 66 staff-bars are circled, so round 2 costs 30 + 33 = **63 credits** (backend D14).
+6. **The card** gets its reason section: "Not finished yet. I ran out of budget before I finished. Round 1 fixed part
+   of the score · 48 cr charged. 3 spots are left; I've circled them on the pages." with **Download the score so
+   far**, then the usual table and **Fix It · 63 cr**.
+7. **The chat model's message,** for example: "I ran out of budget before I could finish your score. So far I've added
+   the 18 bars of piano arpeggios that were missing, fixed the lyrics in bars 7, 9, 13 and 17, and fixed the vocal
+   beams and the hairpins. That round cost 48 credits. I haven't yet checked the piano's slurs and tuplet brackets,
+   the trill lines in bars 12 and 22, or the whole score against the PDF; I've circled those. Press Fix It and I'll
+   carry on where I stopped. You can download the score so far from the card."
+8. **Fix It** resumes the agent with its conversation and files. Its first call costs about $0.30 (backend §8.10).
 
 With prompt v2.4 (run b1p5):
-- The agent listed no changes and submitted Fermata's file unchanged, so **nothing was fixed**: nothing is charged,
-  and the score panel goes back to before.
-- Its 8 items left include "renumber all 22 bars", so all 66 staff-bars count, plus 1 for the missing credits text:
-  67, so the new quote is 30 + 34 = **64 credits**.
-- The card reads "Not fixed · nothing charged", "Bars left to fix: 67" and **Fix the rest · 64 cr**.
-- The chat model says nothing was fixed before the budget ran out, lists the 8 items (the missing piano arpeggios in
-  18 bars, 5 lyric elisions, the vocal beams…) and offers to fix it for 64 credits.
+- The agent listed no changes and submitted Fermata's file unchanged, so **nothing was fixed**: nothing is charged.
+- Round 2 shows the PDF's pages again, with 8 circles: one in page 1's title area (the missing subtitle and credits)
+  and the others on their bars. "Renumber all 22 bars" circles every system, so 67 staff-bars count and round 2 costs
+  30 + 34 = **64 credits**.
+- The reason section reads "Round 1 fixed nothing, so nothing was charged.", with no Download.
+- Fix It resumes the agent, which has already read the PDF's vectors ($1.00 of work in that run).
 
-**Both offers are higher than the first quote of 48 credits,** because each time the agent listed one item that
-covers every bar. That is open point D14 in the backend spec.
+**In both runs, round 2 costs more than round 1's 48 credits,** because one item covered every bar. That is open
+point D14 in the backend spec.
 
 ## 3. UI states
 
@@ -109,12 +132,14 @@ on the client.
 | UI stage | When | Chat card | Score panel |
 |---|---|---|---|
 | `reading` | the PDF is dropped and the `POST` is in flight | lead line only, with a spinner | skeletons |
-| `pages` | `status = choosing` | full card, Fix It enabled when ≥ 1 page is ticked and the quote is loaded | `PagePicker` (+ `PageViewer`) |
+| `pages` | `status = choosing`, any round | full card, Fix It enabled when ≥ 1 page is ticked and the quote is loaded; from round 2, with the reason section | `PagePicker` (+ `PageViewer`): the PDF, or the score so far |
 | `working` | `status = repairing` | progress, Stop | scan view |
 | `done` | `status = done` | "✓ Fixed · N cr" | the committed score |
-| `unfinished` | `status = unfinished` | "Partly fixed · N cr" or "Not fixed · nothing charged"; while the offer lasts, the bars left and **Fix the rest · M cr** (§5.2) | the partly fixed score, or back to before |
 | `refused` | `status = refused`, or the `POST` failed | the reason (§6.4), and "Upload a MusicXML file instead" | back to before |
 | `ended` | `failed`, `stopped`, `cancelled` or `expired` | one line by status (§6.4). For `failed`, the chat model's message follows | back to before |
+
+From round 2, a stop or a crash doesn't end the import: it returns to `pages` as the round started, with `error` set
+after a crash.
 
 "Back to before" means whatever the score panel showed before the drop: the empty studio, or the Song's existing
 score.
@@ -159,14 +184,16 @@ score.
   "Converting your PDF…", or "Converted from PDF" (once done, until the next upload).
 - **Score actions while an import is open.** While an import is choosing or repairing, the actions that use the
   Song's score are disabled, with the tooltip "Finish or cancel the PDF import first". This covers singing, Sing
-  All, the part picker and score edits from the chat (D-U3). The chat itself stays open.
+  All, the part picker and score edits from the chat (D-U3). The chat itself stays open. From round 2 this can last
+  up to 7 days; Cancel frees the Song.
 
 ### 5.2 Chat card: `PdfImportCard`
 
 - **Pattern.** The card follows `SingAllCard`:
   - it sits in an assistant bubble with the class `sing-all-inline-bubble`;
   - it uses the `sing-all-card sing-all-inline` classes;
-  - it shows once, at the first chat entry carrying `pdfImportId` (§6.5).
+  - it shows once per round, at the round's first chat entry carrying `pdfImportId` (§6.5). An earlier round's
+    card shrinks to one line: "Round 1 · partly fixed · 48 cr" or "Round 1 · nothing fixed · not charged".
 - **Shared building blocks.** The card reuses the parts it has in common with `SingAllCard`: the table, the credit
   line, the primary button and the muted note. Those parts are copied in at most one more place; if a third card
   ever needs them, move them into a shared component then (rule of three).
@@ -174,6 +201,12 @@ score.
 Contents in `pages`:
 
 ```
+Not finished yet                                       # from round 2 only: the reason section
+I ran out of budget before I finished.
+Round 1 fixed part of the score · 48 cr charged        # or "Round 1 fixed nothing, so nothing was charged."
+3 spots are left. I've circled them on the pages.
+[ Download the score so far ]                          # only when import.scoreSoFar is set
+───────────────────────────────
 PDF to score
 [ editable title  ]  by {composer}                     # from import.draft; the title is required, ≤ 120 characters
 ┌───────────────────┬──────────┐
@@ -189,6 +222,10 @@ You have 120 cr · 78 left after      [ Fix It · 42 cr ]
 I'll email you when it's done. If you stop it, unused credits come back.      Cancel
 ```
 
+- **The reason section** (from round 2) comes from `import.lastRound` (§6.2). Its lines are UI copy; the chat
+  model's message above the card explains in its own words. After a crash in round 2 or later, it shows the crash
+  line from §6.4 instead.
+- **Download the score so far** fetches `GET …/score-so-far.musicxml` and saves it as "{title} (not finished).musicxml".
 - **The price rule line** shows how the price is made: "{baseCredits} credits, plus 1 for every
   {circledBarsPerCredit} circled bars." The numbers come from `quote.rule`, so the line always agrees with the
   server. A **circled bar** is one bar on one staff inside a red circle. A circle around a whole system counts every
@@ -199,19 +236,16 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 - **Not enough credits.** When `quote.credits > quote.balance`, the button becomes **Top up** and opens the existing
   top-up flow (as `SingAllCard`'s `onTopUp` does). The line reads "You have {balance} cr · {credits} needed".
 - **Fix It** sends `POST …/repair {quoteId, credits, title}`. The errors are handled as in §6.4.
+- **Cancel from round 2** asks first, over the page choice, which stays as it is behind the dialog:
+  "Cancel this PDF import? The score fixed so far isn't in your Song. Download it first if you want to keep it."
+  with **Download**, **Cancel import** and **Keep it**. Without a score so far, it asks "Cancel this PDF import?"
+  with **Cancel import** and **Keep it**.
 - **In `working`:** the progress text from §2 step 6. The bar width is `repair.fraction`, and "About {m} min left"
   comes from `repair.etaSeconds`, rounded up to whole minutes, at least 1. A **Stop** link sends `POST …/stop`; it
-  asks first: "Stop fixing? Nothing will be charged."
-- **In `done`:** "✓ Fixed · {result.charged} cr".
-- **In `unfinished`:**
-  - The first line is "Partly fixed · {result.charged} cr", or "Not fixed · nothing charged" when
-    `result.charged == 0`.
-  - While `continueOffer` is set, a table follows ("Bars left to fix: {staffBarsLeft}", "Fix the rest:
-    {credits} cr"), then the rule line "{baseCredits} credits, plus 1 for every {circledBarsPerCredit} bars left.",
-    the credit line and **Fix the rest · {credits} cr**.
-  - **Fix the rest** sends `POST …/continue {quoteId, credits}`, and the card turns into progress as after Fix It.
-    Not enough credits → **Top up**, as for Fix It.
-  - Once the offer has lapsed, only the first line stays.
+  asks first: "Stop fixing? Nothing will be charged." From round 2: "Stop this round? Nothing will be charged for it,
+  and you'll be back where it started."
+- **In `done`:** "✓ Fixed · {result.charged} cr", where `result.charged` covers all rounds. After more than one
+  round: "✓ Fixed in {rounds} rounds · {result.charged} cr".
 - **In `refused` and `ended`:** one line of copy by code (§6.4). The card shows no price.
 
 ### 5.3 Score panel: `PdfImportPanel`
@@ -225,8 +259,13 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   - clicking the thumbnail opens the viewer; the checkbox only toggles.
 - **The default selection** is every page with `music = true`. Pages without music can be ticked, and are priced
   like any page.
+- **From round 2:**
+  - the thumbnails are the score so far's pages when `scoreSoFar` is set, else the PDF's pages;
+  - the ticks are locked on the round 1 pages, with the tooltip "This round carries on with the pages you chose";
+    Select all / Select none are hidden;
+  - the chip reads "N spots left" and the review line "{n} spots left to check · click a page to see them".
 - **`PageViewer`:**
-  - the page rendered at the panel's width;
+  - the page rendered at the panel's width (from round 2, the score so far's page when there is one);
   - one red ellipse per circle (§5.4), each a `<button>` whose `aria-label` is the note's title;
   - the bar holds ‹ ›, "Page n of N", the page's tick, ✕, and Fix It at 980 px or less;
   - a hint, "Tap a circle to see what I'll check";
@@ -260,6 +299,12 @@ English-only (backend D5).
 | `other` | "rhythm doesn't add up" | "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note." |
 | any new kind | "to check" | "The first reading wasn't sure about this spot. The AI will check it against the page." |
 
+**From round 2,** the circles are the agent's items left (`kind: "agent"`):
+- The title is made the same way, from `bars` and `staves`. An item with no bar sits in page 1's title area, and its
+  title is "The whole score".
+- The note shows `what`, then `why`, as the agent wrote them. The prompt asks for plain words a singer understands
+  (backend C4). This is the only place the UI shows the agent's own text; it isn't translated in v1.
+
 The B.2 sticky-note style stays in the prototype only. The product ships the circles (B.1).
 
 ### 5.5 Rendering the PDF
@@ -273,6 +318,8 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
   after a resize, and keeps at most 3 rendered pages.
 - **After a reload or on another device,** where the local file is gone, the bytes come from
   `GET /pdf-imports/{id}/source` (§6.1).
+- **From round 2,** when `scoreSoFar` is set, the pages come from `GET /pdf-imports/{id}/score-so-far.pdf` (the
+  engraving), rendered by pdf.js the same way.
 - **The client never parses music.** All bars, questions and page facts come from the server.
 
 ### 5.6 Reload, other tabs and other devices
@@ -289,7 +336,8 @@ import:
 **Another tab or device:** both poll the same record; there is no push.
 - Fix It in one tab makes the other tab's next quote request return `import_not_choosing`. That tab then re-fetches
   and shows `working`.
-- An expired import (24 h) shows the `expired` line, and the studio is back to before.
+- An expired import (24 h in round 1, 7 days after a later round ended) shows the `expired` line, and the studio is
+  back to before.
 
 ### 5.7 Copy, translation and accessibility
 
@@ -316,7 +364,8 @@ status shown (§6.4).
 | `GET /pdf-imports/{importId}/source` | – | `application/pdf` bytes | For pdf.js after a reload. `410 import_expired` once the files are gone. |
 | `POST /pdf-imports/{importId}/quote` | `{pages: number[]}` (1-based, ascending, no repeats) | `PdfImportQuote` | Cheap; no model call. Valid for 30 min. |
 | `POST /pdf-imports/{importId}/repair` | `{quoteId: string, credits: number, title: string}` | `PdfImport` with `status = repairing` | `credits` must equal the quote's. The server re-checks everything. |
-| `POST /pdf-imports/{importId}/continue` | `{quoteId: string, credits: number}` | `PdfImport` with `status = repairing` | "Fix the rest". Only while `unfinished` with a `continueOffer`; `credits` must equal the offer's. |
+| `GET /pdf-imports/{importId}/score-so-far.pdf` | – | `application/pdf` bytes | From round 2, while `scoreSoFar` is set: the engraving the picker shows |
+| `GET /pdf-imports/{importId}/score-so-far.musicxml` | – | MusicXML, `Content-Disposition: attachment` | Download. Only while `scoreSoFar` is set, which means a round was charged (`409 nothing_to_download` otherwise; the UI offers Download only then). |
 | `POST /pdf-imports/{importId}/stop` | – | `PdfImport` | Sent while `repairing`. Once the import is terminal, it returns the record unchanged. |
 | `DELETE /pdf-imports/{importId}` | – | `PdfImport` with `status = cancelled` | Only while `choosing` |
 
@@ -331,7 +380,7 @@ export type PdfImportAvailability = {
 };
 
 export type PdfImportStatus =
-  | "choosing" | "repairing" | "done" | "unfinished"
+  | "choosing" | "repairing" | "done"
   | "refused" | "failed" | "stopped" | "cancelled" | "expired";
 
 export type PdfImport = {
@@ -340,14 +389,16 @@ export type PdfImport = {
   status: PdfImportStatus;
   createdAt: string;             // ISO 8601
   updatedAt: string;
-  expiresAt: string | null;      // while choosing: createdAt + 24 h
+  expiresAt: string | null;      // while choosing: createdAt + 24 h in round 1; 7 days after the last round ended later
+  round: number;                 // 1, 2, …: the round being chosen, run, or last run (§2.1)
   file: { name: string; bytes: number; pageCount: number };
-  pages: PdfPage[];              // [] when refused
-  questions: PdfQuestion[];      // [] when refused
+  pages: PdfPage[];              // [] when refused; from round 2, the score so far's pages when it is set
+  questions: PdfQuestion[];      // [] when refused; from round 2, the agent's items left
   draft: PdfDraftInfo | null;    // null when refused
   repair: PdfRepair | null;      // set from Fix It on
-  result: PdfResult | null;      // set when done or unfinished
-  continueOffer: PdfContinueOffer | null;      // while unfinished and the offer lasts
+  lastRound: PdfRoundSummary | null;           // from round 2: how the round before ended
+  scoreSoFar: { round: number } | null;        // set once a round has fixed something (§5.3, §5.5)
+  result: PdfResult | null;      // set when done
   error: { code: PdfImportErrorCode } | null;   // set when refused or failed
   followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
 };
@@ -364,16 +415,18 @@ export type PdfPage = {
   circledBars: number;           // bars on each staff inside this page's circles; prices the fix (§5.2)
 };
 
-export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | (string & {});
+export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | (string & {});
 
 export type PdfQuestion = {
   id: string;
   page: number;                  // 1-based
   kind: PdfQuestionKind;
-  bar: string;                   // the first bar, as printed
+  bar: string | null;            // the first bar, as printed; null for an agent item about the whole score
   bars: string[];
   staves: { partId: string; partName: string; staff: number; staffCount: number }[];
-  boxes: [number, number, number, number][];   // [x0, y0, x1, y1] in PDF points, origin top-left, y down
+  boxes: [number, number, number, number][];   // [x0, y0, x1, y1] in points on the shown page, origin top-left, y down
+  what?: string;                 // kind "agent" only: what's left, in the agent's words
+  why?: string;                  // kind "agent" only: why it wasn't done
 };
 
 export type PdfDraftInfo = {
@@ -384,7 +437,7 @@ export type PdfDraftInfo = {
 };
 
 export type PdfRepair = {
-  attempt: number;
+  attempt: number;               // the round
   pages: number[];
   title: string;
   credits: number;               // reserved
@@ -396,22 +449,19 @@ export type PdfRepair = {
 };
 
 export type PdfResult = {
-  finished: boolean;             // false when the budget ran out first (§2.1)
-  scoreId: string | null;        // null when nothing was committed (unfinished, nothing fixed)
+  scoreId: string;
   bars: number;
   parts: string[];
-  charged: number;               // credits charged; 0 when nothing was fixed
+  rounds: number;
+  charged: number;               // credits charged over all rounds
 };
 
-export type PdfContinueOffer = {
-  quoteId: string;
-  staffBarsLeft: number;         // staff-bars the agent reported as left (backend §11)
-  credits: number;               // rule.baseCredits + ceil(staffBarsLeft / rule.circledBarsPerCredit)
-  rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
-  startFrom: "result" | "draft"; // the partly fixed score, or Fermata's file when nothing was fixed
-  balance: number;               // the user's spendable credits now
-  etaSeconds: number;
-  expiresAt: string;             // 7 days, and only while the Song's score is this import's result
+export type PdfRoundSummary = {
+  round: number;                 // the round that ended
+  fixed: boolean;                // the agent listed changes and its file opens
+  charged: number;               // this round's credits; 0 when nothing was fixed
+  chargedSoFar: number;          // all rounds so far
+  itemsLeft: number;             // the circles for this round
 };
 
 export type PdfImportQuote = {
@@ -428,7 +478,7 @@ export type PdfImportQuote = {
 ```
 
 - **What the client doesn't get:** Fermata's draft MusicXML, its `ask`/`why`/`choices`, the agent's budget and
-  spend, the validation results, and the unread staff-bar counts (telemetry only; the price uses `circledBars`).
+  spend, the validation results, the saved agent, and the unread staff-bar counts (telemetry only; the price uses `circledBars`).
 - **One source for these types.** The backend's Pydantic models are the source. A contract test compares their
   exported JSON schema with these types (backend §15).
 
@@ -437,12 +487,13 @@ export type PdfImportQuote = {
 | Rule | So the UI can… |
 |---|---|
 | `POST …/pdf-imports` ends in `choosing` or `refused`, never in between | treat the `POST` reply as final for `reading` |
+| From round 2, a quote must name exactly the locked pages (else `pages_invalid`) | send `pages` as given |
 | A quote is for exactly the pages sent. Its `credits` never change, and the repair charges at most that. | show the quote's credits as the price, with no client maths |
 | `repair` refuses a stale or changed quote (`quote_expired`, `quote_changed`) | re-quote and show the new price; never charge silently |
-| Credits are charged only when a score is committed: one that passed the checks, or one the agent partly fixed before the budget ran out (backend D4). Stopping charges nothing. | say "If you stop it, unused credits come back" |
-| A terminal record never changes again. `followUp` is set in the same write that makes the status `done`, `unfinished` or `failed` (`null` if the chat model failed) | stop polling at the first `done`, `unfinished` or terminal reply; poll again only after Fix the rest |
+| Each round is charged when it fixes something, though the score is committed only when a round finishes (backend D4). Stopping charges nothing for that round. | say "If you stop it, unused credits come back" |
+| A terminal record never changes again. `followUp` is set in the same write that makes the status `done` or `failed`, or that starts the next round (`null` if the chat model failed) | stop polling at the first reply that isn't `repairing` |
 | One `choosing` or `repairing` import per Song, and one `repairing` per user | show one card per Song |
-| A choosing import expires 24 h after it is created | show `expiresAt` nowhere; just handle `expired` |
+| A choosing import expires 24 h after it is created in round 1, and 7 days after the last round ended later | show `expiresAt` nowhere; just handle `expired` (the round's email gives the 7 days) |
 
 ### 6.4 Codes and their copy
 
@@ -466,12 +517,10 @@ export type PdfImportQuote = {
 | `repair_active` | 409 | this user already has a repair running | "You already have a score being fixed. You can fix this one when it's done." |
 | `import_not_found` | 404 | wrong user or id | the studio drops the card |
 | `import_expired` | 410 | the source is gone | the `expired` line |
-| status `unfinished`, charged | – | the budget ran out after the agent fixed part of the score | "Partly fixed · {N} cr" and the offer (§5.2), then the chat model's message |
-| status `unfinished`, not charged | – | the budget ran out before the agent fixed anything | "Not fixed · nothing charged" and the offer (§5.2), then the chat model's message |
-| `offer_expired` | 409 | Fix the rest after the offer lapsed | none: re-fetch the import; the button goes |
-| `score_changed` | 409 | Fix the rest after the Song's score was replaced or edited | "This score has changed since, so I can't continue that fix. Add the PDF again to start over." |
+| `choosing`, round ≥ 2 | – | the budget ran out | the card's reason section (§5.2), after the chat model's message |
+| `choosing`, round ≥ 2, `error` `job_failed` | – | a later round crashed; nothing charged for it | in the reason section: "Something went wrong while fixing your score. Nothing was charged for this round." |
 | failed `job_failed`, `job_start_failed` | – | the repair crashed or didn't start; nothing charged | "Something went wrong while fixing your score. Nothing was charged." |
-| status `stopped` | – | the user stopped it | "Stopped. Nothing was charged." |
+| status `stopped` | – | the user stopped round 1 | "Stopped. Nothing was charged." |
 | status `cancelled` | – | the user cancelled while choosing | "Cancelled." |
 | status `expired` | – | 24 h with no Fix It | "This PDF import has expired. Add the PDF again to continue." |
 
@@ -482,9 +531,10 @@ chat model, through `followUp`.
 
 - **`GET /songs/{songId}/workspace`:**
   - `song.activePdfImportId?: string`, set while an import is choosing or repairing.
-  - `WorkspaceMessage.pdfImportId?: string`. The backend writes entries for create, Fix It and the end, each
-    carrying the import's id. Their text is context for the chat model, the same as Sing All's entries. The chat
-    shows the user bubble and the card once, at the first entry, in place of their text.
+  - `WorkspaceMessage.pdfImportId?: string`. The backend writes entries for create, each Fix It, each round's end and
+    the end, each carrying the import's id (and `pdfImportRound`). Their text is context for the chat model, the same as Sing All's entries. The chat
+    shows the user bubble once, at the first entry, and the card at each round's first entry, in place of their
+    text.
 - **The follow-up message.** It is a normal assistant `WorkspaceMessage`, with no `pdfImportId`. It is also returned
   as `PdfImport.followUp`, so the polling tab shows it at once. The UI adds it to the chat once (by `id`); a reload
   finds it in the history.
@@ -495,10 +545,10 @@ chat model, through `followUp`.
 
 - **Only while `repairing`.** Use the studio's existing back-off, `progressPollDelayMs` (1.2 s, 2.4 s, 4.8 s, then
   every 5 s, with its failure retry). It moves into a shared helper, because this is its second user.
-- **Stop** at the first `done`, `unfinished` or terminal reply. Fix the rest starts polling again.
+- **Stop** at the first reply that isn't `repairing`. The next Fix It starts polling again.
 - **On `done`:** call `applyCommittedScore` (§5.1), then add `followUp`.
-- **On `unfinished`:** call `applyCommittedScore` only when `result.scoreId` is set (partly fixed); otherwise the
-  panel goes back to before. Then add `followUp`.
+- **On `choosing` after `repairing`** (the next round): add `followUp`, show the new round's card, and load the pages
+  again, since the score so far may have changed.
 - **While `choosing`:** no polling. The UI refetches on window focus, so a Fix It in another tab shows up.
 
 ## 7. Analytics (the UI's existing `analytics.ts`)
@@ -509,13 +559,13 @@ chat model, through `followUp`.
 | `pdf_import_pages_shown` | `pages`, `music_pages`, `questions`, `circled_bars` |
 | `pdf_import_viewer_opened` | `page` |
 | `pdf_import_note_opened` | `kind` |
-| `pdf_import_fix_clicked` | `pages`, `circled_bars`, `credits`, `title_edited` |
+| `pdf_import_fix_clicked` | `round`, `pages`, `circled_bars`, `credits`, `title_edited` |
 | `pdf_import_topup_opened` | `needed` |
-| `pdf_import_cancelled` | – |
+| `pdf_import_cancelled` | `round`, `downloaded` |
 | `pdf_import_stopped` | `fraction` |
 | `pdf_import_done_seen` | `charged` |
-| `pdf_import_unfinished_seen` | `charged`, `staff_bars_left`, `credits` |
-| `pdf_import_continue_clicked` | `staff_bars_left`, `credits` |
+| `pdf_import_round_seen` | `round`, `fixed`, `charged`, `items_left` |
+| `pdf_import_downloaded` | `round` |
 
 No file names and no titles are logged.
 
@@ -529,8 +579,9 @@ No file names and no titles are logged.
 - Top up;
 - Cancel;
 - working → done → the score shown and the follow-up added once;
-- working → unfinished, both kinds: the first line, the offer, Fix the rest → working again; `offer_expired` and
-  `score_changed`; the offer gone after it lapses;
+- working → round 2, partly fixed and nothing fixed: the reason section, the score so far's pages or the PDF's, the
+  agent's circles and notes, an item with no bar in page 1's title area, the locked ticks, Download, Fix It →
+  working; Cancel in round 2 with the download reminder; Stop in round 2 → back to round 2's start;
 - every refusal code;
 - `quote_changed` re-quotes;
 - a reload during `working` resumes the card and the panel;
@@ -546,7 +597,7 @@ No file names and no titles are logged.
 |---|---|---|
 | U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, pdf.js loading; `applyCommittedScore` and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
 | U2 | Wire to dev: the availability check, create, quote, repair with the fake repair, stop, cancel, the workspace restore | backend B1 |
-| U3 | Real repair on dev: progress, the `followUp`, the email link opening the Song; the `unfinished` card and Fix the rest | backend B2 |
+| U3 | Real repair on dev: progress, the `followUp`, the email link opening the Song; rounds: the reason section, the score so far's pages, the agent's notes, Download and the Cancel reminder | backend B2 |
 | U4 | Launch behind the flag; the copy into the message catalog | backend B3 |
 
 The prototype code under `ui/src/prototype/pdfImport/` is a reference, not production code. Rebuild the components
@@ -562,4 +613,5 @@ inside the studio, and don't ship `/prototype/pdf-import.html`.
 | D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Allowed** (backend D9). The table shows "2–3, 5". |
 | D-U5 | After `failed`: offer "Try again" with the stored PDF? | **Not in v1.** The user adds the PDF again. Revisit if the daily report shows failures. |
 | D-U6 | Show the P2 warnings (lines and curves) anywhere? | **No.** The chat model may mention them in its follow-up; there is no list in the UI. |
-| D-U7 | Accept the "Fix the rest" offer by replying in chat, as well as with the button? | **Button only in v1.** The chat model's message points to it. Accepting in chat would need a new chat tool that spends credits. |
+| D-U7 | What round 1's page picker shows | **Open.** The spec and the prototype show the PDF's pages (the prototype's `page-N.png` are renders of the PDF). From round 2 it shows the score so far, as Alan asked (2026-12-19). Alan's answer said round 1 shows Fermata's file: should round 1 show Fermata's file, engraved the same way, instead of the PDF? |
+| D-U8 | Cancel from round 2 | **As specced:** a dialog over the page choice reminds the user to download the score so far, with Download, Cancel import and Keep it (§5.2). Alan to confirm this is what he meant. |
