@@ -1505,7 +1505,7 @@ export type SingAllRow = SingAllRowChoice & {
 };
 
 export type SingAllLine =
-  | { kind: "singing"; parts: number; takes: number; secondsEach: number; credits: number; rates?: Array<{ rowId: string; mode: string; engine: string; unit: number; credits: number; shift?: number | null }> }
+  | { kind: "singing"; parts: number; takes: number; secondsEach: number; credits: number; rates?: Array<{ rowId: string; mode: string; engine: string; unit: number; credits: number; pitchPolicy?: "written" | "fit" | null; fitTemplate?: string | null }> }
   | { kind: "preparing"; credits: number }
   | { kind: "instrumentals"; credits: number }
   | { kind: "total"; credits: number }

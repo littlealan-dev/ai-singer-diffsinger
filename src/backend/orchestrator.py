@@ -992,15 +992,17 @@ class Orchestrator:
         if native:
             from src.chimera.engine import render
 
-            async def monitor(frames):
+            async def monitor(fraction):
                 if job_id and not await asyncio.to_thread(
                     self._job_store.update_job_progress, job_id, status="running", step="render",
-                    message="Singing...", progress=.05 + .8 * frames / native["plan"]["render_frames"]
+                    message="Singing...", progress=.05 + .8 * fraction
                 ):
                     raise SynthesisStopped
 
             synth_result = await render(score, synth_args, monitor)
-            if job_id and not await asyncio.to_thread(self._job_store.pass_stop_point, job_id):
+            if job_id and not await asyncio.to_thread(
+                self._job_store.pass_stop_point, job_id, chimera_frames=len(synth_result["waveform"])
+            ):
                 raise SynthesisStopped
         else:
             synth_result = await asyncio.to_thread(
@@ -1259,9 +1261,7 @@ class Orchestrator:
         )
         native = arguments.get("_chimera")
         if native:
-            frames = native["plan"]["render_frames"]
-            audio_track = {**(audio_track or {}), "score_zero_seconds": 0.4,
-                           "media_duration_seconds": frames / 48000, "engine": "chimera"}
+            audio_track = {**(audio_track or {}), "score_zero_seconds": 0.4, "engine": "chimera"}
         create_fields = dict(
             job_id=job_id, user_id=user_id, status="queued",
             input_path=job_input_storage_path or input_path,
@@ -1285,8 +1285,7 @@ class Orchestrator:
             **({"engine": "chimera", "chimeraPlan": native,
                 "pricingUnitSeconds": native["pricingUnitSeconds"],
                 "pricingVersion": native["pricingVersion"], "pricingDigest": native["pricingDigest"],
-                "scoreZeroFrame": 19200, "renderFrames": native["plan"]["render_frames"],
-                "tailFrames": 28800, "sampleRate": 48000, "plannedEndFrame": frames - 28800} if native else {}),
+                "scoreZeroFrame": 19200, "tailFrames": 28800, "sampleRate": 48000} if native else {}),
             **({"parentJobId": parent["jobId"], "parentItemId": parent["itemId"]}
                if parent is not None else {}),
         )
@@ -1725,15 +1724,9 @@ class Orchestrator:
             "outputStoragePath": output_storage_path,
         }
         if arguments.get("_chimera"):
-            from src.chimera.engine import frozen_projection
-            projection = frozen_projection(score, arguments)
-            if self._settings.backend_use_storage:
-                key = f"sessions/{user_id}/{session_id}/jobs/{job_id}/projection.json"
-                await asyncio.to_thread(upload_bytes, self._settings.storage_bucket,
-                                        json.dumps(projection).encode(), key, "application/json")
-                spec["projectionStoragePath"] = key
-            else:
-                spec["projection"] = projection
+            # Bind the exact score selected by the shared runner, after verse loading.
+            from src.chimera.engine import score_digest
+            spec["scoreDigest"] = score_digest(score)
         if self._settings.backend_use_storage:
             score_storage_path = _job_storage_score_path(user_id, session_id, job_id)
             await asyncio.to_thread(
@@ -1920,15 +1913,9 @@ class Orchestrator:
             score = await self._load_dispatched_synthesis_score(spec)
             if is_cpu:
                 from src.chimera.catalog import digest
-                projection = spec.get("projection")
-                if spec.get("projectionStoragePath"):
-                    projection = json.loads(await asyncio.to_thread(
-                        download_bytes, self._settings.storage_bucket, spec["projectionStoragePath"]))
-                native = spec["arguments"]["_chimera"]
                 from src.chimera.engine import score_digest
-                if score_digest(score) != native["score_digest"] or digest(projection) != native["projection"]:
-                    raise ValueError("Invalid frozen CHIMERA inputs")
-                spec["arguments"]["_projection"] = projection
+                if not isinstance(score, dict) or score_digest(score) != spec.get("scoreDigest"):
+                    raise ValueError("Invalid frozen CHIMERA score")
         except Exception:
             if await self._is_user_stopped_job(job_id):
                 await self._release_user_stopped_job(user_id, job_id)
@@ -8626,11 +8613,13 @@ class Orchestrator:
             updated.append(tool_copy)
         return updated
 
-    async def _plan_native_take(self, args, score, session_id, user_id, *, parent=False):
+    async def _resolve_native_take(
+        self, args, score, session_id, user_id, *, duration=None, summary=None, parent=False
+    ):
         """Resolve only public choices. Private snapshots are always built on the server."""
         from src.api.voicebank_cache import get_manifest_voicebank_metadata
         from src.chimera.catalog import enabled, digest
-        from src.chimera.engine import prepare, score_digest
+        from src.chimera.engine import resolve_settings, score_digest
 
         if any(k in args for k in (
             "_chimera", "_projection", "chimera_plan", "engine", "pricingUnitSeconds",
@@ -8660,16 +8649,22 @@ class Orchestrator:
                     or reference.get("scoreVersionNo") != (snapshot.get("current_score") or {}).get("version")):
                 raise ValueError("Choose a reference take from this score version")
             prior = reference.get("chimeraPlan")
-        identity = digest([args.get("part_id"), args.get("language"), args.get("lyric_selection"),
-                           bool(args.get("expand_repeats")), args["voicebank"], score_digest(score)])
-        if base_id and (not prior or prior.get("identity") != identity):
-            raise ValueError("Choose a compatible reference on this score and singer")
-        plan = await prepare(profile, score, args, prior=prior,
-                             limit=self._settings.synthesis_max_duration_seconds or 300)
-        if prior and (prior.get("profile") != plan["profile"] or prior.get("revision") != plan["revision"]):
+        if duration is None:
+            from src.backend.synthesis_pricing import selected_score_duration
+            duration = selected_score_duration(summary or {}, expand_repeats=bool(args.get("expand_repeats")))
+        settings = resolve_settings(
+            profile, args, prior=prior, duration=duration,
+            limit=self._settings.synthesis_max_duration_seconds or 300,
+        )
+        if not parent:
+            identity = digest([args.get("part_id"), args.get("language"), args.get("lyric_selection"),
+                               bool(args.get("expand_repeats")), args["voicebank"], score_digest(score)])
+            if base_id and (not prior or prior.get("identity") != identity):
+                raise ValueError("Choose a compatible reference on this score and singer")
+            settings["identity"] = identity
+        if prior and (prior.get("profile") != settings["profile"] or prior.get("revision") != settings["revision"]):
             raise ValueError("Reference singer or controls have changed")
-        plan["identity"] = identity
-        return plan
+        return settings
 
     async def _quote_synthesis(
         self,
@@ -8958,8 +8953,8 @@ class Orchestrator:
         from src.chimera import catalog
         from src.chimera.engine import bind_price
         try:
-            native = await self._plan_native_take(
-                {**quote_args, "part_index": quote_part_index}, current_score, session_id, user_id)
+            native = await self._resolve_native_take(
+                quote_args, current_score, session_id, user_id, duration=duration_seconds)
         except ValueError as exc:
             await self._sessions.set_metadata(session_id, ACTIVE_SYNTHESIS_QUOTE_METADATA_KEY, "")
             problem = {"status": "action_required", "action": "revise_singer", "message": str(exc)}
@@ -9047,8 +9042,7 @@ class Orchestrator:
             "render_choices": {**{k:v for k,v in render_choices.items() if k != "chimera_plan"},
                                **({"chimera": quote_args.get("chimera", {})} if native else {})},
             **({"native_summary": {key: quote_args["_chimera"][key] for key in (
-                "controls", "changes", "pricingUnitSeconds", "pitch_policy", "shift",
-                "outside", "pitch_range", "fit_template", "base_take_id"
+                "controls", "changes", "pricingUnitSeconds", "pitch_policy", "fit_template", "base_take_id"
             )}} if native else {}),
             "instruction": QUOTE_PRESENTATION_INSTRUCTION,
         }
@@ -9903,8 +9897,9 @@ class Orchestrator:
                 job_id = uuid.uuid4().hex
                 billing_components: List[str] = ["vocal"]
                 try:
-                    native = await self._plan_native_take(
-                        {**synth_args, "expand_repeats": expand_repeats}, current_score, session_id, user_id)
+                    native = await self._resolve_native_take(
+                        {**synth_args, "expand_repeats": expand_repeats}, current_score, session_id, user_id,
+                        summary=score_summary)
                 except ValueError as exc:
                     problem = {"status":"action_required", "action":"revise_singer", "message":str(exc)}
                     return ToolExecutionResult(score=current_score, audio_response={"type":"chat_text","message":""},

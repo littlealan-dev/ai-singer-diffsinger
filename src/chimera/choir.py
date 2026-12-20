@@ -1,7 +1,5 @@
 """Sing All boundary for mixed-engine jobs. No billing or synthesis side effects."""
 
-import asyncio
-
 from src.backend.synthesis_pricing import credits_for_duration
 
 from .catalog import digest, enabled, unit
@@ -36,13 +34,10 @@ async def bind_items(
     rows,
     banks,
     style,
-    score,
     summary,
     uid,
     sid,
     language,
-    verse,
-    repeats,
 ):
     native = {b["id"]: b for b in banks if b.get("engine") == "chimera"}
     if not native:
@@ -52,44 +47,28 @@ async def bind_items(
     }
     parts = {p["part_id"]: p for p in summary.get("parts", [])}
 
-    async def plan_all():
-        for item in items:
-            if item["type"] != "take" or item["rowId"] not in selected:
-                continue
-            row = selected[item["rowId"]]
-            pid = row.get("partId") or row["sourcePartId"]
-            if row.get("split") or item["mode"] != "lyrics" or pid not in parts:
-                raise ValueError(
-                    "Prepare the part first and select written lyrics for CHIMERA"
-                )
-            selection = next(
-                (
-                    l
-                    for l in parts[pid].get("lyric_selections", [])
-                    if str(l.get("number")) == str(verse)
-                ),
-                None,
+    for item in items:
+        if item["type"] != "take" or item["rowId"] not in selected:
+            continue
+        row = selected[item["rowId"]]
+        pid = row.get("partId") or row["sourcePartId"]
+        if row.get("split") or item["mode"] != "lyrics" or pid not in parts:
+            raise ValueError(
+                "Prepare the part first and select written lyrics for CHIMERA"
             )
-            if not selection or selection != score.get("selected_lyric_selection"):
-                raise ValueError("Load the selected lyric line before quoting CHIMERA")
-            controls = style.get("controls", {}).get(row["rowId"], {})
-            args = dict(
-                voicebank=row["voice"],
-                language=language,
-                expand_repeats=repeats,
-                part_id=pid,
-                lyric_selection=selection,
-                **controls,
-            )
-            plan = await orchestrator._plan_native_take(
-                args, score, sid, uid, parent=True
-            )
-            if not plan:
-                raise ValueError("Singer unavailable")
-            item["lyricSelection"] = selection
-            _price(item, plan)
-
-    await asyncio.wait_for(plan_all(), 5)
+        # The shared runner resolves the requested verse when starting the take.
+        args = dict(
+            voicebank=row["voice"],
+            language=language,
+            part_id=pid,
+            **style.get("controls", {}).get(row["rowId"], {}),
+        )
+        settings = await orchestrator._resolve_native_take(
+            args, None, sid, uid, duration=item["estimatedSeconds"], parent=True
+        )
+        if not settings:
+            raise ValueError("Singer unavailable")
+        _price(item, settings)
 
 
 def refresh_retry(original, items):

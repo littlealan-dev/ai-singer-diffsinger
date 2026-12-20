@@ -1,4 +1,4 @@
-"""Score projection and the bounded, offline CHIMERA planner and renderer."""
+"""Resolve singer settings in the API. Project, plan and render in the worker."""
 
 from __future__ import annotations
 
@@ -36,11 +36,6 @@ def project(score, args, template, policy, limit):
     if args.get("expand_repeats"):
         score = expanded_score_for_synthesis(score)
     parts = [p for p in score["parts"] if p["part_id"] == args["part_id"]]
-    if (
-        args.get("lyric_selection")
-        and score.get("selected_lyric_selection") != args["lyric_selection"]
-    ):
-        raise ValueError("Load the selected verse before planning the take")
     if len(parts) != 1 or not 0 < score_duration_seconds(score) <= limit:
         raise ValueError("Choose one supported part within the duration limit")
     tempos = sorted(
@@ -167,16 +162,6 @@ def project(score, args, template, policy, limit):
     }
 
 
-def frozen_projection(score, args):
-    plan = args["_chimera"]
-    projection = project(
-        score, args, plan["fit_template"], plan["pitch_policy"], plan["limit"]
-    )
-    if digest(projection) != plan["projection"]:
-        raise ValueError("CHIMERA score changed")
-    return projection
-
-
 def release_manifest():
     files = (
         WASM,
@@ -198,12 +183,11 @@ def revision():
     return digest(release_manifest())
 
 
-async def _run(projection, controls, limit, expected=None, output=None, watch=None):
+async def _run(projection, controls, limit, output, watch=None):
     payload = json.dumps(
         {
             "projection": projection,
             "controls": controls,
-            "expected": expected,
             "limit": limit,
         },
         allow_nan=False,
@@ -212,8 +196,7 @@ async def _run(projection, controls, limit, expected=None, output=None, watch=No
     if len(payload) > 2_000_000:
         raise ValueError("CHIMERA plan too large")
     cmd = ["node", "--max-old-space-size=256", str(ROOT / "worker.mjs"), str(WASM)]
-    if output:
-        cmd.append(str(output))
+    cmd.append(str(output))
     child = await asyncio.create_subprocess_exec(
         *cmd,
         stdin=asyncio.subprocess.PIPE,
@@ -226,7 +209,10 @@ async def _run(projection, controls, limit, expected=None, output=None, watch=No
         while not task.done():
             await asyncio.wait([task], timeout=0.5)
             if watch and not task.done():
-                await watch(output.stat().st_size // 4 if output.exists() else 0)
+                frames = output.stat().st_size // 4 if output.exists() else 0
+                # Progress is approximate until the worker finishes the real render.
+                estimate = (projection["score_duration_seconds"] + 1) * 48000
+                await watch(min(frames / estimate, 1.0))
         data, _ = task.result()
         if child.returncode or len(data) > 16384:
             raise ValueError("CHIMERA host failed")
@@ -244,10 +230,10 @@ async def _run(projection, controls, limit, expected=None, output=None, watch=No
         await asyncio.gather(task, return_exceptions=True)
 
 
-_planner = asyncio.Semaphore(1)
-
-
-async def prepare(profile, score, args, *, limit=300, prior=None):
+def resolve_settings(profile, args, *, duration, limit=300, prior=None):
+    """Freeze controls and engine version without inspecting notes or lyrics."""
+    if not 0 < duration <= limit:
+        raise ValueError("Choose a score within the duration limit")
     if args.get("language") not in profile["languages"] or args.get(
         "require_solfege_lyrics"
     ):
@@ -272,18 +258,7 @@ async def prepare(profile, score, args, *, limit=300, prior=None):
     controls, changes = resolve_controls(
         profile, request.get("controls", {}), (prior or {}).get("controls")
     )
-    projection = project(score, args, profile["fit_template"], policy, limit)
-
-    async def plan():
-        async with _planner:
-            return await _run(projection, controls, limit)
-
-    try:
-        result = await asyncio.wait_for(plan(), 5)
-    except (OSError, TimeoutError) as exc:
-        raise ValueError("CHIMERA planner unavailable. Retry later.") from exc
     return {
-        "score_digest": score_digest(score),
         "engine": "chimera",
         "singer": profile["id"],
         "revision": revision(),
@@ -291,12 +266,7 @@ async def prepare(profile, score, args, *, limit=300, prior=None):
         "controls": controls,
         "pitch_policy": policy,
         "fit_template": profile["fit_template"],
-        "shift": projection["shift_semitones"],
-        "pitch_range": projection["pitch_range"],
-        "outside": projection["outside"],
         "changes": changes,
-        "projection": digest(projection),
-        "plan": result,
         "base_take_id": request.get("base_take_id"),
         "limit": limit,
     }
@@ -306,9 +276,9 @@ async def render(score, args, watch=None):
     frozen = args["_chimera"]
     if frozen["revision"] != revision() or frozen["singer"] != args["voicebank"]:
         raise ValueError("CHIMERA version or singer changed")
-    projection = args.get("_projection") or frozen_projection(score, args)
-    if digest(projection) != frozen["projection"]:
-        raise ValueError("CHIMERA projection changed")
+    projection = project(
+        score, args, frozen["fit_template"], frozen["pitch_policy"], frozen["limit"]
+    )
     with tempfile.TemporaryDirectory(prefix="chimera-") as tmp:
         file = Path(tmp) / "voice.f32"
         plan = await asyncio.wait_for(
@@ -316,7 +286,6 @@ async def render(score, args, watch=None):
                 projection,
                 frozen["controls"],
                 frozen["limit"],
-                frozen["plan"]["hash"],
                 file,
                 watch,
             ),
@@ -326,13 +295,16 @@ async def render(score, args, watch=None):
 
         pcm = np.fromfile(file, dtype="<f4")
         if (
-            plan != frozen["plan"]
-            or len(pcm) != plan["render_frames"]
+            len(pcm) != plan["render_frames"]
+            or len(pcm) <= 48000
             or not np.isfinite(pcm).all()
         ):
             raise ValueError("Invalid CHIMERA frames")
         return {
             "waveform": pcm,
+            "shift_semitones": projection["shift_semitones"],
+            "pitch_range": projection["pitch_range"],
+            "outside": projection["outside"],
             "sample_rate": 48000,
             "billable_seconds": (len(pcm) - 48000) / 48000,
         }

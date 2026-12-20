@@ -556,7 +556,7 @@ class SingAllRunner:
         if item["mode"] == "solfege":
             args["solfege_pronunciation_patch"] = True
         if item.get("engine") == "chimera":
-            if (selection != item["lyricSelection"] or item["chimeraPlan"]["singer"] != row["voice"]
+            if (item["chimeraPlan"]["singer"] != row["voice"]
                     or item["mode"] != "lyrics" or defer_dispatch):
                 raise ValueError("CHIMERA take changed")
             args["_chimera"] = item["chimeraPlan"]

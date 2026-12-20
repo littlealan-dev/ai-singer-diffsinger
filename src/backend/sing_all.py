@@ -543,7 +543,8 @@ def quote_lines(items: Sequence[Mapping[str, Any]], *,
         lines[0]["rates"] = [
             {"rowId":t["rowId"], "mode":t["mode"], "engine":t.get("engine","diffsinger"),
              "unit":t["unitSeconds"],"credits":t["creditsReserved"],
-             "shift":(t.get("chimeraPlan") or {}).get("shift")}
+             "pitchPolicy": (t.get("chimeraPlan") or {}).get("pitch_policy"),
+             "fitTemplate": (t.get("chimeraPlan") or {}).get("fit_template")}
             for t in takes
         ]
     if split:

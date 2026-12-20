@@ -560,7 +560,8 @@ function SingAllQuoteView({
                       {line.rates?.map((r) => (
                         <span key={r.rowId + r.mode} style={{display:"block"}}>
                           {q.rows.find(row => row.rowId === r.rowId)?.name || r.rowId} · {r.mode} · {r.engine} · {r.unit} s/cr · {r.credits} cr
-                          {r.shift != null && " · " + r.shift + " semitones"}
+                          {r.pitchPolicy === "written" && " · Written pitch"}
+                          {r.pitchPolicy === "fit" && r.fitTemplate && ` · Fit to ${r.fitTemplate} range`}
                         </span>
                       ))}
                     </span>

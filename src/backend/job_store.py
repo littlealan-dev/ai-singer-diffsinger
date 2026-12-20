@@ -210,7 +210,7 @@ class JobStore:
 
         return _stop(transaction)
 
-    def pass_stop_point(self, job_id: str) -> bool:
+    def pass_stop_point(self, job_id: str, *, chimera_frames: int | None = None) -> bool:
         """Atomically commit to finishing, or observe that Stop won."""
         self._ensure_client()
         assert self._client is not None
@@ -223,11 +223,15 @@ class JobStore:
             data = (snapshot.to_dict() or {}) if snapshot.exists else {}
             if not snapshot.exists or data.get("status") == "cancelled" or stale_cpu_claim(job_id, data):
                 return False
-            transaction.set(
-                job_ref,
-                {"pastStopPoint": True, "updatedAt": firestore.SERVER_TIMESTAMP},
-                merge=True,
-            )
+            fields = {"pastStopPoint": True, "updatedAt": firestore.SERVER_TIMESTAMP}
+            if chimera_frames is not None:
+                # Record the actual render under the same lease and cancellation guard.
+                fields.update(
+                    renderFrames=chimera_frames,
+                    plannedEndFrame=chimera_frames - 28800,
+                    audioTrack={"media_duration_seconds": chimera_frames / 48000},
+                )
+            transaction.set(job_ref, fields, merge=True)
             return True
 
         return _pass(transaction)

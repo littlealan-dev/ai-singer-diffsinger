@@ -1,6 +1,5 @@
 // Thin, one-shot host for the pinned Rust/WASM wrapper.
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
-import { createHash } from "node:crypto";
 import { lyricsToSyllables } from "./lyrics.mjs";
 export async function createSinger(wasmBytes) {
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
@@ -28,10 +27,10 @@ async function main() {
   if (output === "--catalog") {
     return { ...api.call("version"), articulators: api.call("articulators"), node: process.version };
   }
-  const { projection, controls, expected, limit } = JSON.parse(readFileSync(0, "utf8"));
+  const { projection, controls, limit } = JSON.parse(readFileSync(0, "utf8"));
   const { body, vibrato, articHold, articOffsets, ...source } = controls;
   const { notes, language } = projection;
-  const { syls, words, warnings, breathAfter } = lyricsToSyllables(notes, language, api, body);
+  const { syls, warnings, breathAfter } = lyricsToSyllables(notes, language, api, body);
   if (warnings.length) throw Error(warnings.slice(0, 3).join(" / "));
   const song = {
     sampleRate: 48000, body, vibrato, source, articHold, articOffsets, tail: 0.6,
@@ -47,19 +46,14 @@ async function main() {
   if (Object.values(plan.skipped).some(x => x.length)) throw Error("Unmapped IPA in selected lyrics");
   if (plan.earliest < -1e-6) throw Error("Pickup exceeds available lead");
   if (!plan.samples || plan.samples > (limit+1)*48000) throw Error("Invalid planned duration");
-  const hash = createHash("sha256").update(JSON.stringify([song, words, plan])).digest("hex");
-  if (output) {
-    if (hash !== expected) throw Error("Plan changed");
-    writeFileSync(output, "", {flag:"wx"});
-    for (let i=0; i < plan.samples;) {
-      const block = api.render(Math.min(32768,plan.samples-i));
-      if (!block.length || i+block.length>plan.samples) throw Error("Incomplete renderer output");
-      appendFileSync(output, Buffer.from(block.buffer));
-      i+=block.length;
-    }
+  writeFileSync(output, "", {flag:"wx"});
+  for (let i=0; i < plan.samples;) {
+    const block = api.render(Math.min(32768,plan.samples-i));
+    if (!block.length || i+block.length>plan.samples) throw Error("Incomplete renderer output");
+    appendFileSync(output, Buffer.from(block.buffer));
+    i+=block.length;
   }
-  return { hash, render_frames: plan.samples, segments: plan.segments.length,
-           phrases: plan.phrases, gestures: plan.gestures };
+  return { render_frames: plan.samples };
 }
 try { process.stdout.write(JSON.stringify(await main())); }
 catch (error) { process.stdout.write(JSON.stringify({error:String(error.message).slice(0,400)})); }

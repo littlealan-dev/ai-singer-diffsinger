@@ -42,7 +42,7 @@ Set these variables before starting the API and catalog readers. Restart readers
 | `APP_ENV` | Use `test`, `local`, `dev` or `development`. |
 | `CHIMERA_ENABLED=true` | Enable discovery after checking the compiled engine and all 17 articulator limits and resting values. |
 | `CHIMERA_VOCAL_CREDIT_DURATION_SECONDS` | Required positive integer. Tests use 60. No launch price has been chosen. DiffSinger keeps 30. |
-| `CHIMERA_SING_ALL_ENABLED=true` | Separately enables Sing All with `SING_ALL_SINGING_TRANSPORT=dispatch`. Select a prepared single line with an already loaded lyric selection. |
+| `CHIMERA_SING_ALL_ENABLED=true` | Separately enables Sing All with `SING_ALL_SINGING_TRANSPORT=dispatch`. Select a prepared single line with written lyrics. The shared runner loads the requested verse. |
 | `CHIMERA_WORKER_URL` | Dedicated destination when using the backend's HTTP or Cloud Tasks transport. Keep this distinct from both GPU destinations. |
 | `CHIMERA_TASKS_QUEUE`, `CHIMERA_WORKER_AUDIENCE` | Dedicated queue for Cloud Tasks and optional audience override. The worker uses existing synthesis caller authentication. |
 | `SYNTHESIS_WORKER_ROLE=chimera` | CPU worker only. Enable the synthesis handler, use Firestore sessions and configure the same HTTP token on both sides for a local rehearsal. The role disables GPU MCP. |
@@ -51,7 +51,7 @@ Set these variables before starting the API and catalog readers. Restart readers
 
 ## Execution and evidence
 
-The API projects the accepted score and dry-plans each request before quoting. Relative changes can reference an owned completed take on the same score version. The server binds controls, reader, engine, projection, and a separate price digest. Confirmation reruns validation. A worker verifies the stored score and projection, renders dry mono 48 kHz PCM and encodes locally. The 400 ms pickup and 600 ms release stay in the file and are excluded from vocal billing. Each take settles at its reserved unit.
+Single-part and Sing All quotes use the selected score duration and the singer’s rate. The API validates the singer, language, pitch policy and controls at quote and confirmation. Relative changes can reference an owned completed take on the same score version. The stored `chimeraPlan` field contains resolved settings and pricing metadata. The shared runner selects the verse before dispatch, which freezes the score and its digest. The CPU worker verifies that score, projects the selected line, then phonemizes, plans and renders in one Node/WASM invocation per attempt. A pronunciation failure fails that take and releases its reservation. The 400 ms pickup and 600 ms release stay in the file and are excluded from vocal billing. Each take settles at its reserved unit.
 
 Both fitted reference clips reproduced the expected normalized WAV hashes. The following single-run measurements used written pitch, one fresh Node process per operation and the runtime files in an empty temporary directory. CPU seconds are normalized to one minute of output including padding. RSS is the largest child process observed so far on the local Mac.
 

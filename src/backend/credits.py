@@ -1664,7 +1664,7 @@ def settle_credits_and_complete_job(
             if (type(rate) is not int or rate <= 0 or not res_data.get("pricingDigest")
                     or not res_data.get("pricingVersion") or res_data.get("sessionId") != session_id
                     or not math.isfinite(actual_duration_seconds) or actual_duration_seconds <= 0
-                    or (plan.get("plan") or {}).get("render_frames") != round(actual_duration_seconds * 48000) + 48000
+                    or job.get("renderFrames") != round(actual_duration_seconds * 48000) + 48000
                     or any(job.get(key) != plan.get(key) for key in
                            ("engine", "pricingUnitSeconds", "pricingVersion", "pricingDigest"))
                     or res_data.get("userId") != uid or job.get("userId") != uid

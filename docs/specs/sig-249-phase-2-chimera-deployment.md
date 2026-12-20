@@ -15,7 +15,7 @@ Browser / Firebase Hosting
     |  chat, singer ID, confirmation, stop, job progress, playback
     v
 sightsinger-api  ·  existing CPU Cloud Run service  ·  us-east4
-    |  LLM + manifest + catalog + bounded dry plan + quote
+    |  LLM + manifest + catalog + duration-based quote
     |  confirm -> reserve -> persist frozen inputs -> enqueue each take ID
     |
     +-- line preparation -> preprocess-jobs -> existing preprocess worker
@@ -47,7 +47,7 @@ The implementation references are [the CPU API overlay](https://github.com/littl
 | Artifact | Contents | Deployment |
 | --- | --- | --- |
 | Versioned CHIMERA bundle | Pinned score projection, German and Ecclesiastical Latin readers, Rust wrapper WASM, generated catalog, Node entry point, dependency locks and licenses | Build once in CI. Publish immutable digests for the planner, reader, WASM and catalog. |
-| CPU API image | Current Python API, manifest, catalog, pinned Node and the matching bundle in plan mode | API-only build target. Keep the shared preprocess image small. A plan never calls the sample renderer or reserves credits. |
+| CPU API image | Current Python API, manifest, catalog, pinned Node and the matching bundle for catalog verification | API-only build target. Keep the shared preprocess image small. Quote and confirmation never invoke the song planner. |
 | CPU synthesis image | Current job lifecycle and CPU dependencies, same Node and bundle, Python adapter, libsndfile and FFmpeg | One service process, one active renderer subprocess per instance initially. No CUDA, GPU MCP, voicebank archives or external model fetch. |
 | Existing web app and player | Singer selection, quote changes, optional audio-origin metadata and timeline mapping from Phase 1 | Ship backward-compatible playback support before enabling any new singer. Old tracks default to zero origin. |
 
@@ -55,7 +55,7 @@ Use the existing Cloud Build and image registry workflow. Proposed files are `Do
 
 Record the Git commit, approved vocal unit and pricing version, two image digests, catalog and bundle digests, upstream revision, manifest revision, worker URL, queue path and previous serving revisions in the release record. Pin images by digest. Preflight the packaged images against the two [Phase 1 audio fixtures](sig-249-phase-1-chimera-synthesis.md). Reject incompatible artifacts. A mismatch must leave DiffSinger discovery and playback available.
 
-**Quote planning budget.** On the API, limit dry planning to one child per instance initially, with a proposed 5 s wall-clock budget including admission. For a mixed quote, apply the time budget to the complete set of CHIMERA plans and validate total input size before spawning. A timeout yields no partial quote or hold. Kill and reap overdue children. Return a retryable planning error without charging. Measure this alongside concurrent ordinary uploads and DiffSinger chats. If planning times out under realistic load, review the budget or design before expanding the pilot. The worker validates the same plan after claiming the job. No synchronous API-to-renderer RPC sits on the quote path.
+**Worker planning budget.** Include note projection, phonemization and planning in the CPU worker’s render timeout. Verify the selected duration and control bounds in the API. Measure one planning pass per worker attempt and zero passes during quote and confirmation.
 
 ## 3. Route, configuration and access
 
@@ -98,9 +98,9 @@ Use the [Phase 0 billing contract](sig-249-phase-0-singer-capabilities.md). The 
 
 ## 4. Follow one confirmed take
 
-1. The server resolves a singer, validates controls and the plan, and presents the quote. Chat confirmation on a later turn or an explicit Sing All start rechecks eligibility, price and choices. Reserve a single job or all parent items in one transaction. Persist the snapshot for each child before dispatch.
-2. Use the existing `sessions/{uid}/{sessionId}/jobs/{jobId}/` prefix for `score.json`, a proposed `projection.json` and output artifacts. Record the immutable paths and digests in `synthesisSpecJson`. The Cloud Tasks request is `POST /internal/synthesis-jobs/{job_id}` with body `{}`. The task name is `synthesis-{job_id}` within the dedicated queue. The queue carries no lyrics, media, user conversation or mutable settings.
-3. After authentication, verify job kind and route in the claim transaction. Load only owned inputs, verify frozen versions, then re-plan. A duplicate with a live lease gets the existing busy response. A completed or cancelled job acknowledges without rerendering. An unexpected route cannot consume an attempt.
+1. The server resolves a singer, validates controls and duration, and presents the quote. Chat confirmation on a later turn or an explicit Sing All start rechecks eligibility, price and choices. Reserve a single job or all parent items in one transaction. Persist the snapshot for each child before dispatch.
+2. Use the existing `sessions/{uid}/{sessionId}/jobs/{jobId}/` prefix for `score.json` and output artifacts. Record the immutable paths and digests in `synthesisSpecJson`. The Cloud Tasks request is `POST /internal/synthesis-jobs/{job_id}` with body `{}`. The task name is `synthesis-{job_id}` within the dedicated queue. The queue carries no lyrics, media, user conversation or mutable settings.
+3. After authentication, verify job kind and route in the claim transaction. Load only owned inputs, verify frozen versions, then project, plan and render in the worker. A duplicate with a live lease gets the existing busy response. A completed or cancelled job acknowledges without rerendering. An unexpected route cannot consume an attempt.
 4. The worker runs Node and WASM offline, observes stop and lease state, validates PCM, passes the atomic stop point and encodes locally. Use attempt-owned staging outputs. Only the current lease holder may finalize the job's output, MIDI and credit transaction. A stale process must never overwrite the winner's objects.
 5. Retain `output.wav` or `output.mp3` with `source.wav` for an MP3 take. Publish the existing progress and settled player state, including score origin and full media length. Keep the active-take guard. Acknowledge success only after durable completion or another terminal outcome. Preserve separate measured musical duration for settlement as specified in Phase 1.
 
@@ -130,7 +130,7 @@ Use a per-job scratch limit and stream PCM in blocks. At 48 kHz mono, 301 second
 
 **Undelivered work.** A bad audience, missing invoker or exhausted queue can prevent a handler from ever claiming a reserved job. Alert on queued age, expired running leases and reservations without a matching active job. Require a recovery check before pilot entry. Implement the existing `ReservationGuard` protocol for this route to re-read route, lease, terminal state and reservation ownership in the release transaction. Fail and release a stranded job only after ruling out a live owner and pending delivery. Mark indeterminate settlement for reconciliation. Never issue a second charge to repair it.
 
-**Sizing decision.** Load-test cold and warm instances with short excerpts, complete parts and a 300 s stress score. Test simultaneous CHIMERA and DiffSinger requests. Measure voice-minutes rendered per wall minute, p95 queue wait and plan latency, render time divided by audio duration, peak RSS including scratch, retry rate and cost per successful voice-minute. Include API planning, workers, storage, queue and failed attempts. A local laptop benchmark cannot establish Cloud Run cost. With two slots the estimated throughput is two divided by mean occupied seconds per take, in takes per second. Increase instances and queue concurrency together only after identifying the bottleneck.
+**Sizing decision.** Load-test cold and warm instances with short excerpts, complete parts and a 300 s stress score. Test simultaneous CHIMERA and DiffSinger requests. Measure voice-minutes rendered per wall minute, p95 queue wait and plan latency, render time divided by audio duration, peak RSS including scratch, retry rate and cost per successful voice-minute. Include API validation, worker planning and rendering, storage, queue and failed attempts. A local laptop benchmark cannot establish Cloud Run cost. With two slots the estimated throughput is two divided by mean occupied seconds per take, in takes per second. Increase instances and queue concurrency together only after identifying the bottleneck.
 
 ## 6. Roll out without exposing unfinished work
 
@@ -147,7 +147,7 @@ The current production DiffSinger set and the proposed `de` and `la` profiles ha
 | 1 · Rehearse | In an isolated cloud project, deploy the same API and CPU worker images, queue, identity bindings and storage layout with test credits. Use Phase 1's fixtures and complete parts. | Record real authentication, timing, failure recovery, resource usage and exact versions. No production writes. |
 | 2 · Prepare production | After release approval, record serving revisions, queue settings and rollback targets. Deploy the compatible player and server-side manifest readers with admission off. Verify model-only filtering, hidden CHIMERA rows in Sing All and backward-compatible quote, worker and settlement readers. | Existing DiffSinger quotes, synthesis and playback pass. No CHIMERA ID is discoverable. |
 | 3 · Install worker | Create the dedicated queue paused. Deploy the private worker, confirm its service URL and audience, verify IAM and startup probe. Validate artifact digests, JS/WASM preparation, local WAV/MP3 encoding and cleanup on startup or in a release smoke test. | A wrong audience or an anonymous caller cannot claim a job. The approved route can process a controlled test delivery. Resume only the new queue for that delivery. |
-| 4 · Install API | Deploy the matched CPU API revision with zero traffic and a test tag. Verify `/readyz`, catalog, dry planning, routing and the old GPU paths. Promote the compatible revision with the pilot policy still off. | API and worker match the approved release. No public opt-in yet. |
+| 4 · Install API | Deploy the matched CPU API revision with zero traffic and a test tag. Verify `/readyz`, catalog, duration-based quoting, routing and the old GPU paths. Promote the compatible revision with the pilot policy still off. | API and worker match the approved release. No public opt-in yet. |
 | 5 · Internal cohort | Approve the production unit, verify both digests, enable the outer flag on compatible API revisions and allowlist test users. Expose only the pure female rehearsal singer for `de` and Ecclesiastical `la`. Use written pitch and zero vibrato initially. | Quote, confirm, stop, replay and revise real parts. Verify one reservation and one settlement or release. Check a nonmember sees no new singer. |
 | 6 · Opt-in pilot | Review the evidence below and explicitly approve each language. Expand access through policy. Keep the standard singer defaults and `singAllEnabled=false` in production. | Operation is reversible without rebuilding an image. Additional languages and automatic engine selection remain separate decisions. |
 | 7 · Mixed rehearsal in staging | Enable the parent gate only in the isolated environment. Run the Phase 1 SATB case, retry a failed take and disable the gate mid-job. | Capture CPU and premium GPU traces, receipts and aligned exports. Review separately for Phase 3. |

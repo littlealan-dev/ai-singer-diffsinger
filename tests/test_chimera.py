@@ -170,7 +170,9 @@ def test_plus_lyric_holds_the_syllable():
     """The parser writes "+" on a lyric-less note that holds the syllable before it."""
 
     def held(lyric, start):
-        score = song({"notes": [(67, 1, "Nacht,", "single"), (64, 1, lyric, None)], "bpm": 72})
+        score = song(
+            {"notes": [(67, 1, "Nacht,", "single"), (64, 1, lyric, None)], "bpm": 72}
+        )
         score["parts"][0]["notes"][1].update(lyric_is_extended=True, offset_beats=start)
         return engine.project(score, args("de"), "tenor", "written", 300)
 
@@ -212,9 +214,10 @@ def test_gated_discovery(singer, monkeypatch):
 def test_reference_audio(case, frames, sha, singer):
     score = song(case)
     request = args(case["language"])
-    frozen = asyncio.run(engine.prepare(singer, score, request))
-    assert frozen["shift"] == -12
+    frozen = engine.resolve_settings(singer, request, duration=10)
+    assert "plan" not in frozen and "projection" not in frozen
     result = asyncio.run(engine.render(score, {**request, "_chimera": frozen}))
+    assert result["shift_semitones"] == -12
     samples = result["waveform"].astype(np.float64)
     assert len(samples) == frames
     wav = io.BytesIO()
@@ -277,9 +280,7 @@ def test_mixed_routes(singer, monkeypatch, tmp_path):
         rows, mode="lyrics", duration_seconds=61, instrumental_charge_required=True
     )
     asyncio.run(
-        choir.bind_items(
-            o, items, rows, [singer], {}, score, summary, "uid", "sid", "es", "1", False
-        )
+        choir.bind_items(o, items, rows, [singer], {}, summary, "uid", "sid", "es")
     )
     assert [i["creditsReserved"] for i in items] == [3, 2, 3, 2, 1]
     for take in items[:4]:
@@ -435,7 +436,7 @@ def test_written_controls_and_reference(singer):
     req = {**args("la"), "chimera": {"controls": {"pressure": 10}}}
 
     def plan(request):
-        return asyncio.run(o._plan_native_take(request, score, "s", "u"))
+        return asyncio.run(o._resolve_native_take(request, score, "s", "u", duration=1))
 
     a = plan(req)
     score["source_musicxml_path"] = "/worker/score.xml"
@@ -458,11 +459,8 @@ def test_written_controls_and_reference(singer):
         "chimera": {"base_take_id": "prior", "controls": {"brightness": 0.65}},
     }
     b = plan(change)
-    assert (
-        a["projection"] == b["projection"]
-        and b["shift"] == 0
-        and b["pitch_range"] == [60, 60]
-    )
+    assert a["identity"] == b["identity"]
+    assert b["pitch_policy"] == "written"
     assert b["controls"]["pressure"] == 10 and b["changes"] == {
         "brightness": [0.25, 0.65]
     }
@@ -481,8 +479,8 @@ def test_written_controls_and_reference(singer):
 
 
 @built
-def test_stored_projection_reaches_the_worker(singer, monkeypatch):
-    """With storage on, the worker reads the projection where the dispatch saved it."""
+def test_stored_score_reaches_the_worker(singer, monkeypatch):
+    """Dispatch saves only the selected score. The worker derives the projection."""
     store = {}
 
     def upload_bytes(bucket_name, data, dest_path, content_type=None):
@@ -491,24 +489,31 @@ def test_stored_projection_reaches_the_worker(singer, monkeypatch):
 
     monkeypatch.setattr("src.backend.orchestrator.upload_bytes", upload_bytes)
     monkeypatch.setattr(
-        "src.backend.orchestrator.download_bytes", lambda bucket, path: store[(bucket, path)]
+        "src.backend.orchestrator.download_bytes",
+        lambda bucket, path: store[(bucket, path)],
     )
     o = object.__new__(Orchestrator)
     o._settings = SimpleNamespace(
-        synthesis_max_duration_seconds=300, backend_use_storage=True, storage_bucket="bucket"
+        synthesis_max_duration_seconds=300,
+        backend_use_storage=True,
+        storage_bucket="bucket",
     )
     o._logger = Mock()
     o._job_store = Mock()
     o._synthesis_tasks = {}
     o._synthesis_dispatcher = Mock()
     o._chimera_dispatcher = SimpleNamespace(
-        route=SimpleNamespace(variant="chimera", lease_seconds=90, max_dispatch_attempts=3),
+        route=SimpleNamespace(
+            variant="chimera", lease_seconds=90, max_dispatch_attempts=3
+        ),
         mode="http",
         dispatch=AsyncMock(),
     )
     score = song({"notes": [(60, 2, "la", "single")], "bpm": 120})
     request = args("la")
-    request["_chimera"] = asyncio.run(o._plan_native_take(request, score, "s", "u"))
+    request["_chimera"] = asyncio.run(
+        o._resolve_native_take(request, score, "s", "u", duration=1)
+    )
     asyncio.run(
         o._dispatch_synthesis_job(
             "s",
@@ -523,11 +528,14 @@ def test_stored_projection_reaches_the_worker(singer, monkeypatch):
         )
     )
     spec = json.loads(o._job_store.update_job.call_args.kwargs["synthesisSpecJson"])
-    assert spec["projectionStoragePath"] == "sessions/u/s/jobs/job/projection.json"
-    assert "projection" not in spec
+    assert spec["scoreStoragePath"] == "sessions/u/s/jobs/job/score.json"
+    assert len(store) == 1
+    assert "projectionStoragePath" not in spec and "projection" not in spec
+    assert spec["scoreDigest"] == engine.score_digest(score)
     ran = {}
 
     async def run(_session_id, _score, arguments, _job_id, _user_id, **_kw):
+        assert _score == score
         ran.update(arguments)
 
     o._run_synthesis_job = run
@@ -539,7 +547,7 @@ def test_stored_projection_reaches_the_worker(singer, monkeypatch):
         "synthesisSpecJson": json.dumps(spec),
     }
     asyncio.run(o.run_dispatched_synthesis_job("job", job, attempt=1, worker_id="w"))
-    assert catalog.digest(ran["_projection"]) == request["_chimera"]["projection"]
+    assert ran == request
 
 
 @built
@@ -557,7 +565,7 @@ def test_cancel_and_reap(monkeypatch, singer):
     request = args("la")
 
     async def run():
-        native = await engine.prepare(singer, score, request)
+        native = engine.resolve_settings(singer, request, duration=10)
 
         async def stop(_):
             raise asyncio.CancelledError
@@ -566,6 +574,6 @@ def test_cancel_and_reap(monkeypatch, singer):
             await engine.render(score, {**request, "_chimera": native}, stop)
 
     asyncio.run(run())
-    assert len(processes) == 2 and all(
+    assert len(processes) == 1 and all(
         child.returncode is not None for child in processes
     )

@@ -358,8 +358,8 @@ def render_quote_presentation(presentation: Dict[str, Any], quote: Optional[Dict
     if native:
         controls = native["controls"]
         rows.append(f"| Vocal rate | {native['pricingUnitSeconds']} s per credit |")
-        rows.append(f"| Pitch | {native['pitch_policy']}, {native['shift']:+d} semitones, "
-                    f"{native['outside']} notes outside template |")
+        pitch = "Written pitch" if native["pitch_policy"] == "written" else f"Fit to {native['fit_template']} range"
+        rows.append(f"| Pitch | {pitch} |")
         rows.append(f"| Vibrato | {controls['vibrato']} cents, background {controls['vibratoDepth']} cents |")
         for key, (before, after) in native["changes"].items():
             rows.append(f"| {_cell(key)} | {before} → {after} |")

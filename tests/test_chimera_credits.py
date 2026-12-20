@@ -35,9 +35,7 @@ def test_native_claim_and_settle(parent, monkeypatch):
     uid = uuid.uuid4().hex
     jid = uuid.uuid4().hex
     credits.get_or_create_credits(uid, "test@example.com")
-    plan = engine.bind_price(
-        {"plan": {"render_frames": 61 * 48000}}, 60, 1, item_id="P"
-    )
+    plan = engine.bind_price({}, 60, 1, item_id="P")
     fields = {
         k: plan[k]
         for k in ("engine", "pricingDigest", "pricingVersion", "pricingUnitSeconds")
@@ -134,14 +132,15 @@ def test_native_claim_and_settle(parent, monkeypatch):
 
     token = cpu_claim.set((jid, "stale"))
     try:
-        assert not store.pass_stop_point(jid)
+        assert not store.pass_stop_point(jid, chimera_frames=61 * 48000)
+        assert "renderFrames" not in job.get().to_dict()
         assert settle().status == "stale_claim"
         assert credits.release_credits(uid, jid).reason == "stale_claim"
     finally:
         cpu_claim.reset(token)
     token = cpu_claim.set((jid, "cpu"))
     try:
-        assert store.pass_stop_point(jid)
+        assert store.pass_stop_point(jid, chimera_frames=61 * 48000)
         result = settle()
         assert result.status == "completed_and_settled"
         assert result.actual_credits == 1
@@ -151,8 +150,8 @@ def test_native_claim_and_settle(parent, monkeypatch):
     assert job.get().to_dict()["status"] == "completed"
 
 
-@pytest.mark.parametrize("cancel", [False, True])
-def test_http_worker(monkeypatch, cancel):
+@pytest.mark.parametrize("case", ["render", "cancel", "invalid_lyrics"])
+def test_http_worker(monkeypatch, case):
     import asyncio
     import socket
     import tempfile
@@ -207,8 +206,12 @@ def test_http_worker(monkeypatch, cancel):
             sid = (await api._sessions.create_session(uid)).id
             request = args("la")
             score = song(VECTORS[1])
-            full = await engine.prepare(
-                get_manifest_voicebank_metadata(SINGER), score, request
+            if case == "invalid_lyrics":
+                # A valid letter sequence which the Latin reader cannot sing.
+                score["parts"][0]["notes"][0]["lyric"] = "zzz"
+                score["parts"][0]["notes"][0]["syllabic"] = "single"
+            full = engine.resolve_settings(
+                get_manifest_voicebank_metadata(SINGER), request, duration=10
             )
             plan = engine.bind_price(full, 10, 1, item_id="P")
             request["_chimera"] = plan
@@ -257,6 +260,7 @@ def test_http_worker(monkeypatch, cancel):
                     userId=uid,
                     sessionId=sid,
                     status="queued",
+                    audioTrack={"score_zero_seconds": 0.4, "engine": "chimera"},
                     chimeraPlan=plan,
                     **fields,
                 )
@@ -286,7 +290,7 @@ def test_http_worker(monkeypatch, cancel):
                         billing_components=["vocal"],
                         originating_turn_id=None,
                     )
-                    if cancel:
+                    if case == "cancel":
                         for _ in range(120):
                             if job.get().to_dict().get("step") == "render":
                                 break
@@ -296,11 +300,14 @@ def test_http_worker(monkeypatch, cancel):
                         asyncio.gather(*api._chimera_dispatcher._http_tasks), 25
                     )
                     result = job.get().to_dict()
-                    if cancel:
+                    if case != "render":
+                        expected = "cancelled" if case == "cancel" else "failed"
+                        assert result["status"] == expected, result.get("errorMessage")
                         assert (
-                            result["status"] == "cancelled"
-                            and "outputPath" not in result
+                            "outputPath" not in result and "renderFrames" not in result
                         )
+                        if case == "invalid_lyrics":
+                            assert "no vowel" in result["errorMessage"]
                         assert (
                             db.collection("credit_reservations")
                             .document(jid)
@@ -312,6 +319,10 @@ def test_http_worker(monkeypatch, cancel):
                     assert worker._job_store.stop_job(jid) == "too_late"
                     assert result["status"] == "completed", result.get("errorMessage")
                     assert result["actualDurationSeconds"] == 10
+                    assert result["renderFrames"] == 528000
+                    assert result["plannedEndFrame"] == 499200
+                    assert result["audioTrack"]["media_duration_seconds"] == 11
+                    assert result["audioTrack"]["score_zero_seconds"] == 0.4
                     assert (Path.cwd() / result["outputPath"]).is_file()
                     duplicate = await client.post(
                         route.endpoint(jid),

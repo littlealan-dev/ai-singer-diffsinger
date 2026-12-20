@@ -1764,8 +1764,8 @@ def create_app() -> FastAPI:
         items = build_items(rows, mode=mode, duration_seconds=duration,
                             instrumental_charge_required=charge_required)
         try:
-            await choir.bind_items(orchestrator, items, rows, voicebanks, style, score, summary,
-                                   user_id, session_id, language, verse, repeats)
+            await choir.bind_items(orchestrator, items, rows, voicebanks, style, summary,
+                                   user_id, session_id, language)
         except (ValueError, TimeoutError) as exc:
             raise HTTPException(status_code=409, detail={"code":"quote_changed", "message":str(exc)}) from exc
         total = sum(int(item["creditsReserved"]) for item in items)
@@ -1870,8 +1870,8 @@ def create_app() -> FastAPI:
         items = build_items(rows, mode=choices["mode"], duration_seconds=duration,
                             instrumental_charge_required=instrumental_required)
         try:
-            await choir.bind_items(orchestrator, items, rows, voicebanks, style, score, summary,
-                                   user_id, session_id, choices["language"], choices["verse"], choices["repeats"])
+            await choir.bind_items(orchestrator, items, rows, voicebanks, style, summary,
+                                   user_id, session_id, choices["language"])
         except (ValueError, TimeoutError) as exc:
             raise HTTPException(status_code=409, detail={"code":"quote_changed", "message":str(exc)}) from exc
         total = sum(int(item["creditsReserved"]) for item in items)
