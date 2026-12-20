@@ -41,8 +41,12 @@ fn review(pdf: &[u8]) -> Response {
 fn facts(pdf: &[u8]) -> Response {
     match fm_vector::sig246_facts(pdf) {
         // Validate the generated JSON but preserve the reference output byte for byte.
-        Ok(body) => match RawValue::from_string(body) {
-            Ok(value) => Json(value).into_response(),
+        Ok(body) => match serde_json::from_str::<&RawValue>(&body) {
+            Ok(_) => (
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response(),
             Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "read_crashed"),
         },
         Err(_) => error(StatusCode::UNPROCESSABLE_ENTITY, "unreadable"),
@@ -139,3 +143,6 @@ async fn main() -> std::io::Result<()> {
     let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     serve(listener, READ_LIMIT, review).await
 }
+
+#[cfg(test)]
+mod tests;
