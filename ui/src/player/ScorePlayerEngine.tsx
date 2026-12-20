@@ -19,6 +19,7 @@ import {
   type InstrumentalTrackState,
   type MultiTrackAudioTrack,
 } from "./tracks";
+import { scoreTimeControls, scoreToTransportTime } from "./scoreTime";
 
 export const FLUID_R3_GM_SOUNDFONT_URL = "/soundfonts/FluidR3_GM.sf2";
 
@@ -99,14 +100,7 @@ export const ScorePlayerEngineBridge = ({
   liveControlsRef.current = controls;
   const stableControlsRef = useRef<ScorePlayerPlaybackControls | null>(null);
   if (!stableControlsRef.current) {
-    stableControlsRef.current = {
-      play: (startTime) => liveControlsRef.current.play(startTime ? startTime + originRef.current : startTime),
-      pause: () => liveControlsRef.current.pause(),
-      stop: () => liveControlsRef.current.stop(),
-      seekTo: (time) => liveControlsRef.current.seekTo(time + originRef.current),
-      setCurrentTime: (time) => liveControlsRef.current.setCurrentTime(time + originRef.current),
-      setMasterVolume: (volume) => liveControlsRef.current.setMasterVolume(volume),
-    };
+    stableControlsRef.current = scoreTimeControls(() => liveControlsRef.current, () => originRef.current);
   }
   useEffect(() => {
     onControlsChange(stableControlsRef.current);
@@ -197,8 +191,9 @@ export const ScorePlayerSeekBar = ({
         disabled={disabled || duration <= 0}
         onChange={(event) => {
           const seconds = Number(event.currentTarget.value);
-          controls.seekTo(seconds + origin);
-          updateDisplay(seconds + origin);
+          const transportTime = scoreToTransportTime(seconds, origin);
+          controls.seekTo(transportTime);
+          updateDisplay(transportTime);
           onPlaybackPositionChange(seconds);
         }}
         aria-label="Seek playback position"
