@@ -137,7 +137,9 @@ def _post(path: str, pdf: bytes) -> dict:
     headers = _headers(url)
     for attempt in range(2):
         try:
-            response = httpx.post(url + path, content=pdf, headers=headers, timeout=timeout)
+            response = httpx.post(
+                url + path, content=pdf, headers=headers, timeout=timeout
+            )
         except (httpx.NetworkError, httpx.TimeoutException) as exc:
             if attempt == 0:
                 continue
@@ -174,6 +176,8 @@ def facts(pdf: bytes) -> dict:
     data = _post("/facts", pdf)
     for key in ("pages", "systems"):
         items = data.get(key)
-        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        if not isinstance(items, list) or not all(
+            isinstance(item, dict) for item in items
+        ):
             raise FermataUnreadable(f"Invalid Fermata facts field {key}")
     return data
