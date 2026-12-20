@@ -1912,7 +1912,6 @@ class Orchestrator:
         try:
             score = await self._load_dispatched_synthesis_score(spec)
             if is_cpu:
-                from src.chimera.catalog import digest
                 from src.chimera.engine import score_digest
                 if not isinstance(score, dict) or score_digest(score) != spec.get("scoreDigest"):
                     raise ValueError("Invalid frozen CHIMERA score")
