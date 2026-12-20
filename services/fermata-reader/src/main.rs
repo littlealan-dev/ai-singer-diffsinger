@@ -140,7 +140,14 @@ async fn serve(listener: TcpListener, limit: Duration, read: Parser) -> std::io:
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let port = env::var("PORT").unwrap_or_else(|_| "8091".into());
-    let listener = TcpListener::bind(format!("0.0.0.0:{port}")).await?;
+    // Parser panics can include text from the submitted score.
+    std::panic::set_hook(Box::new(|_| eprintln!("fermata-reader: internal panic")));
+    let host = if env::args().nth(1).as_deref() == Some("--local") {
+        "127.0.0.1"
+    } else {
+        "0.0.0.0"
+    };
+    let listener = TcpListener::bind(format!("{host}:{port}")).await?;
     serve(listener, READ_LIMIT, review).await
 }
 
