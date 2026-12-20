@@ -166,6 +166,24 @@ def test_projection():
         engine.project(score, args("de"), "tenor", "written", 300)
 
 
+def test_plus_lyric_holds_the_syllable():
+    """The parser writes "+" on a lyric-less note that holds the syllable before it."""
+
+    def held(lyric, start):
+        score = song({"notes": [(67, 1, "Nacht,", "single"), (64, 1, lyric, None)], "bpm": 72})
+        score["parts"][0]["notes"][1].update(lyric_is_extended=True, offset_beats=start)
+        return engine.project(score, args("de"), "tenor", "written", 300)
+
+    projection = held("+", 1)
+    assert [n["lyric"] for n in projection["notes"]] == [
+        {"text": "Nacht,", "syllabic": "single"},
+        None,
+    ]
+    assert projection == held("", 1)
+    with pytest.raises(ValueError, match="Missing syllable"):
+        held("+", 2)  # after a rest there is no syllable to hold
+
+
 @built
 def test_gated_discovery(singer, monkeypatch):
     assert singer in get_enabled_manifest_voicebanks()

@@ -85,6 +85,9 @@ def project(score, args, template, policy, limit):
         adjacent = bool(notes and abs(start - end) < 1e-6)
         kind = n.get("tie_type")
         text = (n.get("lyric") or "").strip()
+        if text.startswith("+"):
+            # The score's hold marker: no syllable of its own, the one before carries on.
+            text = ""
         end = start + dur
         event = {
             "index": index,
