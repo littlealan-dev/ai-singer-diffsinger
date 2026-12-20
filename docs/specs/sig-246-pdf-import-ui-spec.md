@@ -280,8 +280,9 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
     bars, so it has no page here; the agent still gets the whole PDF;
   - **N, a page's circled bars,** is counted by the UI: the staff-bars inside the circles on that page, from the
     questions' `barIndexes` and staves, each counted once, plus 1 for a circle with no bar. A bar sits on one page,
-    so the pages' counts add up to the import's, and the ticked pages' counts to the quote's (the server counts the
-    same way; the card shows the quote's);
+    so the pages' counts add up to the import's. The quote counts the same way over the ticked pages, except that a
+    circle with no bar (in the title area) counts only when every page is ticked: only then does the check look at
+    words outside the music (backend §9, §11). The card shows the quote's;
   - **Select all / Select none**;
   - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.

@@ -23,7 +23,8 @@ type Variant = "b1" | "b2";
 type Stage = "studio" | "reading" | "pages" | "working" | "done";
 type Mark = { q: Question; rects: SheetRect[] }; // a circle's ellipses on one page
 // A page of the picker: one of OSMD's pages of the draft. No PDF page is shown or chosen (UI spec D-U9).
-type View = { sheet: number; bars: [number, number]; circled: number; marks: Mark[] };
+// circled: the page's circled bars, a circle with no bar counted 1; noBar: how many of those have no bar.
+type View = { sheet: number; bars: [number, number]; circled: number; noBar: number; marks: Mark[] };
 
 const CREDITS = 120;
 // Backend §11, round 1: 25 credits, plus 1 for every 3 circled bars on the ticked pages.
@@ -52,7 +53,7 @@ function viewsOf(data: Data, d: ScoreDrawing): View[] {
   }
   return d.sheets.map((sh, k) => {
     const marks = marksOn[k].sort((a, b) => a.rects[0].y - b.rects[0].y || a.rects[0].x - b.rects[0].x);
-    return { sheet: k, bars: [sh.firstBar, sh.lastBar], circled: cellsOn[k].size + extraOn[k], marks };
+    return { sheet: k, bars: [sh.firstBar, sh.lastBar], circled: cellsOn[k].size + extraOn[k], noBar: extraOn[k], marks };
   });
 }
 const defaultTicks = (views: View[]) => views.map(() => true);
@@ -173,7 +174,9 @@ export default function PdfImportPrototype() {
     ? (() => {
         const on = views.map((v, i) => ({ v, i })).filter(({ i }) => ticked[i]);
         const sheets = on.map(({ v }) => v);
-        const circled = sheets.reduce((n, v) => n + v.circled, 0);
+        // backend §11: a circle with no bar (words outside the music) counts only when every page is ticked
+        const all = on.length === views.length;
+        const circled = sheets.reduce((n, v) => n + v.circled - (all ? 0 : v.noBar), 0);
         return {
           pages: on.map(({ i }) => i),
           bars: sheets.reduce((n, v) => n + v.bars[1] - v.bars[0] + 1, 0),
