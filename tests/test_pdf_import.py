@@ -1,5 +1,6 @@
 """B1 PDF import tests use local fixtures and fake repair only."""
 
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -268,3 +269,136 @@ def test_stage_pdf_limits_bytes_and_checks_the_header(tmp_path):
     with pytest.raises(ImportErrorCode, match="not_pdf") as exc:
         stage_pdf(BytesIO(b"invalid"), tmp_path / "invalid.pdf", len(content))
     assert exc.value.status == 400
+
+
+@pytest.fixture
+def service(monkeypatch, firestore_emulator):
+    import os
+    import tempfile
+    from pathlib import Path
+    from uuid import uuid4
+
+    from fastapi.testclient import TestClient
+    from google.auth.credentials import AnonymousCredentials
+    from google.cloud import firestore
+    from src.backend import firebase_app, credits
+    from src.backend.pdf_import import api, job
+
+    uid = uuid4().hex
+    db = firestore.Client(project="demo-sig253-local", credentials=AnonymousCredentials())
+    monkeypatch.setattr(firebase_app, "_firestore_client", db)
+    user = db.collection("users").document(uid)
+    user.set({"credits": {"balance": 500, "reserved": 0, "overdrafted": False}})
+    monkeypatch.setattr(
+        credits, "ensure_billing_state_for_login", lambda *args, **kwargs: user.get().to_dict()
+    )
+    storage = bool(
+        os.getenv("SIG246_CORPUS") and os.getenv("STORAGE_EMULATOR_HOST", "").startswith("http://127.0.0.1:")
+    )
+    with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
+        settings = dict(
+            APP_ENV="test",
+            BACKEND_DATA_DIR=directory,
+            SESSION_STORE="firestore",
+            BACKEND_AUTH_DISABLED="true",
+            BACKEND_DEV_USER_ID=uid,
+            BACKEND_REQUIRE_APP_CHECK="false",
+            BACKEND_USE_STORAGE=str(storage).lower(),
+            STORAGE_BUCKET="demo-sig253-local.appspot.com",
+            LLM_PROVIDER="none",
+            MCP_START_ON_FIRST_CALL="true",
+            PDF_IMPORT_ENABLED="true",
+            PDF_IMPORT_ALLOWLIST=uid,
+            PDF_IMPORT_JOB_TRANSPORT="inline",
+            PDF_IMPORT_REPAIR_MODE="fake",
+        )
+        for k, v in settings.items():
+            monkeypatch.setenv(k, v)
+        from src.backend import main
+        from src.api.score import parse_score
+
+        app = main.create_app()
+
+        def call(name, args):
+            assert name == "parse_score"
+            return parse_score(**args)
+
+        monkeypatch.setattr(app.state.router, "call_tool", call)
+        monkeypatch.setattr(job, "FAKE_SECONDS", 0)
+        with TestClient(app) as client:
+            yield client, api.Store(app.state.settings), user
+    db.close()
+
+
+def _create(client, source):
+    session = client.post("/sessions")
+    assert session.status_code == 200, session.text
+    sid = session.json()["session_id"]
+    response = client.post(f"/sessions/{sid}/pdf-imports", files={"file": ("example.pdf", source)})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def _quote(client, record):
+    path = f"/pdf-imports/{record['id']}"
+    response = client.post(path + "/quote", json={"barRanges": [[1, 2]]})
+    assert response.status_code == 200, response.text
+    q = response.json()
+    assert q["bars"] == 2
+    return path, {"quoteId": q["quoteId"], "credits": q["credits"], "title": "Example"}
+
+
+def _wait(client, path):
+    import time
+
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        response = client.get(path)
+        assert response.status_code == 200, response.text
+        if response.json()["status"] != "repairing":
+            return response.json()
+        time.sleep(0.1)
+    pytest.fail("PDF repair did not terminate")
+
+
+@pytest.fixture
+def reading(service, monkeypatch):
+    from src.backend.pdf_import import api
+
+    review = _review()
+    notes = """<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration>
+            <type>whole</type><lyric><text>day</text></lyric></note>"""
+    measures = "".join(f'<measure number="{i}">{notes}</measure>' for i in range(1, 4))
+    review.musicxml = f"""<score-partwise version="4.0"><part-list>
+        <score-part id="P1"><part-name>Voice</part-name></score-part></part-list>
+        <part id="P1"><measure number="0"><attributes><divisions>1</divisions>
+        <time><beats>4</beats><beat-type>4</beat-type></time></attributes>{notes}</measure>
+        {measures}</part></score-partwise>"""
+    monkeypatch.setattr(api, "_inspect", lambda *_: (1, "other", None))
+    monkeypatch.setattr(api.fermata, "read", lambda _: review)
+    monkeypatch.setattr(api.fermata, "facts", lambda _: {"pages": [], "systems": []})
+    monkeypatch.setattr(api, "validate", lambda *_: Validation(p1=[Problem("words", [], [], 1, "private")]))
+    return service
+
+
+def test_fake_finish(reading):
+    client, store, user = reading
+    record = _create(client, b"%PDF-example")
+    assert record["status"] == "choosing"
+    assert record["questions"][-1]["category"] == "words"
+    path, body = _quote(client, record)
+    started = client.post(path + "/repair", json=body)
+    assert started.status_code == 200 and started.json()["status"] == "repairing", started.text
+    done = _wait(client, path)
+    assert done["status"] == "done", done.get("error")
+    assert done["result"]["bars"] == 2 and done["followUp"] is None
+    assert done["result"]["charged"] == body["credits"]
+    assert user.get().get("credits.balance") == 500 - body["credits"]
+    assert user.get().get("credits.reserved") == 0
+    assert client.post(path + "/stop").json() == done
+    assert client.post(path + "/repair", json=body).json() == {"code": "import_not_choosing"}
+    assert len(json.loads(store.download(record, "full_score.json"))["measures"]) == 2
+    song = store.session(record).get().to_dict()
+    assert song["files"]["pdf_import_id"] == record["id"]
+    assert song["scoreId"] == done["result"]["scoreId"] and not song.get("activePdfImportId")
+    assert [m["pdfImportRound"] for m in song["history"] if m.get("pdfImportId") == record["id"]] == [1, 1, 1]
