@@ -1,0 +1,129 @@
+diff --git a/crates/fm-vector/src/lib.rs b/crates/fm-vector/src/lib.rs
+index 83be2b4..6844019 100644
+--- a/crates/fm-vector/src/lib.rs
++++ b/crates/fm-vector/src/lib.rs
+@@ -326,3 +326,124 @@ pub fn dump_system(bytes: &[u8], system: usize) -> Result<String, String> {
+     }
+     Ok(out)
+ }
++
++/// SIG-246 gate (local only): the PDF's facts as JSON. For each page its size, its glyphs (SMuFL
++/// code, x0, x1, y, size), words (text, x0, x1, base, size), upright lines (x, y0, y1, w),
++/// curves (x0, y0, x1, y1, ya, yb) and its stem and barline widths; and the systems (page and
++/// staves: lines, left, right), in reading order.
++#[doc(hidden)]
++pub fn sig246_facts(bytes: &[u8]) -> Result<String, String> {
++    fn f(v: f64) -> String {
++        format!("{:.2}", v)
++    }
++    fn esc(s: &str) -> String {
++        let mut o = String::new();
++        for c in s.chars() {
++            match c {
++                '"' => o.push_str("\\\""),
++                '\\' => o.push_str("\\\\"),
++                c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
++                c => o.push(c),
++            }
++        }
++        o
++    }
++    let pages = page::read_pages(bytes)?;
++    let systems = layout::systems(&pages);
++    let mut out = String::from("{\"pages\":[\n");
++    for (i, pg) in pages.iter().enumerate() {
++        let sp = pg
++            .staves()
++            .first()
++            .map(|s| s.sp())
++            .unwrap_or(5.0);
++        let g: Vec<String> = pg
++            .glyphs
++            .iter()
++            .map(|g| format!("[{},{},{},{},{}]", g.code, f(g.x0), f(g.x1), f(g.y), f(g.size)))
++            .collect();
++        let w: Vec<String> = words::words_of(pg)
++            .iter()
++            .map(|w| format!("[\"{}\",{},{},{},{}]", esc(&w.text), f(w.x0), f(w.x1), f(w.base), f(w.size)))
++            .collect();
++        let v: Vec<String> = pg
++            .vlines
++            .iter()
++            .map(|v| format!("[{},{},{},{}]", f(v.x), f(v.y0), f(v.y1), f(v.w)))
++            .collect();
++        let c: Vec<String> = pg
++            .curves
++            .iter()
++            .map(|c| format!("[{},{},{},{},{},{}]", f(c.x0), f(c.y0), f(c.x1), f(c.y1), f(c.ya), f(c.yb)))
++            .collect();
++        let h: Vec<String> = pg
++            .hlines
++            .iter()
++            .map(|l| format!("[{},{},{},{}]", f(l.x0), f(l.x1), f(l.y), f(l.w)))
++            .collect();
++        // beams as (x0, x1, y0, y1, y at the left end's middle, y at the right end's middle);
++        // slanted lines (hairpins) as drawn
++        let b: Vec<String> = pg
++            .polys
++            .iter()
++            .filter(|p| p.len() >= 3)
++            .map(|p| {
++                let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
++                for &(x, y) in p {
++                    x0 = x0.min(x);
++                    x1 = x1.max(x);
++                    y0 = y0.min(y);
++                    y1 = y1.max(y);
++                }
++                let mid = |at: f64| {
++                    let ys: Vec<f64> = p.iter().filter(|q| (q.0 - at).abs() < 0.3).map(|q| q.1).collect();
++                    if ys.is_empty() { (y0 + y1) / 2.0 } else { ys.iter().sum::<f64>() / ys.len() as f64 }
++                };
++                format!("[{},{},{},{},{},{}]", f(x0), f(x1), f(y0), f(y1), f(mid(x0)), f(mid(x1)))
++            })
++            .collect();
++        let d: Vec<String> = pg
++            .diagonals
++            .iter()
++            .map(|&(x0, y0, x1, y1, w)| format!("[{},{},{},{},{}]", f(x0), f(y0), f(x1), f(y1), f(w)))
++            .collect();
++        out.push_str(&format!(
++            "{}{{\"page\":{},\"width\":{},\"stem_w\":{},\"bar_w\":{},\"glyphs\":[{}],\"words\":[{}],\"vlines\":[{}],\"curves\":[{}],\"hlines\":[{}],\"beams\":[{}],\"diagonals\":[{}]}}\n",
++            if i > 0 { "," } else { "" },
++            i + 1,
++            f(pg.width),
++            f(pg.stem_width(sp)),
++            f(pg.barline_width(sp)),
++            g.join(","),
++            w.join(","),
++            v.join(","),
++            c.join(","),
++            h.join(","),
++            b.join(","),
++            d.join(",")
++        ));
++    }
++    out.push_str("],\"systems\":[\n");
++    for (i, s) in systems.iter().enumerate() {
++        let st: Vec<String> = s
++            .staves
++            .iter()
++            .map(|t| {
++                format!(
++                    "{{\"lines\":[{}],\"left\":{},\"right\":{}}}",
++                    t.lines.iter().map(|y| f(*y)).collect::<Vec<_>>().join(","),
++                    f(t.left),
++                    f(t.right)
++                )
++            })
++            .collect();
++        out.push_str(&format!(
++            "{}{{\"page\":{},\"staves\":[{}]}}\n",
++            if i > 0 { "," } else { "" },
++            s.page + 1,
++            st.join(",")
++        ));
++    }
++    out.push_str("]}\n");
++    Ok(out)
++}
