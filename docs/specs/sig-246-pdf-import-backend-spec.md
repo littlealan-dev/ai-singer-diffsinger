@@ -195,8 +195,8 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
   `/workspace/input/score.pdf` and `/workspace/input/score_by_fermata.musicxml`.
 - **When only part of the score is chosen** (D-U9), the agent still gets the whole PDF, and the draft holds only the
   chosen bars. One added sentence tells it to transcribe only the chosen bars, by their printed numbers, and to
-  output a file with only those bars (Alan, 2026-12-20). Alan words it before B2. With every bar chosen, the
-  default, nothing is added.
+  output a file with only those bars; words outside the music (a title, credits, footnotes) are still all
+  transcribed (Alan, 2026-12-20). Alan words it before B2. With every bar chosen, the default, nothing is added.
 - **Prompt changes needed for rounds** (v2.6, worded by Alan before B2): `remaining` items use the bar numbering
   and staff numbers above, and `what` and `why` are written in plain words for a singer, because the user reads them.
   Each item says whether it is a known error to fix or a part not yet checked (`need`), and one change or check
@@ -498,13 +498,14 @@ trim_to_bars(draft, barRanges):
 
 facts_for_bars(facts_full, draft_gate, barRanges):
     when every bar is chosen: facts_full as is
-    else the PDF's facts of the chosen bars only (Alan, 2026-12-20: validate only the chosen bars):
+    else the music of the chosen bars only, and every word outside the music (Alan, 2026-12-20):
         the PDF bars that the reading's check lined up with the chosen bars (§9), with any PDF bar the check
             couldn't line up that sits between two of them
         everything printed in a line of music goes with the bar whose span across the line holds it: noteheads,
             stems, beams, signs, lyric syllables and other words; where a PDF line holds chosen and unchosen bars,
             it is cut at the bar line
-        words outside the music (a title, credits, footnotes) are in no bar, so they are left out
+        words outside the music (a title, credits, footnotes) are in no bar: all of them are kept, whatever is
+            chosen
 ```
 
 ### 8.5 Quote and Fix It (in the API)
@@ -755,10 +756,10 @@ Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
    bars (`facts_for_bars`, §8.4).
    - The first chosen bar may not print a time signature, but the trimmed draft carries one. The validator must not
      count, as "in the file but not printed", the clef, key and time signature in force at the first kept bar.
-   - Only the chosen bars are checked (Alan, 2026-12-20). Lyric lines and other words are compared bar by bar
-     where a PDF line is cut, not as a whole line.
-   - Words outside the music (a title, credits, footnotes) are in no bar, so they are checked only when every bar
-     is chosen.
+   - Only the chosen bars' music is checked (Alan, 2026-12-20). Lyric lines and other words in the music are
+     compared bar by bar where a PDF line is cut, not as a whole line.
+   - Words outside the music (a title, credits, footnotes) are always checked, all of them, whatever is chosen
+     (Alan, 2026-12-20).
 
 Speed: about 2 s for the largest score (Adam), locally.
 
@@ -792,7 +793,7 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
   however many circles it is in; a circle's bars outside the chosen bars don't count.
   - A circle around a whole system (a `part` question) counts every bar on every staff in it.
   - Words missing from the file (a subtitle, a credit) have no bar: together they make one circle round the title
-    area and count 1, when every bar is chosen: only then does the check look at words outside the music (§9).
+    area and count 1, whatever bars are chosen: words outside the music are always transcribed and checked (§9).
   - **Bars the check can't line up.** The bar check lines the file's bars up with the PDF's by how many noteheads
     each holds. A bar whose notes differ too much can't be lined up, so it is reported twice: as a PDF bar with no
     file bar, and as a file bar with no PDF bar. Each such pair is one bar with wrong notes: it is circled once, on
@@ -1065,11 +1066,11 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 - **`trim_to_bars` and `facts_for_bars`:** every bar chosen gives the draft and the facts as they are; a pickup; the
   attributes carried into the first kept bar of each range; two ranges; a range whose first bar the check couldn't
   line up; a PDF line holding chosen and unchosen bars, cut at the bar line (notes, signs, lyrics, words); words
-  outside the music left out unless every bar is chosen.
+  outside the music always kept.
 - **Quote:**
   - circled bars: a `part` question counts every bar on every staff of its system;
-  - a circle partly inside the chosen bars counts only its chosen bars; the title-area circle counts only when every
-    bar is chosen;
+  - a circle partly inside the chosen bars counts only its chosen bars; the title-area circle always counts, whatever
+    bars are chosen;
   - the base and the rounding up;
   - `budgetUsd = credits × 0.10`;
   - an empty selection, overlapping or out-of-range bars, bars sent from round 2, expiry, `quote_changed`.

@@ -281,8 +281,8 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   - **N, a page's circled bars,** is counted by the UI: the staff-bars inside the circles on that page, from the
     questions' `barIndexes` and staves, each counted once, plus 1 for a circle with no bar. A bar sits on one page,
     so the pages' counts add up to the import's. The quote counts the same way over the ticked pages, except that a
-    circle with no bar (in the title area) counts only when every page is ticked: only then does the check look at
-    words outside the music (backend §9, §11). The card shows the quote's;
+    circle with no bar (in the title area) always counts, even when its page isn't ticked: words outside the music
+    are always transcribed and checked (backend §9, §11). The card shows the quote's;
   - **Select all / Select none**;
   - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.

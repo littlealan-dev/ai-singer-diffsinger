@@ -174,9 +174,9 @@ export default function PdfImportPrototype() {
     ? (() => {
         const on = views.map((v, i) => ({ v, i })).filter(({ i }) => ticked[i]);
         const sheets = on.map(({ v }) => v);
-        // backend §11: a circle with no bar (words outside the music) counts only when every page is ticked
-        const all = on.length === views.length;
-        const circled = sheets.reduce((n, v) => n + v.circled - (all ? 0 : v.noBar), 0);
+        // backend §11: a circle with no bar (words outside the music) always counts, even on an unticked page
+        const noBar = views.reduce((n, v) => n + v.noBar, 0);
+        const circled = sheets.reduce((n, v) => n + v.circled - v.noBar, 0) + (on.length ? noBar : 0);
         return {
           pages: on.map(({ i }) => i),
           bars: sheets.reduce((n, v) => n + v.bars[1] - v.bars[0] + 1, 0),
