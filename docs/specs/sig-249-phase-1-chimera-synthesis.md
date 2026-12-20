@@ -1,8 +1,8 @@
 # Phase 1 · Internal single-part CHIMERA synthesis
 
-[SIG-249](https://linear.app/sightsinger/issue/SIG-249/specify-multi-engine-singer-selection-and-chimera-single-part) · Child of [SIG-247](https://linear.app/sightsinger/issue/SIG-247/evaluate-alternatives-to-the-diffsinger-singing-synthesis-engine) · Proposed design · 19 December 2026
+[SIG-249](https://linear.app/sightsinger/issue/SIG-249/specify-multi-engine-singer-selection-and-chimera-single-part) · Child of [SIG-247](https://linear.app/sightsinger/issue/SIG-247/evaluate-alternatives-to-the-diffsinger-singing-synthesis-engine) · Proposed design · Updated 20 December 2026
 
-[Architecture](sig-249-multi-engine-architecture.md) · [Phase 0 contracts](sig-249-phase-0-singer-capabilities.md)
+[Architecture](sig-249-multi-engine-architecture.md) · [Phase 0 contracts](sig-249-phase-0-singer-capabilities.md) · [Phase 2 deployment](sig-249-phase-2-chimera-deployment.md)
 
 **Exit condition.** An internal singer can request one German or Ecclesiastical Latin part, inspect the exact voice changes and pitch, confirm, hear a synchronized take and request a revision. The CPU worker preserves existing ownership, cancellation, delivery and credit semantics. Production remains disabled.
 
@@ -61,7 +61,7 @@ The first two notes below belong to a two-syllable word. Example IDs identify oc
 
 ## 3. Plan and render
 
-Use the same versioned JS/WASM entry point in two modes. A bounded `plan` operation returns control applicability, language and timing diagnostics and a digest without rendering samples. Run this before quoting and on any changed request. The API may run the planner in a local CPU process with the same bundle. Cache only by exact input and version. `render` on the CPU worker recomputes and verifies that plan before audio. Set explicit byte, note, gesture, sample and wall-time limits from deployment settings. Validate the bounds against the existing duration cap in a packaged smoke test.
+Use the same versioned JS/WASM entry point in two modes. A bounded `plan` operation returns control applicability, language and timing diagnostics and a digest without rendering samples. Run this before quoting and on any changed request. The API runs the planner in a bounded local Node subprocess using the same bundle as the worker. This lets a new quote complete without waiting behind full renders. Cache only by exact input and version. `render` on the CPU worker recomputes and verifies that plan before audio. Set explicit byte, note, gesture, sample and wall-time limits from deployment settings. Validate the bounds against the existing duration cap in a packaged smoke test.
 
 * Feed the projection's ordered lyric objects to `lyricsToSyllables` with the resolved body. The implementation must handle failure explicitly. The bench can substitute “ah”, fold syllables, extend a vowel or drop a symbol. Reject loss of requested text, unsupported phonemes, unmapped syllables, discarded IPA and unsupported script with `action_required`, affected measures and a recoverable explanation. Recognized ties and deliberate melismas remain valid. Classify reader diagnostics structurally before the bench can hide them in placeholder vowels.
 * For each note preserve `wordEnd` and set `phraseEnd` at the end of a group, before a rest and after an eligible punctuation boundary. Preserve intentional reader pitch bends. Do not generate stylistic bends. Keep a per-occurrence mapping to syllables and segment times for later diagnostics.
@@ -85,6 +85,15 @@ Use the same versioned JS/WASM entry point in two modes. A bounded `plan` operat
 **Snapshot.** Store the Phase 0 resolved configuration, render choices digest, engine and artifact revisions, score and projection digests, sample rate, timing policy, reference job and compact diagnostics. Keep the accepted score in its existing immutable job object. Save the projected line alongside it under a job-owned storage key, or inline in storage-free tests. Avoid large Firestore documents. Never reload the current session score or rerun LLM interpretation on a retry. Use the pinned artifacts or fail visibly. Old jobs without CHIMERA metadata follow the legacy path.
 
 **Routing.** Proposed configuration uses `CHIMERA_WORKER_URL`, `CHIMERA_WORKER_AUDIENCE`, `CHIMERA_TASKS_QUEUE` and a worker role of `chimera`. Reuse the configured synthesis dispatch mode, invoker, authentication, attempts and lease policy. An isolated inline test may call the same CPU adapter locally. Reject missing routing configuration before quoting. No CPU failure falls back to a premium or standard GPU. Bound concurrent CPU jobs independently and measure peak memory and real-time factor before sizing.
+
+### Internal deployment required for Phase 1
+
+Build the API planner and worker from one release manifest. The [deployment specification](sig-249-phase-2-chimera-deployment.md) defines the topology used in both environments. First run the isolated API and CPU worker with the existing local HTTP dispatch mode. Then repeat the same job through a private Cloud Run worker and Cloud Tasks queue in an isolated test project. Use that project's own identities, Firestore, storage and test credits. Keep production resources and the production manifest untouched.
+
+* The API schedules the task using the CHIMERA route. The worker runs the existing backend with the CHIMERA role, GPU MCP disabled, the synthesis handler enabled and local encoding. Never call the GPU dispatcher from the CPU worker.
+* Check transport authentication before accessing a job. Verify the route inside the transactional claim before incrementing the attempt count. A GPU worker must refuse a CHIMERA claim and vice versa. Check the plan and release digests before rendering.
+* Demonstrate one full queue round trip, a stop, a duplicate delivery, a lost lease and an unavailable worker. Capture the observed queue delay, planning latency, CPU seconds, peak memory, settlement and player alignment. Keep the local emulator and cloud evidence separate. The cloud test proves the actual identity, routing and isolation properties.
+* Record the candidate release and test evidence for Phase 2. An inline render or a matching fixture alone cannot establish production readiness.
 
 ## 5. Timeline and pricing
 

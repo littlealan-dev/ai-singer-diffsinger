@@ -1,6 +1,6 @@
 # SightSinger multi-engine singing architecture
 
-[SIG-249](https://linear.app/sightsinger/issue/SIG-249/specify-multi-engine-singer-selection-and-chimera-single-part) · Child of [SIG-247](https://linear.app/sightsinger/issue/SIG-247/evaluate-alternatives-to-the-diffsinger-singing-synthesis-engine) · Proposed design · 19 December 2026
+[SIG-249](https://linear.app/sightsinger/issue/SIG-249/specify-multi-engine-singer-selection-and-chimera-single-part) · Child of [SIG-247](https://linear.app/sightsinger/issue/SIG-247/evaluate-alternatives-to-the-diffsinger-singing-synthesis-engine) · Proposed design · Updated 20 December 2026
 
 **A singer ID selects the renderer.** Keep the existing picker, single-part chat, quote and take lifecycle. Add `engine` to the singer manifest. The backend derives the engine from the selected `voicebank`, tells the LLM which parameters apply and gives exactly one renderer the confirmed score and controls.
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | [Phase 0 · Singer capabilities and quotes](sig-249-phase-0-singer-capabilities.md) | Shared discovery, direct controls and a bound request | An offline quote can be confirmed against a test renderer. Existing DiffSinger quotes remain valid. |
 | [Phase 1 · Internal CHIMERA synthesis](sig-249-phase-1-chimera-synthesis.md) | Real CPU rendering of a single accepted part | An internal user can hear, stop and retry a take in sync with the score. |
-| Phase 2, separate decision | Public pilot | Requires full-part listening, cost and operational review. |
+| [Phase 2 · Deployment and controlled pilot](sig-249-phase-2-chimera-deployment.md) | Production topology, release gates and rollback | A verified CPU route can be opened to an opt-in cohort and independently disabled. |
 
 This design supersedes the earlier rollout's separate CHIMERA catalog, explicit engine selection and named style proposals. The historical [SIG-247 evaluation](https://github.com/littlealan-dev/ai-singer-diffsinger/tree/00fc331084b9215268c7524f5e82c762d7da9db3/scripts/eval/sig247_chimera) remains a reproducible comparison.
 
@@ -70,6 +70,14 @@ Start with three small operations. `describe(engine)` supplies the shared catalo
 ### Shared after rendering
 
 The success contract carries dry mono samples, sample rate, timing metadata and warnings. The other outcomes are `action_required`, stopped and failed. The common job flow owns encoding policy, lossless source retention, output paths, instrumental MIDI, credit finalization and current-take protection. Worker-specific code can encode locally to avoid a cross-worker waveform transfer. Preserve the existing DiffSinger return shape and player behavior.
+
+## Deployment boundary
+
+**Add one private Cloud Run CPU service and one Cloud Tasks queue.** The existing API remains the only singer-facing endpoint. It resolves the manifest, runs a bounded planning check and shows the quote. A confirmed CHIMERA job goes to `chimera-synthesis-jobs` in `us-east4`, then to `sightsinger-chimera-worker`. The worker runs the pinned JS and Rust/WASM renderer inside the authenticated task request. It writes the take through the existing Firestore and Cloud Storage flow. The browser gets progress and finished audio through SightSinger. No model download or synthesis in the browser is required.
+
+The standard and premium DiffSinger queues keep their GPU routes. The new queue gives CPU rendering a separate concurrency limit, retry budget and rollback path. The API and worker share one versioned planner bundle so a confirmed plan can be checked again at execution.
+
+[Phase 1](sig-249-phase-1-chimera-synthesis.md) proves this arrangement in isolation. [Phase 2](sig-249-phase-2-chimera-deployment.md) defines the service diagram, identities, runtime settings, production rollout and recovery procedure. Production activation requires a separate release decision.
 
 ## Ownership and versioning
 
