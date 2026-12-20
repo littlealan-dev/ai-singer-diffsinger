@@ -165,3 +165,84 @@ def test_repair_requires_current_quote_matching_credits_and_title():
     for title in ("   ", "a" * 121, None):
         with pytest.raises(ImportErrorCode, match="title_invalid"):
             check_quote(record, quote, dict(body, title=title), NOW)
+
+
+def test_public_import_contract_hides_server_fields():
+    from src.backend.pdf_import.api import PdfImport, PdfImportAvailability
+
+    availability = PdfImportAvailability(enabled=True, maxBytes=20 * 1024 * 1024, maxPages=40)
+    assert set(availability.model_dump()) == {"enabled", "maxBytes", "maxPages"}
+    stamp = NOW.isoformat()
+    qs = reading_questions(_score(), _review(), Validation(p1=[Problem("words", [], [], 1, "private")]))
+    doc = _record(
+        sessionId="song",
+        createdAt=stamp,
+        updatedAt=stamp,
+        expiresAt=stamp,
+        file=dict(name="example.pdf", bytes=250, pageCount=1, path="private", sha256="private"),
+        chosenBars=None,
+        questions=qs,
+        fermata={"reviewPath": "private"},
+        draft=dict(
+            title="Example", composer=None, lyricist=None, parts=[dict(partId="P1", name="Keys", staves=2)]
+        ),
+        repair=None,
+        lastRound=None,
+        scoreSoFar=None,
+        result=None,
+        error=None,
+        followUp=None,
+    )
+    expected = {
+        "id",
+        "sessionId",
+        "status",
+        "createdAt",
+        "updatedAt",
+        "expiresAt",
+        "round",
+        "file",
+        "chosenBars",
+        "questions",
+        "draft",
+        "repair",
+        "lastRound",
+        "scoreSoFar",
+        "result",
+        "error",
+        "followUp",
+    }
+    assert set(PdfImport.model_json_schema()["properties"]) == expected
+    choosing = PdfImport.model_validate(doc).model_dump(mode="json")
+    assert set(choosing) == expected
+    assert choosing["file"] == {"name": "example.pdf", "bytes": 250, "pageCount": 1}
+    assert choosing["draft"] == doc["draft"]
+    assert choosing["questions"] == qs
+    regular = {"id", "kind", "bar", "bars", "barIndexes", "staves"}
+    assert set(qs[0]) == regular
+    assert set(qs[-1]) == regular | {"need", "category"} and qs[-1]["bar"] is None
+    assert set(qs[0]["staves"][0]) == {"partId", "partName", "staff", "staffCount"}
+    repair = dict(
+        attempt=1,
+        barRanges=[[1, 2]],
+        title="Example",
+        credits=27,
+        stage="saving",
+        fraction=0.95,
+        etaSeconds=0,
+        startedAt=stamp,
+        stopRequested=False,
+    )
+    result = dict(scoreId="score", bars=2, parts=["Keys"], rounds=1, charged=27)
+    doc.update(
+        status="done",
+        expiresAt=None,
+        chosenBars=[[1, 2]],
+        repair=dict(repair, budgetUsd=2.7, reservationId="private", quoteId="private"),
+        result=dict(result, musicxmlPath="private", fullScorePath="private", changes=[]),
+    )
+    done = PdfImport.model_validate(doc).model_dump(mode="json")
+    assert set(done) == expected
+    assert done["repair"] == repair and done["result"] == result
+    assert done["chosenBars"] == [[1, 2]] and done["followUp"] is None
+    assert "private" not in str(done)
