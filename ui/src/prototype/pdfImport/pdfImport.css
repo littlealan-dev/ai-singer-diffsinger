@@ -80,6 +80,12 @@
 }
 .pi-card:not(.off) .pi-thumb { border-color: var(--accent); }
 .pi-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* OSMD's drawing of a page's bars (osmdPages.ts): an SVG with a viewBox, top-aligned and scaled to fit */
+.pi-svg { color: #000; }
+.pi-svg svg { display: block; width: 100%; height: auto; }
+.pi-thumb .pi-svg { width: 100%; height: 100%; padding: 6% 4%; box-sizing: border-box; }
+.pi-thumb .pi-svg svg { height: 100%; }  /* preserveAspectRatio is set per use: see PageArt */
+.pi-card.off .pi-thumb .pi-svg { opacity: 0.4; filter: grayscale(1); }
 .pi-skeleton { background: rgba(255, 255, 255, 0.06); cursor: default; animation: pi-pulse 1.1s infinite ease-in-out; }
 .pi-skeleton.loaded { background: #fff; animation: none; }
 @keyframes pi-pulse { 50% { opacity: 0.55; } }
@@ -131,6 +137,7 @@
 .pi-viewer-scroll { flex: 1; overflow: auto; padding: 18px; display: flex; justify-content: center; }
 .pi-page { position: relative; width: min(760px, 100%); height: fit-content; background: #fff; border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); }
 .pi-page img { display: block; width: 100%; border-radius: 6px; }
+.pi-page-drawn { padding: 0; }
 .pi-nav {
   width: 52px; flex: none; border: 0; background: transparent; color: var(--text-strong); cursor: pointer;
   display: flex; align-items: center; justify-content: center;

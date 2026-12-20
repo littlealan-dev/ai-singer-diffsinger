@@ -15,8 +15,9 @@ sheet, a banner and a flags list) is dropped.
 The user drops a PDF score into the studio, the same way they add a MusicXML file. The studio then works like
 this:
 
-- **The score panel** shows the score as first read: Fermata's MusicXML drawn by OSMD page by page, with the PDF's
-  own line and page breaks, so each page holds the same bars as the PDF's. Seeing its own score drawn shows the user
+- **The score panel** shows the score as first read: Fermata's MusicXML drawn by OSMD page by page. Each page shows
+  the bars the PDF's page holds, in OSMD's own layout: bars per line and lines per page needn't match the PDF
+  (Alan, 2026-12-20). Seeing its own score drawn shows the user
   that the PDF was read, even where it still has mistakes (Alan, 2026-12-20). Pages without music show the PDF's
   page. Pages with music are already ticked. The spots the first reading wasn't sure of, and the spots where a check
   against the PDF found a problem, are circled in red, like a human reviewer's marks. Each circle has a short
@@ -72,7 +73,7 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 
 | | Round 1 | From round 2 |
 |---|---|---|
-| Score panel pages | Fermata's draft, drawn by OSMD with the PDF's own line and page breaks, so page n holds the same bars as the PDF's page n | the **score so far:** the agent's last file, drawn the same way. While no round has fixed anything, Fermata's draft again. |
+| Score panel pages | Fermata's draft, drawn by OSMD page by page: page n shows the bars of the PDF's page n, in OSMD's own layout | the **score so far:** the agent's last file, drawn the same way. While no round has fixed anything, Fermata's draft again. |
 | Circles | the spots Fermata wasn't sure of, and the problems the check against the PDF found in Fermata's draft | the spots the agent reported as left, each one still to fix or not checked yet, and the problems the final check found in the score so far (still to fix). One with no bar (a missing subtitle) is circled in page 1's title area. |
 | Notes | worded by the UI from `kind`, and from `category` for the check's problems (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. The final check's problems are worded by the UI from their category. |
 | Ticks | the pages with music, changeable | the same pages as round 1, all ticked and locked |
@@ -271,7 +272,7 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 - **`Reading`:** one skeleton thumbnail per page, shown in the panel, until the record and the draft are in and
   OSMD has drawn it.
 - **`PagePicker`:**
-  - a grid of page thumbnails (OSMD's pages of Fermata's draft; the PDF's page where there is no music), each with a checkbox, the page number, the "N bars to check" red-ring chip (N is
+  - a grid of page thumbnails (OSMD's drawing of each page's bars of Fermata's draft; the PDF's page where there is no music), each with a checkbox, the page number, the "N bars to check" red-ring chip (N is
     `page.circledBars`; shown when it is above 0), and "No music found" on pages without music;
   - **Select all / Select none**;
   - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
@@ -349,14 +350,14 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
   with a dynamic `import()`, as the player does.
   - **What it draws:** Fermata's draft from `GET …/draft.musicxml`, or from round 2 the score so far from
     `GET …/score-so-far.musicxml` when `scoreSoFar` is set (§6.1).
-  - **The PDF's breaks:** before OSMD reads the file (`onXMLRead`), the UI removes every `new-system` and
-    `new-page`, then puts `new-system` at each bar in `pages[].systemStarts` and `new-page` at each page's first
-    system. OSMD runs with `newSystemFromXML` and `newPageFromXML` on and a portrait page format, so page n holds
-    the same bars as the PDF's page n.
-  - **A line that doesn't fit** the page width may be split in two by OSMD. The page still holds the same bars.
-  - **One drawing per file.** The thumbnails are its pages scaled down; the viewer shows one page at the panel's
-    width. It is drawn again only when the file changes (the next round) or the panel's width changes by more than
-    20%.
+  - **Each page draws only its own bars,** `pages[].firstBarIndex` to `lastBarIndex`, with OSMD's
+    `drawFromMeasureNumber` and `drawUpToMeasureNumber` (both count bars in score order from 1). The layout is
+    OSMD's own: it ignores the file's `new-system` and `new-page`, and bars per line and lines per page needn't
+    match the PDF (Alan, 2026-12-20). The title, composer and lyricist are drawn only on the page with bar 1.
+  - **One parse per file, one drawing per page.** OSMD reads the file once, then draws each page in turn at a fixed
+    width of 800 px (`pageFormat` `Endless`). Each page's SVG and its bars' boxes (§5.4) are kept. The thumbnail is
+    that SVG scaled down, top-aligned in a portrait box; the viewer scales the same SVG to the panel's width. Nothing
+    is drawn again until the file changes (the next round).
   - **OSMD draws some notation less well than the PDF** (cross-staff arpeggios, uncommon tuplets, trill lines).
     Finished Songs are already shown by OSMD, so the user sees the same drawing they'll get.
 - **pdf.js** (`pdfjs-dist`, Apache-2.0), loaded on first use with a dynamic `import()`. Its worker is bundled by
@@ -367,8 +368,8 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
     viewer at the panel's width × `devicePixelRatio` (capped at 2);
   - after a reload or on another device, where the local file is gone, the bytes come from
     `GET /pdf-imports/{id}/source` (§6.1).
-- **The client doesn't read music itself.** OSMD draws the file; the bars, system starts, circles and page facts come
-  from the server.
+- **The client doesn't read music itself.** OSMD draws the file; each page's bars, the circles and the page facts
+  come from the server.
 
 ### 5.6 Reload, other tabs and other devices
 
@@ -460,7 +461,8 @@ export type PdfPage = {
   firstBar: string | null;       // printed bar numbers, e.g. "1", "12a"
   lastBar: string | null;
   bars: number;                  // bars that start on this page
-  systemStarts: number[];        // score-order index (from 1) of each system's first bar on this page (§5.5)
+  firstBarIndex: number | null;  // the page's first and last bar in score order (from 1); OSMD draws just these (§5.5)
+  lastBarIndex: number | null;
   questions: number;             // circles on this page
   circledBars: number;           // bars on each staff inside this page's circles; prices the fix (§5.2)
 };
@@ -629,8 +631,8 @@ No file names and no titles are logged.
 **Playwright e2e** (`ui/e2e`), against a mocked API:
 - the drop gives skeletons, then the picker with the default ticks;
 - unticking a page re-quotes, and the price changes;
-- the drawing: the PDF's line and page breaks put in, so page n holds page n's bars, and a line OSMD splits;
-  pages without music drawn from the PDF;
+- the drawing: page n draws only bars `firstBarIndex`–`lastBarIndex`, the title only on the page with bar 1; pages
+  without music drawn from the PDF;
 - the viewer opens, the circles sit on OSMD's bars and staves, one ellipse per system, the note opens with the copy
   for each `kind` and each check `category`;
 - Fix It at 980 px and at 640 px;
@@ -655,7 +657,7 @@ No file names and no titles are logged.
 
 | Phase | Tasks | Needs |
 |---|---|---|
-| U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, OSMD drawing with the PDF's breaks, pdf.js loading; `applyCommittedScore` and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
+| U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, OSMD drawing of each page's bars, pdf.js loading; `applyCommittedScore` and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
 | U2 | Wire to dev: the availability check, create, quote, repair with the fake repair, stop, cancel, the workspace restore | backend B1 |
 | U3 | Real repair on dev: progress, the `followUp`, the email link opening the Song; rounds: the reason section, the score so far's pages, the agent's notes, Download and the Cancel reminder | backend B2 |
 | U4 | Launch behind the flag; the copy into the message catalog | backend B3 |
@@ -673,5 +675,5 @@ inside the studio, and don't ship `/prototype/pdf-import.html`.
 | D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Allowed** (backend D9). The table shows "2–3, 5". |
 | D-U5 | After `failed`: offer "Try again" with the stored PDF? | **Not in v1.** The user adds the PDF again. Revisit if the daily report shows failures. |
 | D-U6 | Show the P2 warnings (lines and curves) anywhere? | **No.** The chat model may mention them in its follow-up; there is no list in the UI. |
-| D-U7 | What round 1's page picker shows | **Decided (Alan, 2026-12-20): Fermata's draft, drawn by OSMD** with the PDF's own line and page breaks; the score so far from round 2, drawn the same way (§5.5). It shows the user the PDF was read, even where it still has mistakes. The draft MusicXML goes to the browser; accepted. The prototype still shows PDF renders and needs updating before the visual check. |
+| D-U7 | What round 1's page picker shows | **Decided (Alan, 2026-12-20): Fermata's draft, drawn by OSMD** page by page, each page's bars in OSMD's own layout (Alan: bars per line and lines per page needn't match the PDF); the score so far from round 2, drawn the same way (§5.5). It shows the user the PDF was read, even where it still has mistakes. The draft MusicXML goes to the browser; accepted. The prototype draws Adam's Fermata draft this way. |
 | D-U8 | Cancel from round 2 | **Decided (Alan, 2026-12-20):** a dialog over the page choice reminds the user to download the score so far, with Download, Cancel import and Keep it (§5.2). |

@@ -22,8 +22,8 @@ A user drops a digitally engraved PDF into the studio. Within a few seconds the 
 
 1. reads the PDF with Fermata, a free rule-based reader;
 2. checks Fermata's draft against the PDF with our validator, the same check as the submit gate (D15);
-3. returns the draft, each page's bars and line starts, Fermata's doubtful spots ("questions") and the check's
-   problems. The UI draws the draft with OSMD, page by page as in the PDF, and circles both kinds of spot (D-U7);
+3. returns the draft, each page's bars, Fermata's doubtful spots ("questions") and the check's problems. The UI
+   draws each page's bars of the draft with OSMD, in OSMD's own layout, and circles both kinds of spot (D-U7);
 4. quotes a fixed credit price for the pages the user ticks.
 
 When the user presses **Fix It**:
@@ -382,10 +382,11 @@ uid, sessionId, status, createdAt, updatedAt, expiresAt          # while choosin
 round     1, 2, …                                                # the round being chosen, run, or last run (§8.10)
 file      {name, bytes, sha256, pageCount, path}                 # path: GCS source.pdf
 fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath}
-pages     [{page, widthPt, heightPt, music, firstBar, lastBar, bars, systemStarts, staffBars, unreadStaffBars,
-            circledBars, questions}]
-          # systemStarts: the score-order index (from 1) of the first bar of each system on the page; the UI puts
-          # the PDF's line and page breaks into the MusicXML from these before OSMD draws it (UI spec §5.5)
+pages     [{page, widthPt, heightPt, music, firstBar, lastBar, firstBarIndex, lastBarIndex, bars, staffBars,
+            unreadStaffBars, circledBars, questions}]
+          # firstBarIndex, lastBarIndex: the page's first and last bar in score order (from 1). The UI draws just
+          # these bars of the file for the page, in OSMD's own layout: bars per line and lines per page needn't
+          # match the PDF (Alan, 2026-12-20; UI spec §5.5)
 questions [{id, page, kind, bar, bars, barIndexes, staves:[{partId, partName, staff, staffCount}], need, category,
             what, why}]
           # bars: as printed, for the note's title; barIndexes: score order from 1, for placing the circle on
@@ -463,7 +464,7 @@ create_import(session, file, replace):
     gate = validate(draft, pdf, facts).p1 → draft_gate.json       # C6, §9; about 2 s for the largest score (Adam)
         a crash in the check → log it, and go on with Fermata's questions only (the price then counts only those)
     pages = pages_from_review(review)          # music = the page has ≥ 1 bar; first/last printed bar numbers;
-                                               # systemStarts; staffBars and unreadStaffBars (telemetry),
+                                               # firstBarIndex and lastBarIndex; staffBars and unreadStaffBars (telemetry),
                                                # circledBars (§11) and questions per page; a bar sits on one page,
                                                # so the per-page circledBars add up across pages
     questions = questions_from_review(review)  # Fermata's questions only (not `latent`); staves mapped to
@@ -664,9 +665,9 @@ state goes through storage.
 ```
 save_round(sandbox, outcome):                                    # in the job, when a round runs out (§8.8)
     if the round fixed something:
-        scoreSoFar = the candidate → score_so_far.musicxml; the UI draws it with OSMD, with the PDF's line and
-                     page breaks put in from pages[].systemStarts, so its page k holds the same bars as the
-                     k-th chosen page (UI spec §5.5)
+        scoreSoFar = the candidate → score_so_far.musicxml; the UI draws it with OSMD, page by page (UI spec §5.5)
+        pages[].firstBarIndex, lastBarIndex = the score so far's bars on each chosen page, from the check's line-up
+                     of its bars with the PDF's (§9); while no round has fixed anything, Fermata's, as in round 1
     items = the last submit's `remaining`; with no submit, the `remaining` of the last submit call the model made
             (§8.6); with none at all, the round's circles stay as they were
     gate  = the validator's P1 problems on the score so far (D15): the candidate's, from the gate, when the round

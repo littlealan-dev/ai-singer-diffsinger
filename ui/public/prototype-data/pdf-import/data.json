@@ -1,6 +1,6 @@
 {
  "file": "Minuit_chretiens_programme.pdf",
- "title": "Cantique de No\u00ebl (Minuit, chr\u00e9tiens)",
+ "title": "Cantique de Noël (Minuit, chrétiens)",
  "composer": "Adolphe Adam",
  "parts": [
   "Voice 1",
@@ -12,349 +12,885 @@
   {
    "src": "page-1.png",
    "music": false,
-   "label": "No music found"
+   "label": "No music found",
+   "circledBars": 0
   },
   {
-   "src": "page-2.png",
    "music": true,
    "bars": [
     1,
     8
    ],
-   "parts": "Voice + piano"
+   "parts": "Voice + piano",
+   "circledBars": 36
   },
   {
-   "src": "page-3.png",
    "music": true,
    "bars": [
     9,
     15
    ],
-   "parts": "Voice + piano"
+   "parts": "Voice + piano",
+   "circledBars": 35
   },
   {
-   "src": "page-4.png",
    "music": true,
    "bars": [
     16,
     21
    ],
-   "parts": "Voice + piano"
+   "parts": "Voice + piano",
+   "circledBars": 24
   },
   {
-   "src": "page-5.png",
    "music": true,
    "bars": [
     22,
     27
    ],
-   "parts": "Voice + piano"
+   "parts": "Voice + piano",
+   "circledBars": 7
   },
   {
-   "src": "page-6.png",
    "music": true,
    "bars": [
     28,
     33
    ],
-   "parts": "Voice + piano"
+   "parts": "Voice + piano",
+   "circledBars": 27
   },
   {
-   "src": "page-7.png",
    "music": true,
    "bars": [
     34,
     44
    ],
-   "parts": "Voice + piano"
+   "parts": "Voice + piano",
+   "circledBars": 52
   }
  ],
  "questions": [
   {
-   "id": 0,
    "page": 1,
-   "box": [
-    41.5,
-    12.78,
-    52.37,
-    2.42
+   "kind": "part",
+   "bars": [
+    2,
+    3
    ],
-   "title": "Bar 2: which voice is this?",
+   "staves": [
+    1,
+    2,
+    3
+   ],
+   "title": "Bars 2–3: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 0
   },
   {
-   "id": 1,
    "page": 1,
-   "box": [
-    9.55,
-    39.88,
-    84.32,
-    2.43
+   "kind": "part",
+   "bars": [
+    4,
+    5,
+    6
    ],
-   "title": "Bar 4: which voice is this?",
+   "staves": [
+    1,
+    2,
+    3
+   ],
+   "title": "Bars 4–6: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 1
   },
   {
-   "id": 2,
    "page": 1,
-   "box": [
-    9.55,
-    67.2,
-    84.32,
-    2.43
+   "kind": "part",
+   "bars": [
+    7,
+    8
    ],
-   "title": "Bar 7: which voice is this?",
+   "staves": [
+    1,
+    2,
+    3
+   ],
+   "title": "Bars 7–8: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 2
   },
   {
-   "id": 3,
    "page": 2,
-   "box": [
-    9.55,
-    8.74,
-    84.32,
-    2.43
+   "kind": "part",
+   "bars": [
+    9,
+    10
    ],
-   "title": "Bar 9: which voice is this?",
+   "staves": [
+    1,
+    2,
+    3
+   ],
+   "title": "Bars 9–10: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 3
   },
   {
-   "id": 4,
    "page": 2,
-   "box": [
-    9.55,
-    39.07,
-    84.32,
-    2.43
+   "kind": "part",
+   "bars": [
+    11,
+    12,
+    13
    ],
-   "title": "Bar 11: which voice is this?",
+   "staves": [
+    1,
+    2,
+    3
+   ],
+   "title": "Bars 11–13: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 4
   },
   {
-   "id": 5,
    "page": 2,
-   "box": [
-    9.55,
-    69.41,
-    84.32,
-    2.43
+   "kind": "part",
+   "bars": [
+    14,
+    15
    ],
-   "title": "Bar 14: which voice is this?",
+   "staves": [
+    1,
+    2,
+    3
+   ],
+   "title": "Bars 14–15: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 5
   },
   {
-   "id": 6,
    "page": 5,
-   "box": [
-    9.54,
-    8.72,
-    84.33,
-    2.36
+   "kind": "part",
+   "bars": [
+    28,
+    29,
+    30
    ],
-   "title": "Bar 28: which voice is this?",
+   "staves": [
+    1,
+    2
+   ],
+   "title": "Bars 28–30: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 6
   },
   {
-   "id": 7,
    "page": 5,
-   "box": [
-    9.54,
-    60.24,
-    84.33,
-    2.35
+   "kind": "part",
+   "bars": [
+    31,
+    32,
+    33
    ],
-   "title": "Bar 31: which voice is this?",
+   "staves": [
+    1,
+    2
+   ],
+   "title": "Bars 31–33: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 7
   },
   {
-   "id": 8,
    "page": 6,
-   "box": [
-    9.54,
-    8.08,
-    84.33,
-    2.38
+   "kind": "part",
+   "bars": [
+    34,
+    35,
+    36
    ],
-   "title": "Bar 34: which voice is this?",
+   "staves": [
+    1,
+    2
+   ],
+   "title": "Bars 34–36: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 8
   },
   {
-   "id": 9,
    "page": 6,
-   "box": [
-    9.54,
-    46.76,
-    65.33,
-    2.36
+   "kind": "part",
+   "bars": [
+    37,
+    38,
+    39
    ],
-   "title": "Bar 37: which voice is this?",
+   "staves": [
+    1,
+    2
+   ],
+   "title": "Bars 37–39: which voice is this?",
    "text": "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-   "kind": "part"
+   "id": 9
   },
   {
-   "id": 10,
    "page": 1,
-   "box": [
-    65.64,
-    24.17,
-    28.22,
-    2.42
+   "kind": "other",
+   "bars": [
+    3
    ],
-   "title": "Bar 3, piano, right hand: rhythm doesn't add up",
+   "staves": [
+    4
+   ],
+   "title": "Bar 3, Piano, upper staff: rhythm doesn't add up",
    "text": "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note.",
-   "kind": "other"
+   "id": 10
   },
   {
-   "id": 11,
    "page": 2,
-   "box": [
-    9.55,
-    51.67,
-    31.51,
-    2.43
+   "kind": "other",
+   "bars": [
+    11
    ],
-   "title": "Bar 11, piano, right hand: rhythm doesn't add up",
+   "staves": [
+    4
+   ],
+   "title": "Bar 11, Piano, upper staff: rhythm doesn't add up",
    "text": "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note.",
-   "kind": "other"
+   "id": 11
   },
   {
-   "id": 12,
    "page": 2,
-   "box": [
-    63.77,
-    51.67,
-    30.09,
-    2.43
+   "kind": "other",
+   "bars": [
+    13
    ],
-   "title": "Bar 13, piano, right hand: rhythm doesn't add up",
+   "staves": [
+    4
+   ],
+   "title": "Bar 13, Piano, upper staff: rhythm doesn't add up",
    "text": "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note.",
-   "kind": "other"
+   "id": 12
   },
   {
-   "id": 13,
    "page": 3,
-   "box": [
-    42.54,
-    38.98,
-    24.71,
-    2.36
+   "kind": "rest-or-longer",
+   "bars": [
+    17
    ],
-   "title": "Bar 17, piano, right hand: bar not filled",
+   "staves": [
+    4
+   ],
+   "title": "Bar 17, Piano, upper staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 13
   },
   {
-   "id": 14,
    "page": 3,
-   "box": [
-    67.25,
-    38.98,
-    26.61,
-    2.36
+   "kind": "rest-or-longer",
+   "bars": [
+    18
    ],
-   "title": "Bar 18, piano, right hand: bar not filled",
+   "staves": [
+    4
+   ],
+   "title": "Bar 18, Piano, upper staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 14
   },
   {
-   "id": 15,
    "page": 6,
-   "box": [
-    9.54,
-    75.42,
-    26.43,
-    2.36
+   "kind": "rest-or-longer",
+   "bars": [
+    37
    ],
-   "title": "Bar 37, piano, left hand: bar not filled",
+   "staves": [
+    5
+   ],
+   "title": "Bar 37, Piano, lower staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 15
   },
   {
-   "id": 16,
    "page": 6,
-   "box": [
-    35.97,
-    75.42,
-    19.86,
-    2.36
+   "kind": "rest-or-longer",
+   "bars": [
+    38
    ],
-   "title": "Bar 38, piano, left hand: bar not filled",
+   "staves": [
+    5
+   ],
+   "title": "Bar 38, Piano, lower staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 16
   },
   {
-   "id": 17,
    "page": 6,
-   "box": [
-    55.83,
-    75.42,
-    19.03,
-    2.36
+   "kind": "rest-or-longer",
+   "bars": [
+    39
    ],
-   "title": "Bar 39, piano, left hand: bar not filled",
+   "staves": [
+    5
+   ],
+   "title": "Bar 39, Piano, lower staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 17
   },
   {
-   "id": 18,
    "page": 6,
-   "box": [
-    74.86,
-    75.42,
-    19.0,
-    2.36
+   "kind": "rest-or-longer",
+   "bars": [
+    40
    ],
-   "title": "Bar 40, piano, left hand: bar not filled",
+   "staves": [
+    5
+   ],
+   "title": "Bar 40, Piano, lower staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 18
   },
   {
-   "id": 19,
    "page": 6,
-   "box": [
-    41.31,
-    83.74,
-    12.03,
-    2.19
+   "kind": "rest-or-longer",
+   "bars": [
+    42
    ],
-   "title": "Bar 42, piano, right hand: bar not filled",
+   "staves": [
+    4
+   ],
+   "title": "Bar 42, Piano, upper staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 19
   },
   {
-   "id": 20,
    "page": 6,
-   "box": [
-    63.93,
-    83.74,
-    14.19,
-    2.78
+   "kind": "rest-or-longer",
+   "bars": [
+    43
    ],
-   "title": "Bar 43, piano, right hand: bar not filled",
+   "staves": [
+    4
+   ],
+   "title": "Bar 43, Piano, upper staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 20
   },
   {
-   "id": 21,
    "page": 6,
-   "box": [
-    62.45,
-    90.89,
-    20.9,
-    2.36
+   "kind": "rest-or-longer",
+   "bars": [
+    43
    ],
-   "title": "Bar 43, piano, left hand: bar not filled",
+   "staves": [
+    5
+   ],
+   "title": "Bar 43, Piano, lower staff: bar not filled",
    "text": "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-   "kind": "rest-or-longer"
+   "id": 21
+  },
+  {
+   "page": 1,
+   "kind": "check",
+   "category": "bars",
+   "bars": [
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+   ],
+   "staves": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "title": "Bars 2–7: still to fix",
+   "text": "A check against your PDF found that the bars here don't match the page: one is missing, extra, or the wrong length.",
+   "id": 22
+  },
+  {
+   "page": 2,
+   "kind": "check",
+   "category": "bars",
+   "bars": [
+    14,
+    15
+   ],
+   "staves": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "title": "Bars 14–15: still to fix",
+   "text": "A check against your PDF found that the bars here don't match the page: one is missing, extra, or the wrong length.",
+   "id": 23
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "bars",
+   "bars": [
+    16
+   ],
+   "staves": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "title": "Bar 16: still to fix",
+   "text": "A check against your PDF found that the bars here don't match the page: one is missing, extra, or the wrong length.",
+   "id": 24
+  },
+  {
+   "page": 5,
+   "kind": "check",
+   "category": "bars",
+   "bars": [
+    31,
+    32,
+    33
+   ],
+   "staves": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "title": "Bars 31–33: still to fix",
+   "text": "A check against your PDF found that the bars here don't match the page: one is missing, extra, or the wrong length.",
+   "id": 25
+  },
+  {
+   "page": 6,
+   "kind": "check",
+   "category": "bars",
+   "bars": [
+    34,
+    35,
+    36,
+    37
+   ],
+   "staves": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "title": "Bars 34–37: still to fix",
+   "text": "A check against your PDF found that the bars here don't match the page: one is missing, extra, or the wrong length.",
+   "id": 26
+  },
+  {
+   "page": 6,
+   "kind": "check",
+   "category": "bars",
+   "bars": [
+    39,
+    40,
+    41,
+    42,
+    43
+   ],
+   "staves": [
+    1,
+    2,
+    3,
+    4,
+    5
+   ],
+   "title": "Bars 39–43: still to fix",
+   "text": "A check against your PDF found that the bars here don't match the page: one is missing, extra, or the wrong length.",
+   "id": 27
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "lyrics",
+   "bars": [
+    19,
+    20,
+    21
+   ],
+   "staves": [
+    1
+   ],
+   "title": "Bars 19–21, Voice 1: still to fix",
+   "text": "A check against your PDF found that the words sung here don't match the page.",
+   "id": 28
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "lyrics",
+   "bars": [
+    19,
+    20,
+    21
+   ],
+   "staves": [
+    2
+   ],
+   "title": "Bars 19–21, Voice 2: still to fix",
+   "text": "A check against your PDF found that the words sung here don't match the page.",
+   "id": 29
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "lyrics",
+   "bars": [
+    19,
+    20,
+    21
+   ],
+   "staves": [
+    3
+   ],
+   "title": "Bars 19–21, Voice 3: still to fix",
+   "text": "A check against your PDF found that the words sung here don't match the page.",
+   "id": 30
+  },
+  {
+   "page": 4,
+   "kind": "check",
+   "category": "lyrics",
+   "bars": [
+    25,
+    26,
+    27
+   ],
+   "staves": [
+    3
+   ],
+   "title": "Bars 25–27, Voice 3: still to fix",
+   "text": "A check against your PDF found that the words sung here don't match the page.",
+   "id": 31
+  },
+  {
+   "page": 6,
+   "kind": "check",
+   "category": "lyrics",
+   "bars": [
+    38
+   ],
+   "staves": [
+    3
+   ],
+   "title": "Bar 38, Voice 3: still to fix",
+   "text": "A check against your PDF found that the words sung here don't match the page.",
+   "id": 32
+  },
+  {
+   "page": 6,
+   "kind": "check",
+   "category": "lyrics",
+   "bars": [
+    44
+   ],
+   "staves": [
+    3
+   ],
+   "title": "Bar 44, Voice 3: still to fix",
+   "text": "A check against your PDF found that the words sung here don't match the page.",
+   "id": 33
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    17,
+    18
+   ],
+   "staves": [
+    1
+   ],
+   "title": "Bars 17–18, Voice 1: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 34
+  },
+  {
+   "page": 4,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    22
+   ],
+   "staves": [
+    1
+   ],
+   "title": "Bar 22, Voice 1: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 35
+  },
+  {
+   "page": 4,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    26
+   ],
+   "staves": [
+    1
+   ],
+   "title": "Bar 26, Voice 1: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 36
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    17,
+    18
+   ],
+   "staves": [
+    2
+   ],
+   "title": "Bars 17–18, Voice 2: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 37
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    17,
+    18
+   ],
+   "staves": [
+    3
+   ],
+   "title": "Bars 17–18, Voice 3: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 38
+  },
+  {
+   "page": 4,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    24
+   ],
+   "staves": [
+    3
+   ],
+   "title": "Bar 24, Voice 3: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 39
+  },
+  {
+   "page": 5,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    28
+   ],
+   "staves": [
+    3
+   ],
+   "title": "Bar 28, Voice 3: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 40
+  },
+  {
+   "page": 1,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    8
+   ],
+   "staves": [
+    4
+   ],
+   "title": "Bar 8, Piano, upper staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 41
+  },
+  {
+   "page": 2,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    9,
+    10
+   ],
+   "staves": [
+    4
+   ],
+   "title": "Bars 9–10, Piano, upper staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 42
+  },
+  {
+   "page": 2,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    12
+   ],
+   "staves": [
+    4
+   ],
+   "title": "Bar 12, Piano, upper staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 43
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    20
+   ],
+   "staves": [
+    4
+   ],
+   "title": "Bar 20, Piano, upper staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 44
+  },
+  {
+   "page": 5,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    29,
+    30
+   ],
+   "staves": [
+    4
+   ],
+   "title": "Bars 29–30, Piano, upper staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 45
+  },
+  {
+   "page": 6,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    38
+   ],
+   "staves": [
+    4
+   ],
+   "title": "Bar 38, Piano, upper staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 46
+  },
+  {
+   "page": 6,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    44
+   ],
+   "staves": [
+    4
+   ],
+   "title": "Bar 44, Piano, upper staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 47
+  },
+  {
+   "page": 1,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    8
+   ],
+   "staves": [
+    5
+   ],
+   "title": "Bar 8, Piano, lower staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 48
+  },
+  {
+   "page": 2,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    9,
+    10,
+    11,
+    12,
+    13
+   ],
+   "staves": [
+    5
+   ],
+   "title": "Bars 9–13, Piano, lower staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 49
+  },
+  {
+   "page": 3,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    20
+   ],
+   "staves": [
+    5
+   ],
+   "title": "Bar 20, Piano, lower staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 50
+  },
+  {
+   "page": 4,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    23
+   ],
+   "staves": [
+    5
+   ],
+   "title": "Bar 23, Piano, lower staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 51
+  },
+  {
+   "page": 5,
+   "kind": "check",
+   "category": "signs",
+   "bars": [
+    28,
+    29,
+    30
+   ],
+   "staves": [
+    5
+   ],
+   "title": "Bars 28–30, Piano, lower staff: still to fix",
+   "text": "A check against your PDF found that a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+   "id": 52
+  },
+  {
+   "page": 1,
+   "kind": "check",
+   "category": "words",
+   "bars": [],
+   "staves": [],
+   "title": "The whole score: still to fix",
+   "text": "A check against your PDF found that some words on the page aren't in the score (a title, a credit or a direction).",
+   "id": 53
   }
- ]
+ ],
+ "draft": "draft.musicxml"
 }
