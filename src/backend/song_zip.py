@@ -206,11 +206,13 @@ def _plan(db, state, orchestrator, manifest: dict, sources: dict[str, package.Pa
              for take in manifest["takes"]]
     planned = plan_mixes(takes, manifest["recipe"]["mixes"],
                          any(sound is not None for sound in manifest["sounds"]))
+    origin = max((entry.get("origin", 0) for entry in manifest["takes"]), default=0)
     identities = []
     for plan in planned:
         ids = _mix_sources(plan, manifest)
         identity = _hash(_json({
             "v": 1, "kind": plan.kind, "mode": plan.mode, "part_key": plan.part_id,
+            **({"origin": origin} if origin else {}),
             "source_job_ids": ids, "midi_sha256": manifest["midi_sha256"],
             "sounds": manifest["sounds"], "soundfont": manifest["soundfont"],
             "instruments_db": package._mix_level(plan.kind),
@@ -224,7 +226,7 @@ def _plan(db, state, orchestrator, manifest: dict, sources: dict[str, package.Pa
     for plan, ids, identity in identities:
         path = (existing.get(identity) or {}).get("path")
         if path != f"{base}/mixes/{identity}.mp3":
-            path = _legacy_path(plan, ids, legacy, orchestrator)
+            path = None if origin else _legacy_path(plan, ids, legacy, orchestrator)
         result.append(Mix(plan, ids, identity, path))
     return result
 
@@ -257,7 +259,8 @@ async def _build_inputs(db, state, repeats: bool, source_tracks: dict, recipe_jo
     sources = {}
     for (mode, part_key), (track, job) in sorted(source_tracks.items()):
         source_id = track["sourceJobId"]
-        entries.append({"part_key": part_key, "mode": mode, "source_job_id": source_id})
+        entries.append({"part_key": part_key, "mode": mode, "source_job_id": source_id,
+                        **({"origin":track["scoreZeroSeconds"]} if track.get("scoreZeroSeconds") else {})})
         sources[source_id] = _take_for_zip(track, job, meta.get(source_id))
     sources = dict(sorted(sources.items(), key=lambda pair: legacy_order.get(pair[0], len(legacy_order))))
     readme = package._package_readme(state.title or songs.UNTITLED_SONG, state.song_info,
@@ -674,13 +677,15 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
         with tempfile.TemporaryDirectory(prefix="song-zip-") as temporary:
             directory = Path(temporary)
             archive_takes = []
+            origin = max((package.score_origin(j) for j in jobs.values()), default=0)
             needs_audio = {source_id for mix in build.mixes if mix.reusable_path is None
                            for source_id in mix.source_ids}
             vocals = {}
             for source_id, take in build.takes.items():
                 child = {**jobs[source_id], "jobId": source_id}
                 local, wav = await package._take_wav(child, record, orchestrator, directory)
-                archive_takes.append((take, wav))
+                delay = origin - package.score_origin(child)
+                archive_takes.append((take, await asyncio.to_thread(package.aligned_wav, wav, delay)))
                 if source_id in needs_audio:
                     vocals[source_id] = await asyncio.to_thread(package._read_wav, local)
                 if not await heartbeat():
@@ -709,8 +714,12 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
                     for source_id in mix.source_ids:
                         audio, source_rate = vocals[source_id]
                         data = await asyncio.to_thread(package._resample, audio, source_rate, rate)
+                        data = package.align_audio(data, rate, origin - package.score_origin(jobs[source_id]))
                         selected.append(Stem(build.takes[source_id].name, data))
-                    await package._write_mix(mix.plan, selected, accompaniment[rate], rate, path)
+                    instruments = accompaniment[rate]
+                    if instruments is not None:
+                        instruments = package.align_audio(instruments, rate, origin)
+                    await package._write_mix(mix.plan, selected, instruments, rate, path)
                 if not await heartbeat():
                     return
                 mix_files.append((mix.plan, path))
@@ -723,7 +732,7 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
                                 "path": published, "reused": bool(mix.reusable_path)})
             zip_path = directory / "package.zip"
             files = await asyncio.to_thread(
-                package._write_archive, zip_path, build.title, build.readme, archive_takes, mix_files, midi_path)
+                package._write_archive, zip_path, build.title, build.readme + package.timing_note(origin), archive_takes, mix_files, midi_path)
             if not await heartbeat():
                 return
             zip_key = f"{base}/{export_id}/{build.title} - Sing All.zip"

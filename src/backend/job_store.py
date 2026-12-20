@@ -2,6 +2,8 @@ from __future__ import annotations
 
 """Firestore-backed job tracking helpers."""
 
+from contextvars import ContextVar
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import logging
@@ -16,6 +18,18 @@ from src.backend.message_catalog import backend_message
 logger = logging.getLogger(__name__)
 _MUTABLE_PROGRESS_STATUSES = {"queued", "running"}
 
+# Scoped to the running request. asyncio.to_thread copies this into transactions.
+cpu_claim: ContextVar[tuple[str, str] | None] = ContextVar("cpu_claim", default=None)
+
+
+def stale_cpu_claim(job_id: str, data: dict) -> bool:
+    claim = cpu_claim.get()
+    if claim is None or claim[0] != job_id:
+        return False
+    expires = data.get("leaseExpiresAt")
+    return (data.get("leaseOwner") != claim[1] or not isinstance(expires, datetime)
+            or expires <= datetime.now(timezone.utc) or data.get("status") != "running")
+
 
 @dataclass(frozen=True)
 class DispatchedJobClaim:
@@ -23,6 +37,7 @@ class DispatchedJobClaim:
 
     outcome is one of:
     - "claimed": this worker owns the job for `attempt` until its lease expires
+    - "wrong_route": this worker cannot serve the stored engine and route
     - "missing": no such job
     - "finished": the job is no longer queued or running
     - "busy": another worker holds an unexpired lease; retry later
@@ -137,6 +152,8 @@ class JobStore:
                 logger.warning("job_progress_update_missing job_id=%s", job_id)
                 return False
             current_status = str((snapshot.to_dict() or {}).get("status") or "")
+            if stale_cpu_claim(job_id, snapshot.to_dict() or {}):
+                return False
             if current_status not in _MUTABLE_PROGRESS_STATUSES:
                 logger.info(
                     "job_progress_update_skipped job_id=%s current_status=%s",
@@ -204,7 +221,7 @@ class JobStore:
         def _pass(transaction) -> bool:
             snapshot = job_ref.get(transaction=transaction)
             data = (snapshot.to_dict() or {}) if snapshot.exists else {}
-            if not snapshot.exists or data.get("status") == "cancelled":
+            if not snapshot.exists or data.get("status") == "cancelled" or stale_cpu_claim(job_id, data):
                 return False
             transaction.set(
                 job_ref,
@@ -259,6 +276,7 @@ class JobStore:
         worker_id: str,
         lease_seconds: float,
         max_attempts: int,
+        synthesis_role: Optional[str] = None,
     ) -> DispatchedJobClaim:
         """Take a queued (or lease-expired) dispatched job for one worker attempt.
 
@@ -276,6 +294,22 @@ class JobStore:
             if not snapshot.exists:
                 return DispatchedJobClaim("missing", {})
             data = snapshot.to_dict() or {}
+            if synthesis_role is None and data.get("engine") == "chimera":
+                return DispatchedJobClaim("wrong_route", data)
+            if synthesis_role is not None:
+                cpu = synthesis_role == "chimera"
+                try:
+                    spec = json.loads(data.get("synthesisSpecJson") or "{}")
+                    plan = spec.get("arguments", {}).get("_chimera")
+                except (TypeError, ValueError, AttributeError):
+                    return DispatchedJobClaim("wrong_route", data)
+                if (cpu != bool(plan) or (cpu and not isinstance(plan, dict))
+                        or (cpu and (plan != data.get("chimeraPlan")
+                                     or plan.get("pricingDigest") != data.get("pricingDigest")))
+                        or data.get("jobKind") != "synthesis"
+                        or cpu != (data.get("dispatchRoute") == "chimera")
+                        or cpu != (data.get("engine") == "chimera")):
+                    return DispatchedJobClaim("wrong_route", data)
             status = str(data.get("status") or "")
             if status not in _MUTABLE_PROGRESS_STATUSES:
                 return DispatchedJobClaim("finished", data)

@@ -14,6 +14,7 @@ import uuid
 from google.cloud import firestore
 from src.backend.firebase_app import get_firestore_client
 from src.backend.config import Settings
+from src.backend.job_store import cpu_claim, stale_cpu_claim
 from src.backend.billing_migration import FREE_TIER_MONTHLY_ALLOWANCE, ensure_billing_state_for_login
 from src.backend.billing_topup import (
     TopupPack,
@@ -155,8 +156,14 @@ def get_instrumental_charge_state(scope: Optional[str]) -> str:
 
 
 def canonical_render_choices_hash(choices: Mapping[str, Any]) -> str:
+    canonical = dict(choices)
+    if "chimera_plan" in canonical:
+        canonical["chimera_plan"] = {
+            key: value for key, value in canonical["chimera_plan"].items()
+            if key not in {"pricingDigest", "pricingVersion", "pricingUnitSeconds", "changes"}
+        }
     payload = json.dumps(
-        dict(choices), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -208,6 +215,9 @@ def create_synthesis_quote(
         "createdAt": now,
         "expiresAt": now + timedelta(seconds=DEFAULT_RESERVATION_TTL_SECONDS),
     }
+    if "chimera_plan" in render_choices:
+        payload.update(engine="chimera", publicChimera=estimate.get("public_chimera", {}), vocalPricingUnitSeconds=vocal["pricing_unit_seconds"],
+                       pricingDigest=render_choices["chimera_plan"]["pricingDigest"])
     get_firestore_client().collection("synthesis_quotes").document(quote_id).create(payload)
     return {"quote_id": quote_id, "render_choices_hash": render_hash, **payload}
 
@@ -270,7 +280,10 @@ def active_synthesis_quote_context(
         # tell a plain confirmation from a confirmation made after the user changed
         # something, such as the voice in the UI, and has to learn it by being
         # rejected.
-        "bound_render_choices": dict(quote.get("renderChoices") or {}),
+        "bound_render_choices": {
+            **{k: v for k, v in (quote.get("renderChoices") or {}).items() if k != "chimera_plan"},
+            **({"chimera": quote["publicChimera"]} if "publicChimera" in quote else {}),
+        },
         "ui_voicebank_at_quote": quote.get("uiVoicebankAtQuote"),
         "instruction": (
             "This quote was already presented to the user and covers only "
@@ -310,6 +323,7 @@ class SettleCreditsResult:
 @dataclass(frozen=True)
 class CompleteJobAndSettleCreditsResult:
     status: Literal[
+        "stale_claim",
         "cancelled",
         "completed_and_settled",
         "already_completed_and_settled",
@@ -435,7 +449,7 @@ def estimate_credits(duration_seconds: float) -> int:
 
 
 def _settled_synthesis_breakdown(
-    duration_seconds: float, *, include_instrumentals: bool
+    duration_seconds: float, *, include_instrumentals: bool, unit: int = VOCAL_CREDIT_DURATION_SECONDS
 ) -> SynthesisCreditBreakdown:
     """Price a settled take while tolerating a missing generated duration.
 
@@ -447,6 +461,7 @@ def _settled_synthesis_breakdown(
         return calculate_synthesis_credit_breakdown(
             duration_seconds=duration_seconds,
             include_instrumentals=include_instrumentals,
+            vocal_pricing_unit_seconds=unit,
         )
     except ValueError:
         return SynthesisCreditBreakdown(
@@ -758,6 +773,13 @@ def reserve_credits(
                 or tuple(quote_data.get("billingComponents") or ["vocal"]) != requested_components
             ):
                 return ReserveCreditsResult(status="infra_error", estimated_credits=estimated_credits)
+            if quote_data.get("engine") == "chimera":
+                from src.chimera.catalog import unit, enabled
+                if (not enabled() or quote_data.get("vocalPricingUnitSeconds") != unit()
+                        or (pricing_unit_seconds is not None and pricing_unit_seconds != unit())
+                        or not quote_data.get("pricingDigest")
+                        or quote_data["pricingDigest"] != quote_data.get("renderChoices", {}).get("chimera_plan", {}).get("pricingDigest")):
+                    return ReserveCreditsResult(status="refused", estimated_credits=estimated_credits)
             quote_status = str(quote_data.get("status") or "")
             quote_expires_at = quote_data.get("expiresAt")
             if isinstance(quote_expires_at, datetime) and quote_expires_at <= datetime.now(timezone.utc):
@@ -899,6 +921,9 @@ def reserve_credits(
             billable_duration_seconds=billable_duration_seconds,
             billing_reference_job_id=billing_reference_job_id,
         )
+        if quote_id and quote_data.get("engine") == "chimera":
+            metadata_fields.update(engine="chimera", pricingUnitSeconds=quote_data["vocalPricingUnitSeconds"],
+                                   pricingVersion=quote_data["pricingVersion"], pricingDigest=quote_data["pricingDigest"])
         transaction.set(res_ref, _reservation_doc(
             job_id=job_id,
             uid=uid,
@@ -1013,6 +1038,7 @@ class ReservationItem:
     job_kind: Optional[str] = None
     pricing: Optional[str] = None
     pricing_unit_seconds: Optional[int] = None
+    vocal_price: Optional[dict] = None
     billable_duration_seconds: Optional[float] = None
     instrumental_charge_scope_value: Optional[str] = None
 
@@ -1132,6 +1158,8 @@ def reserve_credits_for_items(
                 pricing_unit_seconds=item.pricing_unit_seconds,
                 billable_duration_seconds=item.billable_duration_seconds,
             )
+            if item.vocal_price:
+                metadata_fields.update(item.vocal_price)
             if parent_job_id:
                 metadata_fields["parentJobId"] = parent_job_id
             components: Dict[str, Any] = {}
@@ -1626,8 +1654,27 @@ def settle_credits_and_complete_job(
         components = res_data.get("components")
         components = dict(components) if isinstance(components, dict) else {}
         includes_instrumental = "instrumental" in components
+        job = job_snapshot.to_dict() or {}
+        if stale_cpu_claim(job_id, job):
+            return CompleteJobAndSettleCreditsResult(status="stale_claim", actual_credits=0, overdrafted=False)
+        rate = VOCAL_CREDIT_DURATION_SECONDS
+        if res_data.get("engine") == "chimera" or job.get("engine") == "chimera":
+            rate = res_data.get("pricingUnitSeconds")
+            plan = job.get("chimeraPlan") or {}
+            if (type(rate) is not int or rate <= 0 or not res_data.get("pricingDigest")
+                    or not res_data.get("pricingVersion") or res_data.get("sessionId") != session_id
+                    or not math.isfinite(actual_duration_seconds) or actual_duration_seconds <= 0
+                    or (plan.get("plan") or {}).get("render_frames") != round(actual_duration_seconds * 48000) + 48000
+                    or any(job.get(key) != plan.get(key) for key in
+                           ("engine", "pricingUnitSeconds", "pricingVersion", "pricingDigest"))
+                    or res_data.get("userId") != uid or job.get("userId") != uid
+                    or job.get("sessionId") != session_id
+                    or any(job.get(key) != res_data.get(key) for key in
+                           ("engine","pricingUnitSeconds","pricingVersion","pricingDigest"))):
+                return CompleteJobAndSettleCreditsResult(
+                    status="reconciliation_required", actual_credits=0, overdrafted=False)
         actual_breakdown = _settled_synthesis_breakdown(
-            actual_duration_seconds, include_instrumentals=includes_instrumental
+            actual_duration_seconds, include_instrumentals=includes_instrumental, unit=rate
         )
         actual_credits_for_job = actual_breakdown.total_credits
         instrumental_component = components.get("instrumental")
@@ -1769,6 +1816,9 @@ def settle_credits_and_complete_job(
                     job_kind=res_data.get("jobKind"), score_id=res_data.get("scoreId"),
                     score_version_no=res_data.get("scoreVersionNo"),
                 ),
+                **({"pricingUnitSeconds": rate, "engine": "chimera",
+                    "pricingVersion": res_data["pricingVersion"], "pricingDigest": res_data["pricingDigest"]}
+                   if res_data.get("engine") == "chimera" else {}),
                 "amount": -actual_credits_for_job,
                 "reservedDelta": -estimated_credits,
                 "reservedAfter": accounting.new_reserved,
@@ -1807,7 +1857,8 @@ def settle_credits_and_complete_job(
                     "total_credits": actual_credits_for_job,
                 },
                 "quote_id": res_data.get("quoteId"),
-                "pricing_version": SYNTHESIS_PRICING_VERSION,
+                "pricing_version": res_data.get("pricingVersion", SYNTHESIS_PRICING_VERSION),
+                **({"vocal_pricing_unit_seconds": rate} if res_data.get("engine") == "chimera" else {}),
             },
             "updatedAt": now,
         }
@@ -2083,6 +2134,10 @@ def release_credits(
 
     @firestore.transactional
     def _transactional_release(transaction):
+        if cpu_claim.get() is not None:
+            job = job_ref.get(transaction=transaction).to_dict() or {}
+            if job.get("status") != "cancelled" and stale_cpu_claim(job_id, job):
+                return ReleaseCreditsResult(status="refused", reason="stale_claim")
         if guard is not None:
             refusal = guard.read(transaction)
             if refusal is not None:

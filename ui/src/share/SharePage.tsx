@@ -309,6 +309,7 @@ function SharedSong({ data }: { data: SharePageData }) {
         audioUrl: row.audio_url,
         sourceJobId: row.key,
         durationSeconds: row.duration_seconds ?? null,
+        scoreZeroSeconds: row.score_zero_seconds,
         mode: row.mode,
         muted: !row.on,
         solo: false,

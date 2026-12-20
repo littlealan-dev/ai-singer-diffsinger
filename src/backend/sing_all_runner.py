@@ -87,6 +87,8 @@ class SingAllRunner:
             settings = getattr(self.orchestrator, "_settings", None)
             render_transport = (getattr(settings, "sing_all_singing_transport", "dispatch")
                                 == "render_job")
+            if any(item.get("engine") == "chimera" for item in job.get("items", [])):
+                render_transport = False
             if job.get("status") not in ACTIVE_JOB_STATUSES:
                 if render_transport:
                     await self._clear_render_slot(job_id)
@@ -553,7 +555,13 @@ class SingAllRunner:
         }
         if item["mode"] == "solfege":
             args["solfege_pronunciation_patch"] = True
-        args = await self.orchestrator._normalize_synthesize_voice_color(args)
+        if item.get("engine") == "chimera":
+            if (selection != item["lyricSelection"] or item["chimeraPlan"]["singer"] != row["voice"]
+                    or item["mode"] != "lyrics" or defer_dispatch):
+                raise ValueError("CHIMERA take changed")
+            args["_chimera"] = item["chimeraPlan"]
+        else:
+            args = await self.orchestrator._normalize_synthesize_voice_color(args)
         await self.orchestrator._start_synthesis_job(
             job["sessionId"], snapshot["current_score"]["score"], args,
             user_id=job["uid"], user_email="", billing_components=["vocal"],

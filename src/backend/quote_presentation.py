@@ -343,7 +343,7 @@ def _cell(text: Any) -> str:
     return " ".join(str(text).split()).replace("|", "\\|")
 
 
-def render_quote_presentation(presentation: Dict[str, Any]) -> str:
+def render_quote_presentation(presentation: Dict[str, Any], quote: Optional[Dict[str, Any]] = None) -> str:
     """The chat text for a checked presentation: intro, the quote table, notes, closing."""
     rows = []
     for row_name, value_field in _ROWS:
@@ -354,6 +354,17 @@ def render_quote_presentation(presentation: Dict[str, Any]) -> str:
         if row_name == "instrumental_credits" and str(row.get("note") or "").strip():
             value = f"{value} ({row['note'].strip()})"
         rows.append(f"| {_cell(row.get('label'))} | {_cell(value)} |")
+    native = (quote or {}).get("native_summary")
+    if native:
+        controls = native["controls"]
+        rows.append(f"| Vocal rate | {native['pricingUnitSeconds']} s per credit |")
+        rows.append(f"| Pitch | {native['pitch_policy']}, {native['shift']:+d} semitones, "
+                    f"{native['outside']} notes outside template |")
+        rows.append(f"| Vibrato | {controls['vibrato']} cents, background {controls['vibratoDepth']} cents |")
+        for key, (before, after) in native["changes"].items():
+            rows.append(f"| {_cell(key)} | {before} → {after} |")
+        if not controls["voiced"]:
+            rows.append("| Voicing | Off, fold vibration suppressed |")
     table = ["| Attribute | Value |", "| --- | --- |", *rows]
     paragraphs = [str(presentation.get("intro") or "").strip(), "\n".join(table)]
     for key in ("estimate_note", "takes_removed_note", "closing"):

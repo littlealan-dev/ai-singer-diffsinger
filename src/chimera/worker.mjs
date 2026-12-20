@@ -1,0 +1,65 @@
+// Thin, one-shot host for the pinned Rust/WASM wrapper.
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { lyricsToSyllables } from "./lyrics.mjs";
+export async function createSinger(wasmBytes) {
+  const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+  const x = instance.exports;
+  const enc = new TextEncoder(), dec = new TextDecoder();
+  const call = (fn, args = {}) => {
+    const bytes = enc.encode(JSON.stringify({ fn, ...args }));
+    const p = x.sw_alloc(bytes.length);
+    new Uint8Array(x.memory.buffer, p, bytes.length).set(bytes);
+    x.sw_call(p, bytes.length);
+    x.sw_free(p, bytes.length);
+    return JSON.parse(dec.decode(new Uint8Array(x.memory.buffer, x.sw_result_ptr(), x.sw_result_len())));
+  };
+  const render = (n) => {
+    const p = x.sw_render(n);
+    const m = x.sw_rendered();
+    return p ? new Float32Array(x.memory.buffer, p, m).slice() : new Float32Array(0);
+  };
+  return { call, render };
+}
+
+async function main() {
+  const [wasm, output] = process.argv.slice(2);
+  const api = await createSinger(readFileSync(wasm));
+  if (output === "--catalog") {
+    return { ...api.call("version"), articulators: api.call("articulators"), node: process.version };
+  }
+  const { projection, controls, expected, limit } = JSON.parse(readFileSync(0, "utf8"));
+  const { body, vibrato, articHold, articOffsets, ...source } = controls;
+  const { notes, language } = projection;
+  const { syls, words, warnings, breathAfter } = lyricsToSyllables(notes, language, api, body);
+  if (warnings.length) throw Error(warnings.slice(0, 3).join(" / "));
+  const song = {
+    sampleRate: 48000, body, vibrato, source, articHold, articOffsets, tail: 0.6,
+    notes: notes.map(({ t, dur, midi }, i) => {
+      const syl = syls[i];
+      if (!syl || !syl.nucleus) throw Error("Missing lyric nucleus");
+      syl.phraseEnd = !notes[i+1] || notes[i+1].t > t+dur+0.001 || breathAfter.has(i);
+      return { t: t+0.4, dur, midi, syl };
+    }),
+  };
+  const plan = api.call("prepare", {song});
+  if (plan.error) throw Error(plan.error);
+  if (Object.values(plan.skipped).some(x => x.length)) throw Error("Unmapped IPA in selected lyrics");
+  if (plan.earliest < -1e-6) throw Error("Pickup exceeds available lead");
+  if (!plan.samples || plan.samples > (limit+1)*48000) throw Error("Invalid planned duration");
+  const hash = createHash("sha256").update(JSON.stringify([song, words, plan])).digest("hex");
+  if (output) {
+    if (hash !== expected) throw Error("Plan changed");
+    writeFileSync(output, "", {flag:"wx"});
+    for (let i=0; i < plan.samples;) {
+      const block = api.render(Math.min(32768,plan.samples-i));
+      if (!block.length || i+block.length>plan.samples) throw Error("Incomplete renderer output");
+      appendFileSync(output, Buffer.from(block.buffer));
+      i+=block.length;
+    }
+  }
+  return { hash, render_frames: plan.samples, segments: plan.segments.length,
+           phrases: plan.phrases, gestures: plan.gestures };
+}
+try { process.stdout.write(JSON.stringify(await main())); }
+catch (error) { process.stdout.write(JSON.stringify({error:String(error.message).slice(0,400)})); }

@@ -169,6 +169,9 @@ async def _midi(job: dict, snapshot: dict, orchestrator: Any, *,
 
 
 def _credit_file(voice: str, voice_name: str) -> tuple[str, bytes]:
+    if voicebank_cache.get_manifest_voicebank_metadata(voice).get("engine") == "chimera":
+        from src.chimera.catalog import ROOT
+        return "CHIMERA.txt", (ROOT / "CHIMERA-LICENSE").read_bytes()
     root = voicebank_cache._local_voicebanks_root()
     voice_dir = (root / voice).resolve()
     if not voice_dir.is_relative_to(root.resolve()) or "/" in voice or "\\" in voice:
@@ -283,6 +286,31 @@ async def _write_mix(mix: PlannedMix, vocals: list[Stem], instruments: np.ndarra
     return stats
 
 
+def score_origin(job: dict) -> float:
+    return float((job.get("audioTrack") or {}).get("score_zero_seconds") or 0)
+
+
+def align_audio(audio: np.ndarray, rate: int, delay: float) -> np.ndarray:
+    frames = round(delay * rate)
+    return np.pad(audio, [(frames, 0)] + [(0, 0)] * (audio.ndim - 1)) if frames else audio
+
+
+def aligned_wav(original: bytes, delay: float) -> bytes:
+    if not delay:
+        return original
+    import io
+    import soundfile as sf
+    with sf.SoundFile(io.BytesIO(original)) as source:
+        buf = io.BytesIO()
+        data = align_audio(source.read(dtype="float32"), source.samplerate, delay)
+        sf.write(buf, data, source.samplerate, format="WAV", subtype=source.subtype)
+        return buf.getvalue()
+
+
+def timing_note(origin: float) -> bytes:
+    return f"Audio score zero is at {origin:g} s. Start the source MIDI there.\n".encode() if origin else b""
+
+
 async def _decode_take(path: Path, rate: int | None) -> tuple[np.ndarray, int]:
     audio, source_rate = await asyncio.to_thread(_read_wav, path)
     target_rate = rate if rate is not None else source_rate
@@ -322,14 +350,22 @@ async def run_package(job_id: str, orchestrator: Any) -> None:
             work_dir = Path(tmp)
             records: list[tuple[dict, dict, bytes, Stem]] = []
             rate: int | None = None
+            children = {}
             for item in takes:
-                child = await asyncio.to_thread(orchestrator._job_store.get_job, item["childJobId"])
+                children[item["childJobId"]] = await asyncio.to_thread(
+                    orchestrator._job_store.get_job, item["childJobId"])
+            origin = max(score_origin(child or {}) for child in children.values())
+            for item in takes:
+                child = children[item["childJobId"]]
                 if not child:
                     raise ValueError("missing_wav")
                 child = {**child, "jobId": item["childJobId"]}
                 error_code = "missing_wav"
                 local, original = await _take_wav(child, job, orchestrator, work_dir)
                 audio, rate = await _decode_take(local, rate)
+                delay = origin - score_origin(child)
+                original = await asyncio.to_thread(aligned_wav, original, delay)
+                audio = align_audio(audio, rate, delay)
                 row = rows.get(str(item.get("rowId"))) or {}
                 records.append((item, row, original, Stem(str(row.get("name") or item["rowId"]), audio)))
             assert rate is not None
@@ -339,6 +375,8 @@ async def run_package(job_id: str, orchestrator: Any) -> None:
                 error_code = "render_failed"
                 instruments = await asyncio.to_thread(
                     render_instruments, midi, Path(settings.sing_all_soundfont_path), rate, sounds)
+            if instruments is not None:
+                instruments = align_audio(instruments, rate, origin)
             refs = [TakeRef(str(row.get("partId") or item["rowId"]),
                             str(row.get("name") or item["rowId"]), item["mode"])
                     for item, row, _, _ in records]
@@ -383,7 +421,7 @@ async def run_package(job_id: str, orchestrator: Any) -> None:
                 bool(choices.get("repeats")), [take for take, _ in archive_takes])
             zip_file = work_dir / "package.zip"
             files = await asyncio.to_thread(
-                _write_archive, zip_file, title, readme, archive_takes, mix_outputs, midi)
+                _write_archive, zip_file, title, readme + timing_note(origin), archive_takes, mix_outputs, midi)
             error_code = "upload_failed"
             for mix, output in mix_outputs:
                 path = f"{base}/mixes/{mix.file_name}"

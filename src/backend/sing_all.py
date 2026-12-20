@@ -118,9 +118,13 @@ def open_sing_all_result(
     }
 
 
-def choices_hash(choices: Mapping[str, Any], style: Mapping[str, Any] | None) -> str:
+def choices_hash(choices: Mapping[str, Any], style: Mapping[str, Any] | None,
+                 items: Sequence[Mapping[str, Any]] = ()) -> str:
     """Bind the quoted work and its controls to the eventual Sing it request."""
     payload = {"choices": choices, "style": style or {}}
+    native = {item["itemId"]: item["chimeraPlan"] for item in items if item.get("engine") == "chimera"}
+    if native:
+        payload["native"] = native
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -224,6 +228,7 @@ def retry_quote(original: Mapping[str, Any], items: Sequence[Mapping[str, Any]])
         "takes": [{"rowId": item["rowId"], "name": str(rows.get(item["rowId"], {}).get("name") or ""),
                    "mode": item["mode"],
                    "voiceName": str(rows.get(item["rowId"], {}).get("voiceName") or ""),
+                   **({"unitSeconds": item["unitSeconds"]} if item.get("engine") else {}),
                    "credits": int(item["creditsReserved"])}
                   for item in items if item["type"] == "take" and not item.get("carried")],
         "instrumentals": sum(int(item["creditsReserved"]) for item in items
@@ -534,6 +539,13 @@ def quote_lines(items: Sequence[Mapping[str, Any]], *,
         "takes": len(takes), "secondsEach": duration_seconds,
         "credits": sum(int(item["creditsReserved"]) for item in takes),
     }]
+    if any(t.get("engine") == "chimera" for t in takes):
+        lines[0]["rates"] = [
+            {"rowId":t["rowId"], "mode":t["mode"], "engine":t.get("engine","diffsinger"),
+             "unit":t["unitSeconds"],"credits":t["creditsReserved"],
+             "shift":(t.get("chimeraPlan") or {}).get("shift")}
+            for t in takes
+        ]
     if split:
         lines.append({"kind": "preparing", "credits": 0})
     if instrumental is not None:
@@ -606,6 +618,12 @@ def style_changes(
         bank = voicebanks[row["voice"]]
         defaults = bank.get("synthesis_control_defaults") or {}
         current = controls[row_id]
+        if bank.get("engine") == "chimera":
+            from src.chimera.catalog import resolve_controls
+            _, edits = resolve_controls(bank, current.get("chimera", {}).get("controls", {}))
+            if edits:
+                changes[row_id] = {"native": {k: f"{a} → {b}" for k,(a,b) in edits.items()}}
+            continue
         delta: dict[str, Any] = {}
         color = current.get("voiceColor")
         if color != bank.get("default_voice_color") and color is not None:
@@ -843,6 +861,11 @@ def decide(
                      and now - latest > timedelta(minutes=20)
                      and any(item["type"] == "take" and item.get("status")
                              in {"queued", "running"} for item in items))
+        if stuck and stage == "singing" and any(i.get("engine") == "chimera" for i in items):
+            # Do not release a healthy sibling's hold during a slow CPU attempt.
+            if any(c.get("status") == "running" and isinstance(c.get("leaseExpiresAt"), datetime)
+                   and c["leaseExpiresAt"] > now for c in children.values()):
+                return {}, []
         if stuck:
             actions = []
             for item in items:

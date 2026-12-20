@@ -141,7 +141,8 @@ def add_share_routes(
                     "key", "mode", "label", "verse_number", "duration_seconds",
                     "voice_name", "muted", "solo", "volume"
                 )
-            } | {"audio_url": f"{base}/audio?{urlencode({'track': vocal['key']})}"})
+            } | ({"score_zero_seconds": vocal["score_zero_seconds"]} if vocal.get("score_zero_seconds") else {})
+            | {"audio_url": f"{base}/audio?{urlencode({'track': vocal['key']})}"})
         summary = state.score_summary if isinstance(state.score_summary, dict) else {}
         performance = summary.get("performance_midi")
         performance = performance if isinstance(performance, dict) else {}

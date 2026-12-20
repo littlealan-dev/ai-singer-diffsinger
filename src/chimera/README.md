@@ -1,0 +1,47 @@
+# SightSinger CHIMERA internal pilot
+
+The Phase 0 and 1 adapter supports one development singer, `chimera_female_rehearsal`. It uses a female body, written pitches by default, an optional Tenor octave fit, and both vibrato depths at zero. German and Ecclesiastical Latin use the SIG-247 rule readers. Spanish is exercised through a temporary test manifest. The readers have not had native-speaker sign-off.
+
+The [SIG-247 evaluation](https://github.com/littlealan-dev/ai-singer-diffsinger/tree/00fc331084b9215268c7524f5e82c762d7da9db3/scripts/eval/sig247_chimera) supplied the SightSinger wrapper, JS reader and host conventions. Cargo pins the unmodified [CHIMERA engine](https://github.com/jamesondh/chimera-vocal-synth/tree/ee2eb0281ac72d1f1dda711ede810908f28b05dc) under the [MIT license](CHIMERA-LICENSE). The evaluation's named styles are excluded.
+
+## Reproduce locally
+
+Use the project Python environment, Node 25.2.1, Rust 1.100.1, the wasm32-unknown-unknown target and FFmpeg. From the repository root run
+
+```sh
+rustup target add wasm32-unknown-unknown
+sh src/chimera/build.sh
+APP_ENV=test LLM_PROVIDER=none KEEP_TEST_OUTPUT=0 python -m pytest -q tests/test_chimera.py tests/test_chimera_api.py
+python scripts/test_chimera_local.py
+```
+
+The locked build prints a release manifest. Pass `--offline` when Cargo has the pinned dependencies cached. The final command needs Java 21 and the cached Firestore emulator 1.21.0. It starts its own emulator on a free loopback port using a unique demo project and tears it down on exit. The HTTP worker binds a second free local port. Chat fixtures use scripted responses.
+
+## Internal configuration
+
+Set these variables before starting the API and catalog readers. Restart readers after changes. The production manifest has no CHIMERA singer.
+
+| Setting | Meaning |
+| --- | --- |
+| `APP_ENV` | Use `test`, `local`, `dev` or `development`. |
+| `CHIMERA_ENABLED=true` | Enable discovery after checking the compiled engine and all 17 articulator limits and resting values. |
+| `CHIMERA_VOCAL_CREDIT_DURATION_SECONDS` | Required positive integer. Tests use 60. No launch price has been chosen. DiffSinger keeps 30. |
+| `CHIMERA_SING_ALL_ENABLED=true` | Separately enables Sing All with `SING_ALL_SINGING_TRANSPORT=dispatch`. Select a prepared single line with an already loaded lyric selection. |
+| `CHIMERA_WORKER_URL` | Dedicated destination when using the backend's HTTP or Cloud Tasks transport. Keep this distinct from both GPU destinations. |
+| `CHIMERA_TASKS_QUEUE`, `CHIMERA_WORKER_AUDIENCE` | Dedicated queue for Cloud Tasks and optional audience override. The worker uses existing synthesis caller authentication. |
+| `SYNTHESIS_WORKER_ROLE=chimera` | CPU worker only. Enable the synthesis handler, use Firestore sessions and configure the same HTTP token on both sides for a local rehearsal. The role disables GPU MCP. |
+
+`Dockerfile.chimera` has `planner` and `worker` targets using one compiled bundle. It is an internal image recipe. A separate HTTP worker also needs the existing synthesis dispatch settings. Keep production admission off. Disable discovery and new reservations first when rolling back. Drain accepted jobs with the matching runtime.
+
+## Execution and evidence
+
+The API projects the accepted score and dry-plans each request before quoting. Relative changes can reference an owned completed take on the same score version. The server binds controls, reader, engine, projection, and a separate price digest. Confirmation reruns validation. A worker verifies the stored score and projection, renders dry mono 48 kHz PCM and encodes locally. The 400 ms pickup and 600 ms release stay in the file and are excluded from vocal billing. Each take settles at its reserved unit.
+
+Both fitted reference clips reproduced the expected normalized WAV hashes. The following single-run measurements used written pitch, one fresh Node process per operation and the runtime files in an empty temporary directory. CPU seconds are normalized to one minute of output including padding. RSS is the largest child process observed so far on the local Mac.
+
+| Fixture | Frames | Plan | First block | Render wall | CPU s/min | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| German | 459429 | 89 ms | 266 ms | 2.95 s | 18.0 | 68.6 MiB |
+| Ecclesiastical Latin | 528000 | 81 ms | 267 ms | 3.16 s | 17.5 | 71.2 MiB |
+
+The clips are short. These measurements do not establish full-score capacity or pronunciation quality. Local tests cover authenticated HTTP delivery, a duplicate, stop during render, credit release, stale claims, a change of rate and mixed-rate exports. The four-part routing test uses mock dispatchers. Browser playback, the Docker build, real GPU delivery and private cloud infrastructure require separate verification.

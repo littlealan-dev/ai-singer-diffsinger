@@ -32,7 +32,7 @@ def enabled_voicebanks(manifest_path: Path) -> list[tuple[str, str]]:
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     entries = []
     for entry in data["voicebanks"]:
-        if entry.get("enabled") is not True:
+        if entry.get("enabled") is not True or entry.get("engine") == "chimera":
             continue
         voicebank_id = entry.get("id")
         archive_object = entry.get("storage_object")

@@ -263,6 +263,10 @@ class Settings:
     # Synthesis jobs: the same modes and worker contract as line preparation,
     # served by the GPU worker at POST /internal/synthesis-jobs/{job_id}.
     synthesis_dispatch_mode: str = "inline"
+    synthesis_worker_role: str = ""
+    chimera_worker_url: str = ""
+    chimera_worker_audience: str = ""
+    chimera_tasks_queue: str = ""
     synthesis_worker_url: str = ""
     synthesis_worker_enabled: bool = False
     synthesis_worker_token: str = ""
@@ -470,7 +474,7 @@ class Settings:
         mcp_gpu_device = os.getenv("MCP_GPU_DEVICE", "cpu")
         mcp_timeout_seconds = _env_float("MCP_TIMEOUT_SECONDS", 60.0)
         mcp_gpu_timeout_seconds = _env_float("MCP_GPU_TIMEOUT_SECONDS", 300.0)
-        mcp_gpu_enabled = _env_bool("MCP_GPU_ENABLED", True)
+        mcp_gpu_enabled = os.getenv("SYNTHESIS_WORKER_ROLE") != "chimera" and _env_bool("MCP_GPU_ENABLED", True)
         (
             preprocess_dispatch_mode,
             preprocess_worker_url,
@@ -758,6 +762,10 @@ class Settings:
                 15.0, _env_float("PREPROCESS_JOB_LEASE_SECONDS", 90.0)
             ),
             synthesis_dispatch_mode=synthesis_dispatch_mode,
+            synthesis_worker_role=os.getenv("SYNTHESIS_WORKER_ROLE", ""),
+            chimera_worker_url=os.getenv("CHIMERA_WORKER_URL", "").strip().rstrip("/"),
+            chimera_worker_audience=os.getenv("CHIMERA_WORKER_AUDIENCE", "").strip(),
+            chimera_tasks_queue=os.getenv("CHIMERA_TASKS_QUEUE", "").strip(),
             synthesis_worker_url=synthesis_worker_url,
             synthesis_worker_enabled=synthesis_worker_enabled,
             synthesis_worker_token=os.getenv("SYNTHESIS_WORKER_TOKEN", "").strip(),

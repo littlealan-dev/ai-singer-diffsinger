@@ -124,6 +124,20 @@ def job_route(settings: Settings, kind: str) -> JobRoute:
     raise ValueError(f"Unknown job kind: {kind}")
 
 
+def chimera_route(settings: Settings) -> Optional[JobRoute]:
+    """A CPU child uses the same transport and caller, with an independent destination."""
+    route = job_route(settings, SYNTHESIS_JOB_KIND)
+    url = getattr(settings, "chimera_worker_url", "")
+    queue = getattr(settings, "chimera_tasks_queue", "")
+    if route.mode != "inline" and (not url or url in {route.worker_url, getattr(settings, "synthesis_premium_worker_url", "")}):
+        return None
+    if route.mode == "cloud_tasks" and (not queue or queue in {route.tasks_queue, getattr(settings, "synthesis_premium_tasks_queue", "")}):
+        return None
+    return replace(route, variant="chimera", worker_url=url,
+                   audience=getattr(settings, "chimera_worker_audience", "") or url,
+                   tasks_queue=queue)
+
+
 def premium_synthesis_route(settings: Settings) -> Optional[JobRoute]:
     """Return the route to the premium synthesis worker, or None when routing is off.
 

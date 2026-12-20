@@ -106,6 +106,17 @@ def _load_voicebank_manifest_for_path(manifest_path: str) -> Dict[str, Any]:
             raise ValueError(f"Voicebank manifest entry missing id: {path}")
         if not isinstance(enabled, bool):
             raise ValueError(f"Voicebank manifest entry {voicebank_id} missing boolean enabled flag")
+        engine = entry.get("engine", "diffsinger")
+        if engine == "chimera":
+            from src.chimera.catalog import validate_profile
+            if voicebank_id in seen:
+                raise ValueError(f"Duplicate voicebank id in manifest: {voicebank_id}")
+            validate_profile(entry)
+            seen.add(voicebank_id)
+            normalized.append(dict(entry))
+            continue
+        if engine != "diffsinger" or {"body", "fit_template", "synthesis_control_limits"} & entry.keys():
+            raise ValueError(f"Invalid singer engine or fields for {voicebank_id}")
         pitch_expression = entry.get("pitch_expression", 1.0)
         if (
             isinstance(pitch_expression, bool)
@@ -419,11 +430,12 @@ def get_manifest_voicebank_metadata(voicebank_id: str) -> Dict[str, Any]:
 
 def get_enabled_manifest_voicebanks() -> List[Dict[str, Any]]:
     """Return manifest entries that are enabled for the active environment."""
+    from src.chimera.catalog import enabled
     manifest_path = str(_voicebank_manifest_path().resolve())
     return [
         dict(entry)
         for entry in _load_voicebank_manifest_for_path(manifest_path)["voicebanks"]
-        if entry.get("enabled") is True
+        if entry.get("enabled") is True and (entry.get("engine") != "chimera" or enabled())
     ]
 
 
@@ -726,6 +738,8 @@ def _check_voicebank_id(voicebank_id: str) -> None:
         raise ValueError("voicebank is required.")
     if "/" in voicebank_id or "\\" in voicebank_id:
         raise ValueError("voicebank must be an ID (directory name).")
+    if get_manifest_voicebank_metadata(voicebank_id).get("engine") == "chimera":
+        raise FileNotFoundError("CHIMERA singers have no DiffSinger models or dictionaries")
     manifest_ids = _load_manifest_voicebank_ids()
     if manifest_ids and voicebank_id not in manifest_ids:
         raise FileNotFoundError(f"Voicebank not declared in manifest: {voicebank_id}")
@@ -782,7 +796,7 @@ def _list_voicebank_ids_local() -> List[str]:
     if not root.exists():
         return []
     manifest_entries = get_enabled_manifest_voicebanks()
-    manifest_ids = [str(entry["id"]) for entry in manifest_entries if isinstance(entry.get("id"), str)]
+    manifest_ids = [str(entry["id"]) for entry in manifest_entries if isinstance(entry.get("id"), str) and entry.get("engine") != "chimera"]
     if manifest_ids:
         ids = []
         for voicebank_id in manifest_ids:
@@ -803,7 +817,7 @@ def _list_voicebank_ids_gcs() -> List[str]:
         [
             str(entry["id"])
             for entry in get_enabled_manifest_voicebanks()
-            if isinstance(entry.get("id"), str)
+            if entry.get("engine") != "chimera" and isinstance(entry.get("id"), str)
         ]
     )
 
@@ -835,7 +849,7 @@ def missing_baked_voicebanks(manifest_path: Path, baked_root: Path) -> List[str]
     return [
         str(entry["id"])
         for entry in _load_voicebank_manifest_for_path(str(Path(manifest_path).resolve()))["voicebanks"]
-        if entry.get("enabled") is True and _baked_voicebank_root(baked_root, str(entry["id"])) is None
+        if entry.get("enabled") is True and entry.get("engine") != "chimera" and _baked_voicebank_root(baked_root, str(entry["id"])) is None
     ]
 
 

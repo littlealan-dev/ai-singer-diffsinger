@@ -257,6 +257,13 @@ def style_reply_schema(rows: Sequence[Mapping[str, Any]],
     row_properties: dict[str, Any] = {}
     for row in rows:
         voicebank = voicebanks_by_id[str(row["voice"])]
+        if voicebank.get("engine") == "chimera":
+            from src.chimera.catalog import schema
+            native = schema([voicebank])
+            native["properties"].pop("base_take_id")
+            row_properties[str(row["rowId"])] = {"type":"OBJECT", "required":["chimera"],
+                                                 "properties":{"chimera":native}}
+            continue
         colors = [str(item["name"]) for item in voicebank.get("voice_colors") or []
                   if isinstance(item, Mapping) and item.get("name")]
         controls = {
@@ -295,7 +302,13 @@ def check_style_reply(reply: Any, schema: Mapping[str, Any]) -> list[str]:
             continue
         for name, control in row_schema["properties"].items():
             value = row[name]
-            if name == "voiceColor":
+            if name == "chimera":
+                from src.chimera.catalog import validate
+                try:
+                    validate(value,control)
+                except ValueError:
+                    errors.append(f"{row_id}: invalid CHIMERA controls")
+            elif name == "voiceColor":
                 if value is not None and value not in control.get("enum", ()):
                     errors.append(f"{row_id}: invalid voiceColor")
             elif (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -435,6 +448,16 @@ async def style_judgment(
             "defaults": voicebanks_by_id[row["voice"]].get("synthesis_control_defaults") or {},
         } for row in rows],
     }
+    if any(voicebanks_by_id[row["voice"]].get("engine") == "chimera" for row in rows):
+        from src.chimera.catalog import CATALOG
+        request["engine_capabilities"] = {"chimera": CATALOG}
+        for item in request["rows"]:
+            bank = voicebanks_by_id[item["voicebank_id"]]
+            item["engine"] = bank.get("engine", "diffsinger")
+            item["limits"] = bank.get("synthesis_control_limits", {})
+            if item["engine"] == "chimera":
+                item["body"] = bank["body"]
+        prompt += "\nFor CHIMERA rows only, return chimera.controls with supported native fields. Omit unchanged controls. Preserve written pitch."
     key = input_hash(request, prompt, model)
     if cached and cached.get("inputHash") == key:
         return dict(cached)

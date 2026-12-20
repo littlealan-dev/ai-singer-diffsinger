@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 from uuid import uuid4
 
+from src.chimera import choir
+
 from google.api_core.exceptions import Aborted
 from google.cloud import firestore
 
@@ -87,6 +89,10 @@ class _JobReservationGuard:
                               if job.get("retryOf") else None)
 
     def read(self, transaction: Any) -> str | None:
+        for item in self._job["items"]:
+            if choir.is_native(item) and not item.get("carried"):
+                if not choir.enabled(sing_all=True) or item["unitSeconds"] != choir.unit():
+                    return "quote_changed"
         if self._job_ref.get(transaction=transaction).exists:
             return "sing_all_already_running"
         if self._original_ref is not None:
@@ -143,6 +149,7 @@ def create_job_with_reservations(
             billing_components=("instrumental",) if instrumental else ("vocal",),
             job_kind="sing_all_instrumental" if instrumental else "synthesis",
             pricing_unit_seconds=item.get("unitSeconds"),
+            vocal_price=choir.price_fields(item),
             billable_duration_seconds=item.get("estimatedSeconds"),
             instrumental_charge_scope_value=instrumental_scope if instrumental else None,
         ))

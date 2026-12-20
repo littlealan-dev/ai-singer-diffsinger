@@ -287,7 +287,7 @@ class TestVoicebankCache(unittest.TestCase):
         for environment in ("dev", "prod"):
             manifest_path = self.root_dir / "env" / f"voicebank_manifest.{environment}.json"
             manifest = _load_voicebank_manifest_for_path(str(manifest_path.resolve()))
-            enabled = [entry for entry in manifest["voicebanks"] if entry["enabled"]]
+            enabled = [entry for entry in manifest["voicebanks"] if entry["enabled"] and entry.get("engine") != "chimera"]
             self.assertEqual({entry["id"] for entry in enabled}, expected_ids)
             for entry in enabled:
                 self.assertEqual(

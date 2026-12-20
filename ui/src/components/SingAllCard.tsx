@@ -126,6 +126,7 @@ function rowNote(row: SingAllRow): string | null {
 }
 
 function styleLine(changes: SingAllControls): string {
+  if (changes.native) return Object.entries(changes.native).map(([k,v]) => k + " " + v).join(", ");
   const bits: string[] = [];
   if (changes.voiceColor) bits.push(changes.voiceColor);
   for (const name of ["airiness", "clarity", "gender", "intensity"] as const) {
@@ -556,6 +557,12 @@ function SingAllQuoteView({
                       {" "}
                       {formatDuration(line.secondsEach)} each
                       {q.options.mode === "both" ? ", on words and on do-re-mi" : ""}
+                      {line.rates?.map((r) => (
+                        <span key={r.rowId + r.mode} style={{display:"block"}}>
+                          {q.rows.find(row => row.rowId === r.rowId)?.name || r.rowId} · {r.mode} · {r.engine} · {r.unit} s/cr · {r.credits} cr
+                          {r.shift != null && " · " + r.shift + " semitones"}
+                        </span>
+                      ))}
                     </span>
                   </td>
                   <td className="sing-all-num">{line.credits} cr</td>
@@ -1083,7 +1090,7 @@ function RetryPanel({
   const start = async (quote: SingAllRetryQuote) => {
     setState({ kind: "quote", quote, changed: false, starting: true });
     try {
-      const retry = await startSingAllRetry(job.jobId, quote.total);
+      const retry = await startSingAllRetry(job.jobId, quote.total, quote.pricingDigest);
       if (!startedRetries.current.has(retry.jobId)) {
         startedRetries.current.add(retry.jobId);
         singAllRetryStart(quote.takes.length, retry.credits?.reserved ?? quote.total);
@@ -1149,7 +1156,7 @@ function RetryPanel({
                 {take.name}
                 {take.mode === "solfege" ? " (solfège)" : ""} · {take.voiceName}
               </td>
-              <td className="sing-all-num">{take.credits} cr</td>
+              <td className="sing-all-num">{take.credits} cr{take.unitSeconds ? " · " + take.unitSeconds + " s/cr" : ""}</td>
             </tr>
           ))}
           {quote.instrumentals > 0 && (

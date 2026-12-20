@@ -264,6 +264,7 @@ def list_voicebanks(search_path: Optional[Union[str, Path]] = None) -> List[Dict
                 "id": str(entry["id"]),
                 "name": str(entry.get("name") or entry["id"]),
                 "path": str(entry["id"]),
+                **({"engine": "chimera"} if entry.get("engine") == "chimera" else {}),
             }
             for entry in manifest_entries
             if isinstance(entry.get("id"), str) and entry.get("id")
@@ -361,6 +362,11 @@ def get_voicebank_info(voicebank: Union[str, Path]) -> Dict[str, Any]:
     path = Path(voicebank)
     if isinstance(voicebank, str) and not path.exists() and "/" not in voicebank and "\\" not in voicebank:
         manifest_entry = get_manifest_voicebank_metadata(voicebank)
+        if manifest_entry.get("engine") == "chimera":
+            from src.chimera.catalog import enabled
+            if not enabled() or not manifest_entry["enabled"]:
+                raise ValueError("CHIMERA singer unavailable")
+            return {**manifest_entry, "sample_rate": 48000}
         if manifest_entry:
             result = {
                 "name": manifest_entry.get("name") or voicebank,

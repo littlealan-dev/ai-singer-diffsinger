@@ -170,6 +170,8 @@ export type WorkspaceJob = ProgressResponse & {
 };
 
 export type WorkspaceVocal = {
+  score_zero_seconds?: number;
+  media_duration_seconds?: number;
   key: string;
   part_id?: string | null;
   part_index?: number | null;
@@ -227,6 +229,8 @@ export type SongWorkspace = {
 
 /** A shared Song as the public page gets it: no ids, paths or storage links. */
 export type ShareVocal = {
+  score_zero_seconds?: number;
+  media_duration_seconds?: number;
   key: string;
   mode: SingAllTakeMode;
   label: string;
@@ -438,6 +442,8 @@ export type ExportMixResponse = {
 };
 
 export type AudioTrackMetadata = {
+  score_zero_seconds?: number;
+  media_duration_seconds?: number;
   key?: string;
   label?: string;
   part_id?: string | null;
@@ -1384,12 +1390,14 @@ function parseServerSentEventBlock(block: string): { event: string; data: unknow
 export async function fetchSynthesisEstimate(
   sessionId: string,
   expandRepeats: boolean,
-  partId?: string | null
+  partId?: string | null,
+  voicebank?: string | null
 ): Promise<SynthesisCreditEstimate> {
   const params = new URLSearchParams({
     expand_repeats: String(expandRepeats),
   });
   if (partId) params.set("part_id", partId);
+  if (voicebank) params.set("voicebank", voicebank);
   const response = await request<{ synthesis_credit_estimate: SynthesisCreditEstimate }>(
     `/sessions/${sessionId}/synthesis-estimate?${params.toString()}`,
     { method: "GET" }
@@ -1497,7 +1505,7 @@ export type SingAllRow = SingAllRowChoice & {
 };
 
 export type SingAllLine =
-  | { kind: "singing"; parts: number; takes: number; secondsEach: number; credits: number }
+  | { kind: "singing"; parts: number; takes: number; secondsEach: number; credits: number; rates?: Array<{ rowId: string; mode: string; engine: string; unit: number; credits: number; shift?: number | null }> }
   | { kind: "preparing"; credits: number }
   | { kind: "instrumentals"; credits: number }
   | { kind: "total"; credits: number }
@@ -1510,6 +1518,7 @@ export type SingAllNote = {
 };
 
 export type SingAllControls = {
+  native?: Record<string, string>;
   voiceColor?: string | null;
   airiness?: number;
   clarity?: number;
@@ -1577,8 +1586,9 @@ export type SingAllDecision = {
 };
 
 export type SingAllRetryQuote = {
+  pricingDigest?: string;
   jobId: string;
-  takes: Array<{ rowId: string; name: string; mode: SingAllTakeMode; voiceName: string; credits: number }>;
+  takes: Array<{ rowId: string; name: string; mode: SingAllTakeMode; voiceName: string; credits: number; unitSeconds?: number }>;
   instrumentals: number;
   mixes: null | { files: number; credits: number; included: boolean };
   total: number;
@@ -1700,11 +1710,11 @@ export async function fetchSingAllRetryQuote(jobId: string): Promise<SingAllRetr
 }
 
 /** Start the retry; `total` is the mini quote's total the card showed. */
-export async function startSingAllRetry(jobId: string, total: number): Promise<SingAllProgress> {
+export async function startSingAllRetry(jobId: string, total: number, pricingDigest?: string): Promise<SingAllProgress> {
   return request(`/sing-all/jobs/${encodeURIComponent(jobId)}/retry`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ total }),
+    body: JSON.stringify({ total, pricingDigest }),
   });
 }
 

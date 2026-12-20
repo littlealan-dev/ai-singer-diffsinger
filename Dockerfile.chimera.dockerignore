@@ -1,0 +1,10 @@
+**
+!requirements.txt
+!env/
+env/*
+!env/voicebank_manifest.dev.json
+!src/
+!src/**
+**/__pycache__/
+**/*.pyc
+src/chimera/wrapper/target/

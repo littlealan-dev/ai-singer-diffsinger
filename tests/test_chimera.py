@@ -1,0 +1,491 @@
+"""No external services. WASM integration tests run after building the pinned wrapper."""
+
+import asyncio
+import hashlib
+import io
+import json
+import wave
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import numpy as np
+import pytest
+
+from src.api.voicebank_cache import (
+    get_enabled_manifest_voicebanks,
+    get_manifest_voicebank_metadata,
+)
+from src.backend import sing_all, sing_all_package
+from src.backend.orchestrator import Orchestrator
+from src.backend.premium_routing import PremiumSynthesisRouting
+from src.backend.synthesis_pricing import estimate_synthesis_credits
+from src.chimera import catalog, choir, engine
+
+SINGER = "chimera_female_rehearsal"
+VECTORS = json.loads(
+    Path(__file__).with_name("fixtures").joinpath("chimera_reference.json").read_text()
+)
+built = pytest.mark.skipif(
+    not catalog.WASM.exists(), reason="Build src/chimera/wrapper before the audio tests"
+)
+
+
+@pytest.fixture
+def singer(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("CHIMERA_ENABLED", "true")
+    monkeypatch.setenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", "60")
+    monkeypatch.delenv("VOICEBANK_MANIFEST_PATH", raising=False)
+    return get_manifest_voicebank_metadata(SINGER)
+
+
+def song(case):
+    beat = 0
+    notes = []
+    for midi, duration, lyric, syllabic in case["notes"]:
+        notes.append(
+            {
+                "offset_beats": beat,
+                "duration_beats": duration,
+                "pitch_midi": midi,
+                "lyric": lyric,
+                "syllabic": syllabic,
+            }
+        )
+        beat += duration
+    return {
+        "parts": [{"part_id": "P", "notes": notes}],
+        "tempos": [{"offset_beats": 0, "bpm": case["bpm"]}],
+    }
+
+
+def args(lang):
+    return {
+        "part_id": "P",
+        "voicebank": SINGER,
+        "language": lang,
+        "chimera": {"pitch_policy": "fit"},
+    }
+
+
+def test_shared_capabilities(singer):
+    from src.api.voicebank_cache import (
+        resolve_voicebank_path,
+        resolve_voicebank_text_path,
+    )
+    from src.backend.llm_prompt import build_prompt_bundle
+    from src.backend.sing_all_judgment import check_style_reply, style_reply_schema
+
+    profiles = [{**singer, "id": str(i)} for i in range(15)]
+    for count in (1, 15):
+        prompt = build_prompt_bundle(
+            [], True, voicebank_details=profiles[:count]
+        ).full_prompt_text
+        assert prompt.count("engine_capabilities=") == 1
+    assert (
+        "engine_capabilities="
+        not in build_prompt_bundle(
+            [], True, voicebank_details=profiles, role="preprocess"
+        ).full_prompt_text
+    )
+    rules = style_reply_schema([{"voice": SINGER, "rowId": "a"}], {SINGER: singer})
+    for field, ok in [
+        ({"brightness": 0.7}, True),
+        ({"body": {"female": 0}}, False),
+        ({"airiness": 0.5}, False),
+    ]:
+        reply = {"rows": {"a": {"chimera": {"controls": field}}}}
+        assert bool(check_style_reply(reply, rules)) != ok
+    for reader in (resolve_voicebank_path, resolve_voicebank_text_path):
+        with pytest.raises(FileNotFoundError):
+            reader(SINGER)
+
+
+def test_rates(monkeypatch, singer):
+    for secs, expected in [(1, 1), (30.001, 1), (60, 1), (60.001, 2), (120, 2)]:
+        e = estimate_synthesis_credits(
+            vocal_duration_seconds=secs,
+            vocal_pricing_unit_seconds=catalog.unit(),
+            vocal_part_id="P",
+            expand_repeats=False,
+            has_instrumental_parts=True,
+            instrumental_charge_required=True,
+            instrumental_charge_scope="score",
+        )
+        assert e.total_estimated_credits == expected + 1
+        assert e.to_dict()["vocal_part"]["pricing_unit_seconds"] == 60
+    for value in ["", "0", "-1", "true", "1.5"]:
+        monkeypatch.setenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", value)
+        assert not catalog.enabled()
+        with pytest.raises(ValueError):
+            catalog.unit()
+
+
+def test_controls(singer):
+    values, _ = catalog.resolve_controls(singer, {})
+    assert (
+        values["pressure"] == 9 and values["vibrato"] == 0 and len(catalog.ARTIC) == 17
+    )
+    for patch in [
+        {"pressure": False},
+        {"tension": -0.1},
+        {"style": "neutral"},
+        {"drift": 0},
+        {"f0": 200},
+        {"brightness": float("nan")},
+    ]:
+        with pytest.raises(ValueError):
+            catalog.validate({"controls": patch}, catalog.schema())
+    for patch in [
+        {"body": {"female": 0}},
+        {"articHold": {"jaw": 1}, "articOffsets": {"jaw": 0.1}},
+    ]:
+        with pytest.raises(ValueError):
+            catalog.resolve_controls(singer, patch)
+    assert (
+        catalog.resolve_controls(singer, {"voiced": False, "brightness": 0})[0][
+            "voiced"
+        ]
+        is False
+    )
+
+
+def test_projection():
+    score = song(VECTORS[0])
+    score["tempos"] = [{"offset_beats": 1, "bpm": 60}]
+    notes = score["parts"][0]["notes"]
+    notes[0].update(tie_type="start")
+    notes[1].update(tie_type="stop", lyric=None)
+    score["parts"][0]["notes"] = notes[:3]
+    projection = engine.project(score, args("de"), "tenor", "written", 300)
+    assert projection["notes"][0]["dur"] == 1.5
+    assert projection["notes"][0]["source_indices"] == [0, 1]
+    notes[2].update(offset_beats=1)
+    with pytest.raises(ValueError):
+        engine.project(score, args("de"), "tenor", "written", 300)
+
+
+@built
+def test_gated_discovery(singer, monkeypatch):
+    assert singer in get_enabled_manifest_voicebanks()
+    assert not choir.voices([singer])
+    monkeypatch.setenv("APP_ENV", "prod")
+    assert not catalog.enabled()
+    assert singer not in get_enabled_manifest_voicebanks()
+
+
+@built
+@pytest.mark.parametrize(
+    "case,frames,sha",
+    [
+        (
+            VECTORS[0],
+            459429,
+            "a5676e9eec2cd7f16fbd0d3e8bbacd224f0b88f98af9a13dac6af12205a7ca72",
+        ),
+        (
+            VECTORS[1],
+            528000,
+            "120894e334e1b7264efb9503142e0682fac60c9c5f0cc61daf0c6e89af241b4a",
+        ),
+    ],
+)
+def test_reference_audio(case, frames, sha, singer):
+    score = song(case)
+    request = args(case["language"])
+    frozen = asyncio.run(engine.prepare(singer, score, request))
+    assert frozen["shift"] == -12
+    result = asyncio.run(engine.render(score, {**request, "_chimera": frozen}))
+    samples = result["waveform"].astype(np.float64)
+    assert len(samples) == frames
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as out:
+        out.setparams((1, 2, 48000, 0, "NONE", ""))
+        out.writeframes(
+            (samples * (0.891 / max(abs(samples))) * 32767).astype("<i2").tobytes()
+        )
+    assert hashlib.sha256(wav.getvalue()).hexdigest() == sha
+    assert result["billable_seconds"] == pytest.approx(frames / 48000 - 1)
+
+
+@built
+def test_mixed_routes(singer, monkeypatch, tmp_path):
+    path = tmp_path / "singers.json"
+    data = json.loads(Path("env/voicebank_manifest.dev.json").read_text())
+    row = next(v for v in data["voicebanks"] if v["id"] == SINGER)
+    row.update(
+        languages=["es"], language_details={"es": {"label": "Spanish", "aliases": []}}
+    )
+    path.write_text(json.dumps(data))
+    monkeypatch.setenv("VOICEBANK_MANIFEST_PATH", str(path))
+    singer = get_manifest_voicebank_metadata(SINGER)
+    monkeypatch.setenv("CHIMERA_SING_ALL_ENABLED", "true")
+    o = object.__new__(Orchestrator)
+    o._settings = SimpleNamespace(
+        synthesis_max_duration_seconds=300, backend_use_storage=False
+    )
+    o._logger = Mock()
+    o._job_store = Mock()
+    o._premium_routing = PremiumSynthesisRouting("sing_all")
+
+    def dispatcher(name):
+        return SimpleNamespace(
+            route=SimpleNamespace(variant=name), mode="http", dispatch=AsyncMock()
+        )
+
+    o._premium_synthesis_dispatcher = dispatcher("premium")
+    o._synthesis_dispatcher = dispatcher("standard")
+    o._chimera_dispatcher = dispatcher("chimera")
+    selection = {"id": "l", "number": "1", "name": "Verse 1"}
+    score = song({"notes": [(60, 122, "la", "single")], "bpm": 120})
+    score["selected_lyric_selection"] = selection
+    score["parts"] = [dict(score["parts"][0], part_id=p) for p in "SATB"]
+    rows = [
+        {
+            "rowId": p,
+            "sourcePartId": p,
+            "partId": p,
+            "include": True,
+            "hasWords": True,
+            "voice": SINGER if p in "AB" else "dummy",
+        }
+        for p in "SATB"
+    ]
+    summary = {
+        "parts": [{"part_id": p, "lyric_selections": [selection]} for p in "SATB"]
+    }
+    items = sing_all.build_items(
+        rows, mode="lyrics", duration_seconds=61, instrumental_charge_required=True
+    )
+    asyncio.run(
+        choir.bind_items(
+            o, items, rows, [singer], {}, score, summary, "uid", "sid", "es", "1", False
+        )
+    )
+    assert [i["creditsReserved"] for i in items] == [3, 2, 3, 2, 1]
+    for take in items[:4]:
+        arguments = (
+            {
+                "part_id": take["rowId"],
+                "language": "es",
+                "voicebank": SINGER,
+                "lyric_selection": selection,
+                "_chimera": take["chimeraPlan"],
+            }
+            if choir.is_native(take)
+            else {}
+        )
+        asyncio.run(
+            o._dispatch_synthesis_job(
+                "sid",
+                take["rowId"],
+                user_id="uid",
+                score=score,
+                arguments=arguments,
+                input_path=None,
+                output_storage_path=None,
+                billing_components=["vocal"],
+                originating_turn_id=None,
+                sing_all_take=True,
+            )
+        )
+    assert [
+        c.args[0] for c in o._premium_synthesis_dispatcher.dispatch.await_args_list
+    ] == ["S", "T"]
+    assert [c.args[0] for c in o._chimera_dispatcher.dispatch.await_args_list] == [
+        "A",
+        "B",
+    ]
+    o._synthesis_dispatcher.dispatch.assert_not_awaited()
+    quote = {
+        "uid": "uid",
+        "sessionId": "sid",
+        "scoreId": "score",
+        "scoreVersion": 1,
+        "quoteId": "quote",
+        "choicesHash": sing_all.choices_hash({}, {}, items),
+        "choices": {},
+        "judgment": {},
+        "items": items,
+        "rows": rows,
+        "total": 11,
+    }
+    parent = sing_all.job_from_quote(quote, title="Example", job_id="parent")
+    parent["finalScoreVersion"] = 1
+    assert len({t["childJobId"] for t in parent["items"][:4]}) == 4
+    for t in parent["items"][:4]:
+        t["status"] = "failed" if t["rowId"] == "A" else "done"
+    retry = sing_all.retry_items(parent, job_id="new", instrumental_required=False)
+    old = choir.refresh_retry(parent, retry)
+    assert len(retry) == 4 and sum(t.get("carried", False) for t in retry) == 3
+    assert sing_all.retry_quote(parent, retry)["total"] == 2
+    monkeypatch.setenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", "45")
+    assert choir.refresh_retry(parent, retry) != old
+    assert sing_all.retry_quote(parent, retry)["total"] == 2
+    monkeypatch.setenv("SING_ALL_SINGING_TRANSPORT", "render_job")
+    with pytest.raises(ValueError):
+        choir.refresh_retry(parent, retry)
+
+
+def test_shared_origin():
+    original = np.ones((48000, 2))
+    assert sing_all_package.align_audio(original, 48000, 0) is original
+    delayed = sing_all_package.align_audio(original, 48000, 0.4)
+    assert np.flatnonzero(delayed[:, 0])[0] == 19200
+
+
+def test_mixed_export_and_cache(monkeypatch, tmp_path):
+    import soundfile as sf
+    from test_sing_all_package import _fixture, _zip
+
+    from src.backend import song_zip
+
+    _job, o, writes, _, wavs = _fixture(monkeypatch, tmp_path)
+    o._job_store.get_job("second")["audioTrack"] = {"score_zero_seconds": 0.4}
+    for i, (name, rate) in enumerate((("first", 44100), ("second", 48000))):
+        data = np.zeros(rate * 2)
+        data[int(rate * (0.1 + 0.4 * i))] = 0.75
+        sf.write(wavs[name], data, rate)
+    asyncio.run(sing_all_package.run_package("parent", o))
+    with _zip(writes) as archive:
+        for name in archive.namelist():
+            if name.endswith(".wav"):
+                wave_data, rate = sf.read(io.BytesIO(archive.read(name)))
+                assert np.argmax(np.abs(wave_data)) == rate // 2
+            elif name.endswith(".mp3"):
+                mixed, rate = sf.read(io.BytesIO(archive.read(name)), always_2d=True)
+                assert abs(int(np.argmax(np.abs(mixed[:, 0]))) - rate // 2) < 10
+        assert b"0.4 s" in archive.read("Song-Title - Sing All/README.txt")
+    db = Mock()
+    db.get_all.return_value = []
+    state = SimpleNamespace(id="song", user_id="owner")
+    sources = {
+        "first": SimpleNamespace(name="Soprano"),
+        "second": SimpleNamespace(name="Alto"),
+    }
+    manifest = {
+        "takes": [
+            {"mode": "lyrics", "part_key": k, "source_job_id": k} for k in sources
+        ],
+        "recipe": {"mixes": "all"},
+        "sounds": [1],
+        "soundfont": "test",
+        "midi_sha256": "test",
+    }
+
+    def keys():
+        return [
+            mix.identity for mix in song_zip._plan(db, state, o, manifest, sources, [])
+        ]
+
+    before = keys()
+    manifest["takes"][1]["origin"] = 0.4
+    assert before and set(before).isdisjoint(keys())
+
+
+def test_selected_line():
+    score = song(VECTORS[0])
+    request = args("de")
+    score["repeat_expansion_available"] = False
+    with pytest.raises(ValueError):
+        engine.project(
+            score, {**request, "expand_repeats": True}, "tenor", "written", 300
+        )
+    part = score["parts"][0]
+    notes = part["notes"]
+    notes.insert(0, {"is_hidden": True, "offset_beats": 0})
+    notes[2].update(lyric=None, lyric_is_extended=True)
+    for note in notes:
+        note["offset_beats"] += 2
+    projection = engine.project(score, request, "tenor", "written", 300)
+    assert projection["notes"][0]["source_indices"] == [1]
+    assert projection["notes"][0]["t"] == pytest.approx(120 / VECTORS[0]["bpm"])
+    assert projection["notes"][1]["lyric"] is None
+    notes[2]["lyric_is_extended"] = False
+    with pytest.raises(ValueError, match="Missing syllable"):
+        engine.project(score, request, "tenor", "written", 300)
+
+
+@built
+def test_written_controls_and_reference(singer):
+    o = object.__new__(Orchestrator)
+    o._settings = SimpleNamespace(synthesis_max_duration_seconds=300)
+    o._chimera_dispatcher = Mock()
+    o._job_store = Mock()
+    score = song({"notes": [(60, 2, "la", "single")], "bpm": 120})
+    req = {**args("la"), "chimera": {"controls": {"pressure": 10}}}
+
+    def plan(request):
+        return asyncio.run(o._plan_native_take(request, score, "s", "u"))
+
+    a = plan(req)
+    score["source_musicxml_path"] = "/worker/score.xml"
+    assert plan(req) == a
+    o._sessions = SimpleNamespace(
+        get_snapshot=AsyncMock(
+            return_value={"score_id": "score", "current_score": {"version": 1}}
+        )
+    )
+    o._job_store.get_job.return_value = {
+        "userId": "u",
+        "sessionId": "s",
+        "status": "completed",
+        "scoreId": "score",
+        "scoreVersionNo": 1,
+        "chimeraPlan": a,
+    }
+    change = {
+        **req,
+        "chimera": {"base_take_id": "prior", "controls": {"brightness": 0.65}},
+    }
+    b = plan(change)
+    assert (
+        a["projection"] == b["projection"]
+        and b["shift"] == 0
+        and b["pitch_range"] == [60, 60]
+    )
+    assert b["controls"]["pressure"] == 10 and b["changes"] == {
+        "brightness": [0.25, 0.65]
+    }
+
+    def sound(request, p):
+        return asyncio.run(engine.render(score, {**request, "_chimera": p}))["waveform"]
+
+    assert not np.array_equal(sound(req, a), sound(change, b))
+    o._job_store.get_job.return_value["userId"] = "foreign"
+    with pytest.raises(ValueError):
+        plan(change)
+    with pytest.raises(ValueError):
+        plan({**req, "engine": "diffsinger"})
+    with pytest.raises(ValueError):
+        sound(req, {**a, "revision": "expired"})
+
+
+@built
+def test_cancel_and_reap(monkeypatch, singer):
+    processes = []
+    create = asyncio.create_subprocess_exec
+
+    async def observed(*args, **kw):
+        child = await create(*args, **kw)
+        processes.append(child)
+        return child
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", observed)
+    score = song(VECTORS[1])
+    request = args("la")
+
+    async def run():
+        native = await engine.prepare(singer, score, request)
+
+        async def stop(_):
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await engine.render(score, {**request, "_chimera": native}, stop)
+
+    asyncio.run(run())
+    assert len(processes) == 2 and all(
+        child.returncode is not None for child in processes
+    )

@@ -1,0 +1,121 @@
+{
+  "jaw": {
+    "label": "Jaw opening",
+    "unit": "cm",
+    "neutral": 0.6,
+    "min": -0.1,
+    "max": 2.6
+  },
+  "tbX": {
+    "label": "Tongue body X",
+    "unit": "cm",
+    "neutral": 2.9,
+    "min": 1,
+    "max": 4.8
+  },
+  "tbY": {
+    "label": "Tongue body Y",
+    "unit": "cm",
+    "neutral": 6.85,
+    "min": 4.8,
+    "max": 9.2
+  },
+  "ttX": {
+    "label": "Tongue tip X",
+    "unit": "cm",
+    "neutral": 6.45,
+    "min": 3.5,
+    "max": 8
+  },
+  "ttY": {
+    "label": "Tongue tip Y",
+    "unit": "cm",
+    "neutral": 7.3,
+    "min": 5,
+    "max": 10.8
+  },
+  "ttCurl": {
+    "label": "Retroflex curl",
+    "unit": "normalized",
+    "neutral": 0,
+    "min": 0,
+    "max": 1
+  },
+  "root": {
+    "label": "Tongue root advance",
+    "unit": "cm",
+    "neutral": 0,
+    "min": -1,
+    "max": 1
+  },
+  "lipAp": {
+    "label": "Lip aperture",
+    "unit": "cm",
+    "neutral": 0.7,
+    "min": -0.4,
+    "max": 2.4
+  },
+  "lipProt": {
+    "label": "Lip protrusion",
+    "unit": "cm",
+    "neutral": 0.2,
+    "min": -0.2,
+    "max": 1.5
+  },
+  "lipWidth": {
+    "label": "Lip spread",
+    "unit": "normalized",
+    "neutral": 0.5,
+    "min": 0,
+    "max": 1
+  },
+  "labiodental": {
+    "label": "Lower lip against upper teeth",
+    "unit": "normalized",
+    "neutral": 0,
+    "min": 0,
+    "max": 1
+  },
+  "velum": {
+    "label": "Velopharyngeal port area",
+    "unit": "cm²",
+    "neutral": -0.15,
+    "min": -0.25,
+    "max": 1.4
+  },
+  "larynx": {
+    "label": "Larynx height",
+    "unit": "cm",
+    "neutral": 0,
+    "min": -1.6,
+    "max": 1.6
+  },
+  "epilarynx": {
+    "label": "Epilarynx narrowing",
+    "unit": "normalized",
+    "neutral": 0,
+    "min": 0,
+    "max": 1
+  },
+  "ventricular": {
+    "label": "False fold narrowing",
+    "unit": "normalized",
+    "neutral": 0,
+    "min": 0,
+    "max": 1
+  },
+  "lateral": {
+    "label": "Lateral channel opening",
+    "unit": "normalized",
+    "neutral": 0,
+    "min": 0,
+    "max": 1
+  },
+  "dorsum": {
+    "label": "Tongue dorsum depression",
+    "unit": "normalized",
+    "neutral": 0,
+    "min": 0,
+    "max": 1
+  }
+}

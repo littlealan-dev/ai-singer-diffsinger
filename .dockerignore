@@ -1,4 +1,5 @@
 __pycache__/
+src/chimera/wrapper/target/
 *.py[cod]
 .venv/
 .venv310/

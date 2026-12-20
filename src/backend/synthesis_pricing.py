@@ -43,10 +43,11 @@ class SynthesisCreditBreakdown:
 
 
 def calculate_synthesis_credit_breakdown(
-    *, duration_seconds: float, include_instrumentals: bool
+    *, duration_seconds: float, include_instrumentals: bool,
+    vocal_pricing_unit_seconds: int = VOCAL_CREDIT_DURATION_SECONDS
 ) -> SynthesisCreditBreakdown:
     duration = _normalized_positive_duration(duration_seconds)
-    vocal = credits_for_duration(duration, VOCAL_CREDIT_DURATION_SECONDS)
+    vocal = max(1, credits_for_duration(duration, vocal_pricing_unit_seconds))
     instrumental = (
         credits_for_duration(duration, INSTRUMENTAL_CREDIT_DURATION_SECONDS)
         if include_instrumentals
@@ -140,15 +141,18 @@ def estimate_synthesis_credits(
     has_instrumental_parts: bool,
     instrumental_charge_required: bool,
     instrumental_charge_scope: Optional[str],
+    vocal_pricing_unit_seconds: int = VOCAL_CREDIT_DURATION_SECONDS,
 ) -> SynthesisCreditEstimate:
     if instrumental_charge_required and not has_instrumental_parts:
         raise ValueError("Instrumental charge cannot be required without instrumentals.")
     breakdown = calculate_synthesis_credit_breakdown(
         duration_seconds=vocal_duration_seconds,
         include_instrumentals=instrumental_charge_required,
+        vocal_pricing_unit_seconds=vocal_pricing_unit_seconds,
     )
     return SynthesisCreditEstimate(
         pricing_version=SYNTHESIS_PRICING_VERSION,
+        vocal_pricing_unit_seconds=vocal_pricing_unit_seconds,
         vocal_part_id=vocal_part_id,
         expand_repeats=bool(expand_repeats),
         vocal_duration_seconds=breakdown.duration_seconds,

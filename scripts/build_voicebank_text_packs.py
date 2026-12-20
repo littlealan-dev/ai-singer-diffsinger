@@ -95,7 +95,7 @@ def main() -> int:
         entry
         for entry in entries
         if isinstance(entry, dict)
-        and entry.get("enabled", True)
+        and entry.get("enabled", True) and entry.get("engine") != "chimera"
         and (not args.voicebank or entry.get("id") in args.voicebank)
     ]
     if not selected:

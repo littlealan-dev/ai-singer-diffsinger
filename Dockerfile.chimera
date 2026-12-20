@@ -1,0 +1,29 @@
+# SIG-249 internal build. Use the same bundle on the planner and the CPU worker.
+FROM rust:1.100.1-bookworm AS wasm
+WORKDIR /build
+COPY src/chimera/wrapper/ ./
+RUN rustup target add wasm32-unknown-unknown && cargo build --locked --release --target wasm32-unknown-unknown
+
+FROM node:25.2.1-bookworm-slim AS node
+
+FROM python:3.11-slim-bookworm AS deps
+COPY requirements.txt /build/requirements.txt
+RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ \
+    && python -m venv /opt/venv \
+    && /opt/venv/bin/pip install --no-cache-dir -r /build/requirements.txt
+
+FROM python:3.11-slim-bookworm AS planner
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/app PATH=/opt/venv/bin:$PATH
+RUN apt-get update && apt-get install -y --no-install-recommends libsndfile1 libgomp1 libstdc++6 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=deps /opt/venv /opt/venv
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+COPY src /app/src
+COPY env/voicebank_manifest.dev.json /app/env/voicebank_manifest.dev.json
+COPY --from=wasm /build/target/wasm32-unknown-unknown/release/chimera_sing.wasm /app/src/chimera/wrapper/target/wasm32-unknown-unknown/release/chimera_sing.wasm
+RUN python -m src.chimera.release > /app/chimera-release.json
+CMD ["python", "-m", "src.backend.server", "--host", "0.0.0.0", "--port", "8080"]
+
+FROM planner AS worker
+ENV SYNTHESIS_WORKER_ROLE=chimera SYNTHESIS_WORKER_ENABLED=true MCP_GPU_ENABLED=false SESSION_STORE=firestore

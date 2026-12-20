@@ -252,6 +252,15 @@ def build_prompt_bundle(
         voicebank_details_text = json.dumps(
             voicebank_details, indent=2, sort_keys=True, ensure_ascii=False
         )
+    if not compact_context and any(v.get("engine") == "chimera" for v in voicebank_details or []):
+        from src.chimera.catalog import CATALOG
+        voicebank_details_text += "\nengine_capabilities=" + json.dumps({"chimera": CATALOG}, ensure_ascii=False)
+        voicebank_details_text += (
+            "\nCHIMERA singers use only chimera.controls with native units. No named styles or "
+            "DiffSinger controls. Use written pitch unless the user requests octave fitting. "
+            "For no vibrato set both vibrato and vibratoDepth to zero. Leave locked body controls alone. "
+            "Replay only the public quote arguments on confirmation."
+        )
     selected_voicebank_text = "none"
     if selected_voicebank_id:
         selected_voicebank_payload: Dict[str, Any] = {
