@@ -70,8 +70,8 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 | | Round 1 | From round 2 |
 |---|---|---|
 | Score panel pages | the PDF's pages | the **score so far:** the agent's last file, engraved with the PDF's own systems and page breaks, so page n holds the same bars as the PDF's page n. While no round has fixed anything, the PDF's pages again. |
-| Circles | the spots Fermata wasn't sure of | the spots the agent reported as left, each one still to fix or not checked yet. One with no bar (a missing subtitle) is circled in page 1's title area. |
-| Notes | worded by the UI from `kind` (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why |
+| Circles | the spots Fermata wasn't sure of | the spots the agent reported as left, each one still to fix or not checked yet, and the problems the final check found in the score so far (still to fix). One with no bar (a missing subtitle) is circled in page 1's title area. |
+| Notes | worded by the UI from `kind` (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. The final check's problems are worded by the UI from their category. |
 | Ticks | the pages with music, changeable | the same pages as round 1, all ticked and locked |
 | Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
 | Price | 30 + 1 for every 2 circled bars | 15 + 1 for every 2 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 30 instead of 15 when the saved agent can't be resumed. |
@@ -103,10 +103,12 @@ With prompt v2.5 (run b1p5v25):
    - bars 1–10 and 13–20, piano, not checked yet: "cross-staff slurs, tuplet brackets and hidden rests";
    - bars 12 and 22, piano right hand, and bars 21–22, voice, not checked yet: "trill lines and hairpins".
 
-   All 3 are spots to check, so round 2 costs 15 + 2 = **17 credits** (backend §11).
+   The final check found one problem the agent didn't list, circled too: bar 20, piano lower staff, still to fix,
+   "the notes here aren't where the page prints them" (a clef change placed late). So round 2 has 1 bar to fix and
+   3 spots to check: 15 + ceil(4 / 2) = **17 credits** (backend §11).
 6. **The card** gets its reason section: "Not finished yet. I ran out of budget before I finished. Round 1 fixed part
    of the score · 48 cr charged. 3 spots are left; I've circled them on the pages." with **Download the score so
-   far**, then the table (0 bars to fix, 3 spots to check) and **Fix It · 17 cr**.
+   far**, then the table (1 bar to fix, 3 spots to check) and **Fix It · 17 cr**.
 7. **The chat model's message,** for example: "I ran out of budget before I could finish your score. So far I've added
    the 18 bars of piano arpeggios that were missing, fixed the lyrics in bars 7, 9, 13 and 17, and fixed the vocal
    beams and the hairpins. That round cost 48 credits. I haven't yet checked the piano's slurs and tuplet brackets,
@@ -120,8 +122,9 @@ With prompt v2.4 (run b1p5):
 - The agent listed no changes and submitted Fermata's file unchanged, so **nothing was fixed**: nothing is charged.
 - Round 2 shows the PDF's pages again, with 8 circles, all still to fix. The missing subtitle and credits and the
   bar numbering are about the whole score, so both sit in page 1's title area and count 1 each. The others name 57
-  staff-bars (the vocal beams, lyrics, trill and hairpins, and the piano arpeggios), so round 2 costs
-  15 + ceil(59 / 2) = **about 45 credits**.
+  staff-bars (the vocal beams, lyrics, trill and hairpins, and the piano arpeggios). The final check's 74 problems
+  on Fermata's file mostly fall on those; two lyric lines add bars 8 and 14 on the voice, and the missing words add
+  one more title-area circle. Round 2 costs 15 + ceil(62 / 2) = **about 46 credits**.
 - The reason section reads "Round 1 fixed nothing, so nothing was charged.", with no Download.
 - Fix It resumes the agent, which has already read the PDF's vectors ($1.00 of work in that run).
 
@@ -317,6 +320,22 @@ English-only (backend D5).
 - The note shows `what`, then `why`, as the agent wrote them. The prompt asks for plain words a singer understands
   (backend C4). This is the only place the UI shows the agent's own text; it isn't translated in v1.
 
+**Also from round 2,** the problems the final check found in the score so far (`kind: "check"`, backend D15). They
+are always still to fix. The title is made from `bars` and `staves`, then ": still to fix". The UI words the note
+from `category`, starting "The final check found that":
+
+| `category` | Note, after "The final check found that" |
+|---|---|
+| `bars` | "the bars here don't match the page: one is missing, extra, or the wrong length." |
+| `lyrics` | "the words sung here don't match the page." |
+| `words` | "some words on the page aren't in the score (a title, a credit or a direction)." Sits in page 1's title area when it names no bar. |
+| `signs` | "a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page." |
+| `notes` | "the notes here aren't where the page prints them." |
+| `stems` | "the stems or beams here don't match the page." |
+| any new category | "something here doesn't match the page." |
+
+The validator's own `detail` text is never shown: it is technical and English-only.
+
 The B.2 sticky-note style stays in the prototype only. The product ships the circles (B.1).
 
 ### 5.5 Rendering the PDF
@@ -427,7 +446,7 @@ export type PdfPage = {
   circledBars: number;           // bars on each staff inside this page's circles; prices the fix (§5.2)
 };
 
-export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | (string & {});
+export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | "check" | (string & {});
 
 export type PdfQuestion = {
   id: string;
@@ -437,7 +456,8 @@ export type PdfQuestion = {
   bars: string[];
   staves: { partId: string; partName: string; staff: number; staffCount: number }[];
   boxes: [number, number, number, number][];   // [x0, y0, x1, y1] in points on the shown page, origin top-left, y down
-  need?: "fix" | "check";        // kind "agent" only: known to be wrong, or not checked against the PDF yet
+  need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet; kind "check": always "fix"
+  category?: "bars" | "lyrics" | "words" | "signs" | "notes" | "stems" | (string & {});   // kind "check" only
   what?: string;                 // kind "agent" only: what's left, in the agent's words
   why?: string;                  // kind "agent" only: why it wasn't done
 };
@@ -482,7 +502,8 @@ export type PdfImportQuote = {
   pages: number[];
   bars: number;
   circledBars: number;           // from round 2: fixBars + checkSpots
-  fixBars?: number;              // from round 2: staff-bars still to fix, plus 1 for each fix with no bar
+  fixBars?: number;              // from round 2: staff-bars still to fix (the agent's and the final check's), plus 1
+                                 // for each fix with no bar
   checkSpots?: number;           // from round 2: 1 for each spot not checked yet
   credits: number;               // rule.baseCredits + ceil(circledBars / rule.circledBarsPerCredit)
   rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
@@ -595,7 +616,8 @@ No file names and no titles are logged.
 - Cancel;
 - working → done → the score shown and the follow-up added once;
 - working → round 2, partly fixed and nothing fixed: the reason section, the score so far's pages or the PDF's, the
-  agent's circles and notes ("still to fix" and "not checked yet"), an item with no bar in page 1's title area, the
+  agent's circles and notes ("still to fix" and "not checked yet"), the final check's circles with each category's
+  note, an item with no bar in page 1's title area, the
   locked ticks, the Bars to fix and Spots to check rows and the round-2 rule line, Download, Fix It →
   working; Cancel in round 2 with the download reminder; Stop in round 2 → back to round 2's start;
 - every refusal code;

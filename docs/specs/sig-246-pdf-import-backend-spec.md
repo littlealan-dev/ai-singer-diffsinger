@@ -383,7 +383,8 @@ fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath}
 pages     [{page, widthPt, heightPt, music, firstBar, lastBar, bars, staffBars, unreadStaffBars, circledBars, questions}]
 questions [{id, page, kind, bar, bars, staves:[{partId, partName, staff, staffCount}], boxes, need, what, why}]
           # boxes: [x0,y0,x1,y1], points, y down, on the pages the picker shows. Round 1: Fermata's questions.
-          # Later rounds: the agent's items left, kind "agent", with its need (fix or check), what and why (§8.10)
+          # Later rounds: the agent's items left, kind "agent", with its need (fix or check), what and why; and the
+          # gate's P1 problems, kind "check", need "fix", with their category (§8.10, D15)
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
 repair    {attempt, quoteId, pages, title, credits, reservationId, execution, sandbox,
            budgetUsd, spentUsd, startedAt, heartbeatAt, stage, fraction, etaSeconds, stopRequested}
@@ -647,6 +648,12 @@ save_round(sandbox, outcome):                                    # in the job, w
                      breaks, so its page k holds the same bars as the k-th chosen page → score_so_far.pdf
     items = the last submit's `remaining`; with no submit, the `remaining` of the last submit call the model made
             (§8.6); with none at all, the round's circles stay as they were
+    gate  = the validator's P1 problems on the score so far (D15): the candidate's, from the gate, when the round
+            fixed something; else the validator runs on the score so far as it stands (Fermata's draft if no round
+            has fixed anything), about 2 s
+    items += one fix item per gate problem, `kind` "check", with its category; a problem on a staff-bar that an
+             agent fix item already covers adds no circle; the problems with no bar (words missing from the file)
+             make one item in page 1's title area
     questions = one circle per item, boxes from the layout the picker will show:
                 the engraving of the score so far if there is one, else the PDF (the reader's bar and staff
                 geometry); an item with no bar → page 1's title area
@@ -691,6 +698,11 @@ Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
 | **P2**, a warning | G6 a voice longer than the time signature; G7 no voice fills a bar (first and last bar aside); E8+E9 lines and curves | shown to the agent and stored in `result.warnings` |
 
 - **Nothing is compared with Fermata's draft.**
+- **Each problem is returned as data:** `{category, bars, staves, page, detail}`. `category` is the check: `bars`
+  (E1), `lyrics` (E2), `words` (E3), `signs` (E5), `notes` (E6) or `stems` (E7). `bars` counts from 1 in score
+  order, like the agent's items, not by the file's own bar numbers: Fermata's Obradors draft numbers its first bar
+  "0". A problem found on a whole lyric line names that system's bars; a word missing from the file names none.
+  `detail` is for the agent and the logs only; the user never sees it (UI spec §5.4).
 - **The engraving** is made by Verovio with the PDF's own line breaks, so layout never counts.
 
 **Must be done before launch (phase B0):**
@@ -795,8 +807,10 @@ error (`fix`) or a part it hasn't checked against the PDF yet (`check`) (C4). On
 a round that resumes the saved agent starts from a lower base, because the PDF has already been read:
 
 ```
-fixBars    = the staff-bars that fix items name on the ticked pages, each counted once
-             + 1 for each fix item with no bar (a missing subtitle, the bar numbering)
+fixBars    = the staff-bars that fix items name on the ticked pages, each counted once; fix items include the
+               gate's problems on the score so far (D15)
+             + 1 for each fix item with no bar (a missing subtitle, the bar numbering; the gate's missing words
+               together count 1)
 checkSpots = 1 for each check item, whatever bars it names
 base       = RESUME_BASE_CREDITS (15) when the saved agent can be resumed (§8.10)
              BASE_CREDITS (30) when it can't: a fresh agent reads the PDF again
@@ -841,12 +855,15 @@ A round that runs out has spent its budget, so its conversation size follows fro
   test measures this; if it matters, the rate per bar changes for later rounds, with a new `rateVersion`.
 
 **The Obradors tests** (UI spec §2.1), as if round 1 had been quoted 48 credits:
-- **After the v2.5 run: 17 credits.** All 3 items left were checks (a final check of every bar, the piano's slurs
-  and tuplet brackets, the trill lines and hairpins): 15 + ceil(3 / 2). Its $1.70 budget leaves about $0.46 after the
-  first call ($0.74) and before the wrap-up reserve ($0.50), for the engrave check, the bar 20 clef and the submit.
-- **After the v2.4 run: about 45 credits.** Its 8 items were all fixes. The bar numbering and the credits have no
+- **After the v2.5 run: 17 credits.** The agent's 3 items left were checks (a final check of every bar, the piano's
+  slurs and tuplet brackets, the trill lines and hairpins), and the gate found 1 problem, the notes of bar 20 on
+  staff 3 (a clef change placed late): 15 + ceil((1 + 3) / 2). Its $1.70 budget leaves about $0.46 after the first
+  call ($0.74) and before the wrap-up reserve ($0.50), for the engrave check, the bar 20 clef and the submit.
+- **After the v2.4 run: about 46 credits.** Its 8 items were all fixes. The bar numbering and the credits have no
   bar (2); the vocal beams, lyrics, trill and hairpins name 13 staff-bars; the piano arpeggios and the bars 11–12
-  and 21–22 name 44: 15 + ceil(59 / 2). Round 1 fixed nothing in that run, so it wasn't charged.
+  and 21–22 name 44. The gate found 74 problems on the file, which was Fermata's draft: most fall on staff-bars the
+  agent named; two lyric lines add bars 8 and 14 on the voice, and the missing words (subtitle, "OpenScore (CC0)")
+  add 1: 15 + ceil((59 + 2 + 1) / 2) = 46. Round 1 fixed nothing in that run, so it wasn't charged.
 
 ## 12. FullScore: the full-detail parsed score (C9)
 
@@ -994,6 +1011,9 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
     area; "all"; overlaps counted once; no items at all, so the circles stay;
   - the quote from round 2: the locked pages; fix items counted by the staff-bar, each once; a check or a fix with
     no bar counted 1, on the page of its first circle; base 15 when the agent can be resumed, 30 when it can't;
+  - the gate's problems as circles: from the candidate when the round fixed something, else from the validator run
+    on the score so far; bars in score order from 1 on a draft that numbers its first bar "0"; a problem on a
+    staff-bar an agent fix already covers adds no circle and no price; missing words make one title-area item;
   - resume with a fake model: the session saved and loaded with its thought signatures, the workspace restored, the
     round-start note added once, spend and the wrap-up reset; the fresh start when the files are missing, the model
     or prompt changed, or the token or size cap is passed;
@@ -1052,4 +1072,5 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
 | D13 | The wrap-up call misses the prompt cache when the submit is forced | **Decided (Alan, 2026-12-19): force the submit and pay full price.** The quote doesn't change. Tune it later from the daily report (§8.6, §14). |
 | D14 | A later round counted every staff-bar the agent listed as left. In both Obradors tests, one item covered every bar, so round 2 would have cost 63–64 credits, more than round 1 (48). | **Decided (Alan, 2026-12-20):** each item is a `fix` or a `check`; fixes count by the staff-bar, a check or a fix with no bar counts 1; a round that resumes the saved agent starts from 15 credits, not 30 (measured from the run logs); no cap (§11). Obradors' round 2: 17 credits (v2.5 run) or about 45 (v2.4 run). |
-| D15 | Circle the checks' P1 problems too? In the Obradors v2.5 run, the checks found a clef change in bar 20 that the agent didn't list. | **Open.** Recommendation: yes, counted like the agent's items, with a note that the check found it. |
+| D15 | Circle the gate's P1 problems too? In the Obradors v2.5 run, the gate at the wrap-up found a clef change in bar 20 that the agent didn't list: the agent writes its list in the same call that submits, so it can't include what the gate then finds. | **Decided (Alan, 2026-12-20):** yes. At each round end the gate's P1 problems on the score so far are circled as fixes, and the next round's quote counts them (§8.10, §11). Round 1: see D16. |
+| D16 | Round 1's quote: also run the gate on Fermata's draft at the reading, and circle and price its problems? In Obradors, Fermata's 35 circled bars against the gate's 74 problems on 64 staff-bars. | **Open (asked 2026-12-20).** It would change what round 1's price is based on, so the cost fit (§11) would be redone from the phase 0 runs, with the drafts' gate results (`runs/b2e/val_drafts.json`). |
