@@ -397,8 +397,175 @@ def test_fake_finish(reading):
     assert user.get().get("credits.reserved") == 0
     assert client.post(path + "/stop").json() == done
     assert client.post(path + "/repair", json=body).json() == {"code": "import_not_choosing"}
-    assert len(json.loads(store.download(record, "full_score.json"))["measures"]) == 2
+    assert (
+        len(json.loads(store.download(store.get(record["id"], user.id), "full_score.json"))["measures"]) == 2
+    )
     song = store.session(record).get().to_dict()
     assert song["files"]["pdf_import_id"] == record["id"]
     assert song["scoreId"] == done["result"]["scoreId"] and not song.get("activePdfImportId")
     assert [m["pdfImportRound"] for m in song["history"] if m.get("pdfImportId") == record["id"]] == [1, 1, 1]
+
+
+def test_local_reader_flow(service, monkeypatch, record_property):
+    import os
+    import time
+    from pathlib import Path
+    from src.backend.pdf_import import job
+
+    if not os.getenv("SIG246_CORPUS") or not os.getenv("FERMATA_READER_URL", "").startswith(
+        "http://127.0.0.1:"
+    ):
+        pytest.skip("Requires corpus and loopback Fermata reader")
+    monkeypatch.setenv("FERMATA_READER_AUTH", "none")
+    monkeypatch.setattr(job, "FAKE_SECONDS", 20)
+    client, store, user = service
+    (source,) = Path(os.environ["SIG246_CORPUS"]).glob("*/08_*.pdf")
+    pdf = source.read_bytes()
+    start = time.monotonic()
+    record = _create(client, pdf)
+    created = time.monotonic()
+    assert record["status"] == "choosing", record.get("error")
+    assert json.loads(store.download(store.get(record["id"], user.id), "draft_gate.json"))["line_up"]
+    path, body = _quote(client, record)
+    quoted = time.monotonic()
+    assert client.post(path + "/repair", json=body).json()["status"] == "repairing"
+    started = time.monotonic()
+    assert user.get().get("credits.reserved") == body["credits"]
+    done = _wait(client, path)
+    end = time.monotonic()
+    assert done["status"] == "done", done.get("error")
+    assert done["result"]["bars"] == 2
+    assert user.get().get("credits.reserved") == 0
+    assert user.get().get("credits.balance") == 500 - body["credits"]
+    assert store.download(store.get(record["id"], user.id), "full_score.json")
+    for name, seconds in [
+        ("create", created - start),
+        ("quote", quoted - created),
+        ("repair", started - quoted),
+        ("background", end - started),
+        ("total", end - start),
+    ]:
+        record_property(name, round(seconds, 2))
+
+
+def test_guard_conflicts_and_stop(reading, monkeypatch):
+    from src.backend.pdf_import import job
+
+    monkeypatch.setattr(job, "FAKE_SECONDS", 20)
+    client, store, user = reading
+    first = _create(client, b"%PDF-one")
+    second = _create(client, b"%PDF-two")
+    path, body = _quote(client, first)
+    other, other_body = _quote(client, second)
+    busy = store.db.collection("jobs").document()
+    busy.set(dict(userId=user.id, sessionId=first["sessionId"], status="running"))
+    assert client.post(path + "/repair", json=body).json() == {"code": "song_busy"}
+    busy.delete()
+    assert client.post(path + "/repair", json=body).json()["status"] == "repairing"
+    assert user.get().get("credits.reserved") == body["credits"]
+    assert client.post(other + "/repair", json=other_body).json() == {"code": "repair_active"}
+    assert client.post(path + "/repair", json=body).json() == {"code": "import_not_choosing"}
+    stopped = client.post(path + "/stop").json()
+    assert stopped["status"] == "stopped" and stopped["repair"]["stopRequested"]
+    assert client.post(path + "/stop").json() == stopped
+    assert user.get().get("credits.reserved") == 0 and user.get().get("credits.balance") == 500
+    user.update({"credits.balance": 1})
+    response = client.post(other + "/repair", json=other_body)
+    assert response.status_code == 402 and response.json() == {"code": "insufficient_credits"}
+
+
+def test_cloud_transport_releases(reading, monkeypatch):
+    monkeypatch.setenv("PDF_IMPORT_JOB_TRANSPORT", "cloud_run_job")
+    client, store, user = reading
+    record = _create(client, b"%PDF-example")
+    path, body = _quote(client, record)
+    failed = client.post(path + "/repair", json=body).json()
+    assert failed["status"] == "failed" and failed["error"] == {"code": "job_start_failed"}
+    assert user.get().get("credits.reserved") == 0 and user.get().get("credits.balance") == 500
+    assert not store.session(record).get().to_dict().get("activePdfImportId")
+
+
+def test_repeat_cancel_and_expire(reading):
+    client, store, _ = reading
+    first = _create(client, b"%PDF-repeat")
+    song = first["sessionId"]
+    duplicate = client.post(f"/sessions/{song}/pdf-imports", files={"file": ("repeat.pdf", b"%PDF-repeat")})
+    assert duplicate.json() == first
+    workspace = client.get(f"/songs/{song}/workspace").json()
+    assert workspace["song"]["activePdfImportId"] == first["id"]
+    assert workspace["messages"][-1]["pdfImportId"] == first["id"]
+    path = f"/pdf-imports/{first['id']}"
+    assert client.get(path + "/draft.musicxml").content.startswith(b"<score-partwise")
+    assert client.get(path + "/score-so-far.musicxml").json() == {"code": "nothing_to_download"}
+    assert client.delete(path).json()["status"] == "cancelled"
+    assert client.delete(path).json() == {"code": "import_not_choosing"}
+    assert not (store.root / first["id"]).exists()
+    record = _create(client, b"%PDF-expired")
+    store.ref(record["id"]).update(
+        {"expiresAt": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
+    )
+    path = f"/pdf-imports/{record['id']}"
+    assert client.get(path + "/draft.musicxml").status_code == 410
+    assert client.get(path).json()["status"] == "expired"
+    assert not (store.root / record["id"]).exists()
+
+
+def test_sweep_recovers_lost_execution_and_expired_choice(reading):
+    from src.backend.pdf_import import job
+
+    client, store, user = reading
+    record = _create(client, b"%PDF-stale")
+    path, body = _quote(client, record)
+    job.reserve(store, store.get(record["id"], user.id), body)
+    old = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    store.ref(record["id"]).update({"repair.heartbeatAt": old})
+    expired = _create(client, b"%PDF-other")
+    store.ref(expired["id"]).update({"expiresAt": old})
+    job.sweep(store)
+    assert store.ref(expired["id"]).get().get("status") == "expired"
+    assert store.ref(record["id"]).get().get("status") == "failed"
+    assert client.get(path).json()["error"] == {"code": "job_failed"}
+    assert user.get().get("credits.reserved") == 0
+
+
+@pytest.mark.parametrize("reason,code", [("no staves", "pdf_scanned"), ("unknown font", "pdf_unreadable")])
+def test_reader_refusal_is_a_record(reading, monkeypatch, reason, code):
+    from src.backend.pdf_import import fermata
+
+    client, _, _ = reading
+    refusal = _review()
+    refusal.refusal = fermata.Refusal(reason=reason)
+    monkeypatch.setattr(fermata, "read", lambda _: refusal)
+    record = _create(client, b"%PDF-refusal")
+    assert record["status"] == "refused" and record["error"] == {"code": code}
+    assert not record["questions"] and record["draft"] is None
+
+
+def test_gate_failure_keeps_reader_questions(reading, monkeypatch):
+    from src.backend.pdf_import import api
+
+    def crash(*args):
+        raise IndexError
+
+    monkeypatch.setattr(api, "validate", crash)
+    client, _, _ = reading
+    record = _create(client, b"%PDF-example")
+    assert [q["kind"] for q in record["questions"]] == ["part", "ink"]
+
+
+def test_reader_unavailable_and_allowlist(reading, monkeypatch):
+    from src.backend.pdf_import import fermata
+
+    client, store, _ = reading
+    song = client.post("/sessions").json()["session_id"]
+
+    def unavailable(*args):
+        raise fermata.FermataUnavailable()
+
+    monkeypatch.setattr(fermata, "read", unavailable)
+    response = client.post(f"/sessions/{song}/pdf-imports", files={"file": ("file.pdf", b"%PDF-")})
+    assert response.status_code == 503 and response.json() == {"code": "reader_unavailable"}
+    assert not store.db.collection("sessions").document(song).get().to_dict().get("activePdfImportId")
+    monkeypatch.setenv("PDF_IMPORT_ALLOWLIST", "someone-else")
+    assert not client.get("/pdf-imports/availability").json()["enabled"]
+    assert client.get("/pdf-imports/anything").status_code == 403
