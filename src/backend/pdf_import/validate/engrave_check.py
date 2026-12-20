@@ -271,6 +271,7 @@ def read(facts):
                 near.append(k + 1)
             return near
 
+        s["signature_glyphs"] = set()
         items = defaultdict(list)  # bar -> [(kind, code, positioned, x, y, [staves])]
         ott = Counter()
         seen = set()
@@ -354,6 +355,8 @@ def read(facts):
                         sg = ("dot", 0xE1E7, False)
             if sg[0] == "head" and g[2] - g[1] < 0.8 * head_w[s["page"]]:
                 sg = ("head", sg[1] + SMALL, True)
+            if facts.get("rendered") and {"clef", "keySig", "meterSig"}.intersection(g[6].split()):
+                s["signature_glyphs"].add((bi, cx, sg[0], sg[1]))
             items[bi].append((sg[0], sg[1], sg[2], cx, g[3], staves_of(g[3], hint)))
         beams = defaultdict(list)
         boxes = defaultdict(list)
@@ -618,6 +621,8 @@ def line_marks(s, facts, heads_here, stems_at, owner, staves_of, sp, left):
         x0, y0, x1, y1 = mk.box(p)
         if owner(s["page"], (y0 + y1) / 2) != s["i"] or x1 < left + 0.3 * sp:
             continue  # another line's, or the brace and brackets at the line's start
+        if s["selected"] and not any(a <= (x0 + x1) / 2 < b for a, b in s["bars"]):
+            continue
         w, h = x1 - x0, y1 - y0
         curved = mk.is_curved(p, sp)
         if not curved and w < 0.8 * sp and h > 1.5 * sp:  # upright: a stem, a barline (a final one is thick)
@@ -971,6 +976,14 @@ def check(facts, xml_path, pdf_path, result):
             rr = [(o, x) for o, x in rr if comparable(o)]
             sp_ = s["staves"][0]["sp"]
             missing, extra = match(unison(ps, sp_), unison(rr, rsm["staves"][0]["sp"]))
+            if jj in pfacts.get("range_starts", ()):
+                # Verovio restates the signature at a selection boundary.
+                # Exempt only surplus rendered signature glyphs. Accidentals
+                # attached to notes, and missing printed signs, still count.
+                implied = Counter(
+                    opts[0] for opts, x in rr if (r[1], x, *opts[0][:2]) in rsm["signature_glyphs"]
+                )
+                extra -= implied
             # house style: a dot or a rest shared by two voices, or printed for each
             for k in list(missing):
                 if k[0] in ("dot", "rest") and any(o[0] == k for o, x in rr):

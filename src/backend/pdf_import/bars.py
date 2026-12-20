@@ -1,0 +1,176 @@
+"""Select inclusive ranges in draft order, retaining original PDF coordinates."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from lxml import etree
+
+from .validate.pdfgate import pdf_layout
+
+
+# MusicXML attributes order. Divisions and staff count are needed to interpret
+# the notes even if they were last declared on a discarded page.
+_ORDER = ("footnote", "level", "divisions", "key", "time", "staves", "part-symbol", "instruments", "clef")
+_CARRY = {"divisions", "key", "time", "staves", "clef"}
+
+
+def _key(el):
+    return el.tag, el.get("number", "1" if el.tag == "clef" else "")
+
+
+def _restore(measure, state):
+    attrs = None
+    present = set()
+    for child in measure:
+        if child.tag in ("note", "backup", "forward"):
+            break
+        if child.tag == "attributes":
+            if attrs is None:
+                attrs = child
+            present.update(_key(el) for el in child)
+    for key, value in state.items():
+        tag, number = key
+        if key in present or (number and (tag, "") in present):
+            continue
+        if attrs is None:
+            attrs = etree.Element("attributes")
+            position = 0
+            while position < len(measure) and measure[position].tag in ("print", "barline"):
+                position += 1
+            measure.insert(position, attrs)
+        position = next(
+            (
+                i
+                for i, el in enumerate(attrs)
+                if el.tag not in _ORDER or _ORDER.index(el.tag) > _ORDER.index(tag)
+            ),
+            len(attrs),
+        )
+        attrs.insert(position, deepcopy(value))
+
+
+def _chosen(bar_ranges, count):
+    indices = set()
+    for start, stop in bar_ranges:
+        if not 1 <= start <= stop <= count:
+            raise ValueError("Bar ranges must be within the draft")
+        indices.update(range(start, stop + 1))
+    if not indices:
+        raise ValueError("Select at least one bar")
+    return indices
+
+
+def trim_to_bars(draft_xml: str, bar_ranges: list[tuple[int, int]]) -> str:
+    root = etree.fromstring(draft_xml.encode("utf-8"), etree.XMLParser(resolve_entities=False))
+    parts = root.findall("part")
+    count = max(len(part.findall("measure")) for part in parts)
+    chosen = _chosen(bar_ranges, count)
+    if len(chosen) == count:
+        return draft_xml
+    starts = {start for start, _ in bar_ranges}
+    for part in parts:
+        state = {}
+        for index, measure in enumerate(part.findall("measure"), 1):
+            if index in starts:
+                _restore(measure, state)
+            for attrs in measure.findall("attributes"):
+                for el in attrs:
+                    if el.tag not in _CARRY:
+                        continue
+                    tag, number = _key(el)
+                    if not number:
+                        # A new signature for all staves replaces staff-specific ones.
+                        state = {k: v for k, v in state.items() if k[0] != tag}
+                    state[tag, number] = el
+            if index not in chosen:
+                part.remove(measure)
+    return etree.tostring(root, encoding="unicode")
+
+
+def _center(kind, item):
+    if kind in ("glyphs", "words"):
+        return (item[1] + item[2]) / 2, item[3]
+    if kind == "vlines":
+        return item[0], (item[1] + item[2]) / 2
+    if kind == "hlines":
+        return (item[0] + item[1]) / 2, item[2]
+    if kind == "beams":
+        return (item[0] + item[1]) / 2, (item[2] + item[3]) / 2
+    return (item[0] + item[2]) / 2, (item[1] + item[3]) / 2
+
+
+def _bar_at(systems, kind, item):
+    x, y = _center(kind, item)
+    if not systems:
+        return None
+    if kind == "words":
+        system = next((s for s in systems if s["band"][0] <= y < s["band"][1]), None)
+        if system is None:
+            return None
+    else:
+        # The engraving check assigns signs to the nearest staff on the page.
+        def distance(system):
+            return min(max(st["top"] - y, y - st["bottom"], 0) for st in system["staves"])
+
+        system = min(systems, key=distance)
+    for index, (left, right) in enumerate(system["bars"]):
+        if left <= x < right:
+            return system["first"] + index
+    if kind != "words" and system["bars"]:
+        # Opening signatures can precede the first barline. The final
+        # barline itself belongs with the last bar.
+        return system["first"] + (0 if x < system["bars"][0][0] else len(system["bars"]) - 1)
+    return None
+
+
+def facts_for_bars(
+    facts_full: dict, line_up: dict[int, int | None], bar_ranges: list[tuple[int, int]]
+) -> dict:
+    """Keep aligned bars and unpaired PDF bars enclosed by the selection.
+
+    The alignment includes None for every unmatched file measure. Accept
+    string keys too, since the gate is persisted as JSON between calls.
+    """
+    mapping = {int(k): v for k, v in line_up.items()}
+    chosen = _chosen(bar_ranges, len(mapping))
+    if len(chosen) == len(mapping):
+        return facts_full
+    keep = {mapping[i] for i in chosen if mapping[i] is not None}
+    if keep:
+        keep.update(set(range(min(keep), max(keep) + 1)).difference(mapping.values()))
+
+    layout, _ = pdf_layout(facts_full)
+    selected = []
+    first = 1
+    for source, system in zip(facts_full["systems"], layout, strict=True):
+        system["first"] = first
+        spans = [span for i, span in enumerate(system["bars"], first) if i in keep]
+        first += len(system["bars"])
+        if spans:
+            # Store explicit boundaries so disjoint runs on one line don't
+            # create phantom measures when the reduced page is read again.
+            selected.append(
+                dict(source, bar_spans=spans, band=system["band"], cut=len(spans) != len(system["bars"]))
+            )
+
+    pages = []
+    for original in facts_full["pages"]:
+        systems = [s for s in layout if s["page"] == original["page"]]
+        page = dict(original)
+        for kind in ("glyphs", "words", "vlines", "curves", "hlines", "beams", "diagonals"):
+            if kind not in original:
+                continue
+            page[kind] = []
+            for item in original[kind]:
+                bar = _bar_at(systems, kind, item)
+                if bar in keep or (kind == "words" and bar is None):
+                    page[kind].append(item)
+        pages.append(page)
+    ordered = sorted(chosen)
+    starts = {start for start, _ in bar_ranges if start > 1}
+    return dict(
+        facts_full,
+        pages=pages,
+        systems=selected,
+        range_starts=[i for i, bar in enumerate(ordered) if bar in starts],
+    )

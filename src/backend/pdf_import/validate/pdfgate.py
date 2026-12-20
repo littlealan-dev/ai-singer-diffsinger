@@ -90,6 +90,8 @@ def pdf_layout(facts):
             if nxt and nxt["page"] == s["page"]
             else staves[-1]["bottom"] + 25 * sp
         )
+        if "band" in s:
+            band_lo, band_hi = s["band"]
         glyphs = [g for g in pg["glyphs"] if band_lo <= g[3] <= band_hi and left - sp <= g[1] <= right + sp]
 
         def staff_of(y, staves=staves):
@@ -113,6 +115,8 @@ def pdf_layout(facts):
             if (a == left or b == right + sp) and not any(g[0] in HEAD_KIND or g[0] in REST for g in inside):
                 continue  # clef and key before the first barline, a courtesy signature after the last
             bars.append((a, b))
+        if "bar_spans" in s:
+            bars = s["bar_spans"]
         heads = defaultdict(list)  # (bar, staff) -> [(step, kind, x)]
         ottavas = Counter()
         for g in glyphs:
@@ -138,6 +142,8 @@ def pdf_layout(facts):
                     out.append((step, kind, x, y))
             heads[k] = out
         words = [w for w in pg["words"] if band_lo <= w[3] <= band_hi]
+        if "bar_spans" in s:
+            words = [w for w in words if w[3] < band_hi and any(a <= (w[1] + w[2]) / 2 < b for a, b in bars)]
         curves = [
             c for c in pg["curves"] if band_lo <= (c[1] + c[3]) / 2 <= band_hi and c[0] > left + 0.5 * sp
         ]  # not the brace or a bracket's hooks at the left
@@ -152,9 +158,16 @@ def pdf_layout(facts):
                 "curves": curves,
                 "ottavas": ottavas,
                 "band": (band_lo, band_hi),
+                "cut": s.get("cut", False),
+                "selected": "bar_spans" in s,
             }
         )
     # words outside every system band: titles, credits, footnotes
+    if "range_starts" in facts:
+        # A subset keeps all outside words, including footnotes underneath
+        # the final line and words on pages with no selected music.
+        inside = {id(w) for s in systems for w in s["words"]}
+        return systems, [w for p in facts["pages"] for w in p["words"] if id(w) not in inside]
     loose = []
     for p in facts["pages"]:
         bands = [s["band"] for s in systems if s["page"] == p["page"]]
@@ -172,11 +185,9 @@ def clef_bottom(sign, line, octave):
     return base - (line - 1) * 2 + 7 * octave
 
 
-def file_model(path):
-    root = etree.parse(path).getroot()
-    measures = []  # per index: {"staves": {gstaff: [notes]}, "lyrics": ..., ...}
+def _text(element):
     corpus = []
-    for el in root.iter():
+    for el in element.iter():
         if not isinstance(el.tag, str):
             continue
         if (
@@ -206,7 +217,14 @@ def file_model(path):
             corpus.append(el.text)
         if el.getparent() is not None and el.getparent().tag == "dynamics":
             corpus.append(el.tag if el.tag != "other-dynamics" else (el.text or ""))
-    directions = {norm(w.text or "") for w in root.iter("words")} - {""}
+    directions = {norm(w.text or "") for w in element.iter("words")} - {""}
+    return " ".join(corpus), directions
+
+
+def file_model(path):
+    root = etree.parse(path).getroot()
+    measures = []  # per index: {"staves": {gstaff: [notes]}, "lyrics": ..., ...}
+    corpus, directions = _text(root)
     g0 = 0
     for part in root.findall("part"):
         divisions, nstaves = 1, 1
@@ -221,9 +239,11 @@ def file_model(path):
                         "elisions": 0,
                         "ottavas": Counter(),
                         "number": m.get("number"),
+                        "elements": [],
                     }
                 )
             M = measures[mi]
+            M["elements"].append(m)
             t, last = Fraction(0), Fraction(0)
             for el in m:
                 if el.tag == "attributes":
@@ -284,7 +304,7 @@ def file_model(path):
                         kind = "other"
                     M["notes"][gs].append((step, kind, on))
         g0 += nstaves
-    return measures, g0, " ".join(corpus), directions
+    return measures, g0, corpus, directions
 
 
 # ---------------------------------------------------------------- the checks
@@ -382,135 +402,23 @@ def check(facts, xml_path, result):
                 break
         s["map"] = list(best[1]) if best else list(range(ns))
 
-    # lyrics and other words, system by system
     for s in systems:
         js = sys_measures.get(s["i"], [])
         if not js:
             continue
-        verses = defaultdict(str)  # (staff, number) -> text over this system's bars
-        for j in js:
-            for (gs, num), items in measures[j]["lyrics"].items():
-                for _on, txt in sorted(items, key=lambda x: x[0]):
-                    verses[(gs, num)] += txt
-        used = set()
-        pending = defaultdict(list)  # staff -> lyric errors, settled by the letters test below
-        printed = defaultdict(str)  # staff -> every lyric line printed under it, labels off
-        lines = defaultdict(list)
-        for w in s["words"]:
-            lines[round(w[3])].append(w)
-        for base, ws in sorted(lines.items()):
-            ws.sort(key=lambda w: w[1])
-            text = "".join(w[0] for w in ws)
-            # under which staff: the nearest staff above the line; a line within a staff's
-            # height (a part's label, a direction on the staff) is not a lyric line
-            inside = any(
-                st["top"] - 1.0 * st["sp"] <= base <= st["bottom"] + 1.0 * st["sp"] for st in s["staves"]
-            )
-            above = [s["map"][k] for k, st in enumerate(s["staves"]) if st["bottom"] < base]
-            if inside or not above:  # in a staff, or over the first staff (title, tempo): other words
-                for w in ws:
-                    nw = norm(w[0])
-                    if (
-                        nw
-                        and not nw.isdigit()
-                        and nw not in ncorpus
-                        and not re.search(r"www\.|https?:", w[0])
-                    ):
-                        problems.append(
-                            Problem(
-                                "words",
-                                [],
-                                [],
-                                s["page"],
-                                f"PDF page {s['page']} system {s['i'] + 1}: '{w[0]}' is not in the file",
-                            )
-                        )
-                continue
-            label = re.match(r"^\s*(\d+)\.", text)
-            body = norm(text[label.end() :] if label else text)
-            # a direction printed on the line ("a tempo") is the file's direction, not a syllable
-            kept = ws
-            for k_ in (1, 2, 3, 4):  # a whole direction at the line's end or start
-                if len(ws) > k_ and norm("".join(w[0] for w in ws[-k_:])) in directions:
-                    kept = ws[:-k_]
-                    break
-                if len(ws) > k_ and norm("".join(w[0] for w in ws[:k_])) in directions:
-                    kept = ws[k_:]
-                    break
-            if len(kept) < len(ws):
-                t2 = "".join(w[0] for w in kept)
-                l2 = re.match(r"^\s*(\d+)\.", t2)
-                b2 = norm(t2[l2.end() :] if l2 else t2)
-                if any(norm(v) == b2 for v in verses.values()) and not any(
-                    norm(v) == body for v in verses.values()
-                ):
-                    body, text = b2, t2
-            if not body:
-                continue
+        if not s["cut"]:
+            _check_text(s, s["words"], js, measures, ncorpus, directions, problems)
+            continue
+        # When a system is cut, compare the PDF and file over the same
+        # individual bars, so words moved between bars cannot pass.
+        for bi, j in sys_pairs[s["i"]]:
+            left, right = s["bars"][bi]
+            words = [w for w in s["words"] if left <= (w[1] + w[2]) / 2 < right]
+            parts = [_text(el) for el in measures[j]["elements"]]
+            local_text = norm(" ".join(text for text, _ in parts))
+            local_directions = set().union(*(dirs for _, dirs in parts))
+            _check_text(s, words, [j], measures, local_text, local_directions, problems)
 
-            def own(
-                v, label=label
-            ):  # a file that writes the printed verse number into the first syllable prints the same
-                lv = re.match(r"^\s*(\d+)\.", v)
-                return v[lv.end() :] if lv and label and lv.group(1) == label.group(1) else v
-
-            cands = {
-                key: norm(own(v))
-                for key, v in verses.items()
-                if (not above or key[0] in (above[-1], above[-1] + 1))
-            }
-            match = sorted(
-                (key for key, v in cands.items() if v == body and key not in used),
-                key=lambda key: (key[0] != above[-1], key),
-            )  # the staff just above first
-            if body and any(
-                difflib.SequenceMatcher(None, v, body).ratio() >= 0.6 or body in v for v in cands.values()
-            ):
-                printed[above[-1]] += body
-            if match:
-                used.add(match[0])
-                continue
-            # a lyric line that differs, or a line of other words
-            best = max(
-                cands.items(), key=lambda kv: difflib.SequenceMatcher(None, kv[1], body).ratio(), default=None
-            )
-            if best and difflib.SequenceMatcher(None, best[1], body).ratio() >= 0.6:
-                used.add(best[0])
-                pending[above[-1]].append(
-                    f"PDF page {s['page']} system {s['i'] + 1}, lyric line '{text.strip()}' (label {label.group(0) if label else '-'}): "
-                    f"the file's staff {best[0][0] + 1} verse {best[0][1]} reads '{verses[best[0]]}'"
-                )
-            else:
-                for w in ws:
-                    nw = norm(w[0])
-                    if (
-                        nw
-                        and not nw.isdigit()
-                        and nw not in ncorpus
-                        and not re.search(r"www\.|https?:", w[0])
-                    ):
-                        problems.append(
-                            Problem(
-                                "words",
-                                [],
-                                [],
-                                s["page"],
-                                f"PDF page {s['page']} system {s['i'] + 1}: '{w[0]}' is not in the file",
-                            )
-                        )
-        for key, v in verses.items():
-            if norm(v) and key not in used:
-                pending[key[0]].append(
-                    f"PDF page {s['page']} system {s['i'] + 1}: the file's staff {key[0] + 1} verse {key[1]} '{v}' matches no printed line"
-                )
-        # a syllable printed between two verse lines can be read into either: where the lines
-        # don't pair up one to one, the letters under the staff must still be the file's letters
-        for st_, errs in pending.items():
-            mine = "".join(norm(v) for key, v in verses.items() if key[0] == st_)
-            if Counter(mine) != Counter(printed.get(st_, "")):
-                problems.extend(
-                    Problem("lyrics", [j + 1 for j in js], [st_ + 1], s["page"], detail) for detail in errs
-                )
     word_pages = {id(w): p["page"] for p in facts["pages"] for w in p["words"]}
     for w in loose:
         nw = norm(w[0])
@@ -519,3 +427,120 @@ def check(facts, xml_path, result):
                 Problem("words", [], [], word_pages[id(w)], f"PDF page text '{w[0]}' is not in the file")
             )
     return dict(sys_pairs), measures
+
+
+def _check_text(s, words, js, measures, ncorpus, directions, problems):
+    verses = defaultdict(str)  # (staff, number) -> text over this system's bars
+    for j in js:
+        for (gs, num), items in measures[j]["lyrics"].items():
+            for _on, txt in sorted(items, key=lambda x: x[0]):
+                verses[(gs, num)] += txt
+    used = set()
+    pending = defaultdict(list)  # staff -> lyric errors, settled by the letters test below
+    printed = defaultdict(str)  # staff -> every lyric line printed under it, labels off
+    lines = defaultdict(list)
+    for w in words:
+        lines[round(w[3])].append(w)
+    for base, ws in sorted(lines.items()):
+        ws.sort(key=lambda w: w[1])
+        text = "".join(w[0] for w in ws)
+        # under which staff: the nearest staff above the line; a line within a staff's
+        # height (a part's label, a direction on the staff) is not a lyric line
+        inside = any(
+            st["top"] - 1.0 * st["sp"] <= base <= st["bottom"] + 1.0 * st["sp"] for st in s["staves"]
+        )
+        above = [s["map"][k] for k, st in enumerate(s["staves"]) if st["bottom"] < base]
+        if inside or not above:  # in a staff, or over the first staff (title, tempo): other words
+            for w in ws:
+                nw = norm(w[0])
+                if nw and not nw.isdigit() and nw not in ncorpus and not re.search(r"www\.|https?:", w[0]):
+                    problems.append(
+                        Problem(
+                            "words",
+                            [],
+                            [],
+                            s["page"],
+                            f"PDF page {s['page']} system {s['i'] + 1}: '{w[0]}' is not in the file",
+                        )
+                    )
+            continue
+        label = re.match(r"^\s*(\d+)\.", text)
+        body = norm(text[label.end() :] if label else text)
+        # a direction printed on the line ("a tempo") is the file's direction, not a syllable
+        kept = ws
+        for k_ in (1, 2, 3, 4):  # a whole direction at the line's end or start
+            if len(ws) > k_ and norm("".join(w[0] for w in ws[-k_:])) in directions:
+                kept = ws[:-k_]
+                break
+            if len(ws) > k_ and norm("".join(w[0] for w in ws[:k_])) in directions:
+                kept = ws[k_:]
+                break
+        if len(kept) < len(ws):
+            t2 = "".join(w[0] for w in kept)
+            l2 = re.match(r"^\s*(\d+)\.", t2)
+            b2 = norm(t2[l2.end() :] if l2 else t2)
+            if any(norm(v) == b2 for v in verses.values()) and not any(
+                norm(v) == body for v in verses.values()
+            ):
+                body, text = b2, t2
+        if not body:
+            continue
+
+        def own(
+            v, label=label
+        ):  # a file that writes the printed verse number into the first syllable prints the same
+            lv = re.match(r"^\s*(\d+)\.", v)
+            return v[lv.end() :] if lv and label and lv.group(1) == label.group(1) else v
+
+        cands = {
+            key: norm(own(v))
+            for key, v in verses.items()
+            if (not above or key[0] in (above[-1], above[-1] + 1))
+        }
+        match = sorted(
+            (key for key, v in cands.items() if v == body and key not in used),
+            key=lambda key: (key[0] != above[-1], key),
+        )  # the staff just above first
+        if body and any(
+            difflib.SequenceMatcher(None, v, body).ratio() >= 0.6 or body in v for v in cands.values()
+        ):
+            printed[above[-1]] += body
+        if match:
+            used.add(match[0])
+            continue
+        # a lyric line that differs, or a line of other words
+        best = max(
+            cands.items(), key=lambda kv: difflib.SequenceMatcher(None, kv[1], body).ratio(), default=None
+        )
+        if best and difflib.SequenceMatcher(None, best[1], body).ratio() >= 0.6:
+            used.add(best[0])
+            pending[above[-1]].append(
+                f"PDF page {s['page']} system {s['i'] + 1}, lyric line '{text.strip()}' (label {label.group(0) if label else '-'}): "
+                f"the file's staff {best[0][0] + 1} verse {best[0][1]} reads '{verses[best[0]]}'"
+            )
+        else:
+            for w in ws:
+                nw = norm(w[0])
+                if nw and not nw.isdigit() and nw not in ncorpus and not re.search(r"www\.|https?:", w[0]):
+                    problems.append(
+                        Problem(
+                            "words",
+                            [],
+                            [],
+                            s["page"],
+                            f"PDF page {s['page']} system {s['i'] + 1}: '{w[0]}' is not in the file",
+                        )
+                    )
+    for key, v in verses.items():
+        if norm(v) and key not in used:
+            pending[key[0]].append(
+                f"PDF page {s['page']} system {s['i'] + 1}: the file's staff {key[0] + 1} verse {key[1]} '{v}' matches no printed line"
+            )
+    # a syllable printed between two verse lines can be read into either: where the lines
+    # don't pair up one to one, the letters under the staff must still be the file's letters
+    for st_, errs in pending.items():
+        mine = "".join(norm(v) for key, v in verses.items() if key[0] == st_)
+        if Counter(mine) != Counter(printed.get(st_, "")):
+            problems.extend(
+                Problem("lyrics", [j + 1 for j in js], [st_ + 1], s["page"], detail) for detail in errs
+            )
