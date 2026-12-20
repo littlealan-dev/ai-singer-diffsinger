@@ -349,7 +349,7 @@ checked in phase 0).
 | `PDF_IMPORT_WRAPUP_RESERVE_USD` | | ✓ | 0.50 |
 | `PDF_IMPORT_RESUME_MAX_BYTES`, `PDF_IMPORT_RESUME_MAX_TOKENS` (§8.10) | | ✓ | 200 MB, 400k (B0 measures both) |
 | `PDF_IMPORT_MAX_WALL_SECONDS` | | ✓ | 3600 (phase B0 sets it from the measured p95) |
-| `PDF_IMPORT_BASE_CREDITS`, `PDF_IMPORT_RESUME_BASE_CREDITS`, `PDF_IMPORT_CIRCLED_BARS_PER_CREDIT`, `PDF_IMPORT_BUDGET_USD_PER_CREDIT`, `PDF_IMPORT_RATE_VERSION` (§11) | ✓ | | 26, 16, 4, 0.10, `2026-12-20` |
+| `PDF_IMPORT_BASE_CREDITS`, `PDF_IMPORT_RESUME_BASE_CREDITS`, `PDF_IMPORT_CIRCLED_BARS_PER_CREDIT`, `PDF_IMPORT_BUDGET_USD_PER_CREDIT`, `PDF_IMPORT_RATE_VERSION` (§11) | ✓ | | 27, 16, 3, 0.10, `2026-12-20` |
 | `PDF_IMPORT_REPAIR_MODE` (`agent` or `fake`) | | ✓ | `fake` in dev until B2, so the UI can be built against it |
 
 ### 7.5 Environments
@@ -502,7 +502,7 @@ quote(import, pages):
     import is choosing; pages ⊆ 1..pageCount, at least 1, ≤ PDF_MAX_CHOSEN_PAGES (else 400 pages_invalid)
     from round 2: pages == the score so far's pages, which are locked (else 400 pages_invalid)
     counts = per-page sums over the chosen pages: bars, circledBars          # this round's circles
-    base = BASE_CREDITS                                                      # 26
+    base = BASE_CREDITS                                                      # 27
     from round 2: base = RESUME_BASE_CREDITS (16) if the saved agent can be resumed (§8.10), else BASE_CREDITS;
                   counts.circledBars = fixBars + checkSpots (§11)
     credits = base + ceil(counts.circledBars / CIRCLED_BARS_PER_CREDIT)      # §11
@@ -762,7 +762,7 @@ changed what is counted, so the numbers were fitted again. The quote is fixed at
 repair.
 
 ```
-credits   = BASE_CREDITS + ceil(circledBars / CIRCLED_BARS_PER_CREDIT)    # 26 + 1 for every 4 circled bars
+credits   = BASE_CREDITS + ceil(circledBars / CIRCLED_BARS_PER_CREDIT)    # 27 + 1 for every 3 circled bars
 budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.10 of model spend per credit
 ```
 
@@ -773,51 +773,57 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
   - A circle around a whole system (a `part` question) counts every bar on every staff in it.
   - Words missing from the file (a subtitle, a credit) have no bar: together they make one circle in page 1's title
     area and count 1.
+  - A bar in the file with no bar in the PDF is circled whole, on every staff. A bar in the PDF with no bar in the
+    file has nowhere to be drawn: it is circled at the end of the bar before it, and counts 1.
   - This is the number the card shows, so users can check their price.
-- **Users are told:** "Fix It costs 26 credits, plus 1 for every 4 bars I've circled."
+- **Users are told:** "Fix It costs 27 credits, plus 1 for every 3 bars I've circled."
 - **There is no page term.** With the current prompt, each page adds only about $0.05 of cost.
 
 **How the values were set:**
 
 | Input | Value | Source |
 |---|---|---|
-| Cost fit | $1.31 + $0.0132 per circled bar (model spend), r 0.89 | The latest run of each of the 10 scores: b5 and b2e, or b10 for four of them. Circled bars: Fermata's circles and the gate's problems on each draft (`runs/b2e/val_drafts.json`). On the same runs, Fermata's circles alone fit $1.60 + $0.032 (r 0.86) |
+| Cost fit | $1.34 + $0.0147 per circled bar (model spend), r 0.87 | The latest run of each of the 10 scores: b5 and b2e, or b10 for four of them. Circled bars: Fermata's circles and the gate's P1 problems on each draft, from the current validator run on the 10 drafts on 2026-12-20. On the same runs, Fermata's circles alone fit $1.60 + $0.032 (r 0.86) |
 | Credit value | $0.130 | Average net revenue per paid credit: Alan's 14 Nov figure, £0.10278 at $1.26/£. It is a floor: Solo lists at $0.233 a credit. |
 | Price target | A clean one-page score at $5 of credits or less, with a margin that stays about the same across scores and is below 3× | Alan, 2026-12-19 |
-| Budget | 2× the cost fit | Covers every observed run. The highest is Fauré, at 1.32× the fit. |
+| Budget | 2× the cost fit | Covers every observed run. The highest is Obradors, at 1.40× the fit. |
 | Budget per credit | $0.10 = $0.130 ÷ 1.3 | The price came out at about 1.3× the 2× budget for every score |
-| Base and rate | 26 = 2 × $1.31 ÷ $0.10; 1 credit for every 4 circled bars, from 2 × $0.0132 ÷ $0.10 = 0.26 a bar | |
+| Base and rate | 27 = 2 × $1.34 ÷ $0.10; 1 credit for every 3 circled bars, the nearest whole number to 2 × $0.0147 ÷ $0.10 = 0.29 a bar (1 for every 3.4) | |
 
 **The 10 scores at these values:**
 
 | Score | Fermata's circles | The gate adds | Circled bars | Credits | Revenue | Cost (latest run) | Margin | Budget | Cost ÷ budget |
 |---|---|---|---|---|---|---|---|---|---|
-| Liu | 3 | 32 | 35 | 35 | $4.55 | $1.98 | 2.3× | $3.50 | 57% |
-| Ave de Fátima | 2 | 18 | 20 | 31 | $4.03 | $1.39 | 2.9× | $3.10 | 45% |
-| Aoi kotori | 24 | 40 | 64 | 42 | $5.46 | $1.47 | 3.7× | $4.20 | 35% |
-| Vásquez | 18 | 54 | 72 | 44 | $5.72 | $1.96 | 2.9× | $4.40 | 45% |
-| Obradors | 35 | 56 | 91 | 49 | $6.37 | $3.05 | 2.1× | $4.90 | 62% |
-| Kapsperger | 10 | 14 | 24 | 32 | $4.16 | $1.82 | 2.3× | $3.20 | 57% |
-| Fauré | 0 | 44 | 44 | 37 | $4.81 | $2.49 | 1.9× | $3.70 | 67% |
-| Sullivan | 1 | 21 | 22 | 32 | $4.16 | $1.68 | 2.5× | $3.20 | 52% |
-| Weelkes | 1 | 39 | 40 | 36 | $4.68 | $1.39 | 3.4× | $3.60 | 39% |
-| Adam | 78 | 148 | 226 | 83 | $10.79 | $4.29 | 2.5× | $8.30 | 52% |
-| **All 10** | | | | **421** | **$54.73** | **$21.52** | **2.54×** | $42.10 | 51% |
+| Liu | 3 | 32 | 35 | 39 | $5.07 | $1.98 | 2.6× | $3.90 | 51% |
+| Ave de Fátima | 2 | 17 | 19 | 34 | $4.42 | $1.39 | 3.2× | $3.40 | 41% |
+| Aoi kotori | 24 | 16 | 40 | 41 | $5.33 | $1.47 | 3.6× | $4.10 | 36% |
+| Vásquez | 18 | 53 | 71 | 51 | $6.63 | $1.96 | 3.4× | $5.10 | 38% |
+| Obradors | 35 | 22 | 57 | 46 | $5.98 | $3.05 | 2.0× | $4.60 | 66% |
+| Kapsperger | 10 | 14 | 24 | 35 | $4.55 | $1.82 | 2.5× | $3.50 | 52% |
+| Fauré | 0 | 44 | 44 | 42 | $5.46 | $2.49 | 2.2× | $4.20 | 59% |
+| Sullivan | 1 | 17 | 18 | 33 | $4.29 | $1.68 | 2.6× | $3.30 | 51% |
+| Weelkes | 1 | 39 | 40 | 41 | $5.33 | $1.39 | 3.8× | $4.10 | 34% |
+| Adam | 78 | 124 | 202 | 95 | $12.35 | $4.29 | 2.9× | $9.50 | 45% |
+| **All 10** | | | | **457** | **$59.41** | **$21.52** | **2.76×** | $45.70 | 47% |
 
 - **"The gate adds"** counts the staff-bars of the gate's problems that Fermata's circles don't already cover, plus 1
   for the missing words. Lyric problems name a whole lyric line, so they cover that system's bars on that staff.
-- **Adam's 148 include 42 problems that couldn't be placed on a bar,** counted 1 each. Adam's reference file still
-  raises validator alarms (§9), so some of these may be false alarms. Every false alarm now costs the user a quarter
-  of a credit and shows a wrong circle, so the validator work in §9 must be done before launch.
+- **Lines and curves (E8+E9) are not circled.** They are P2, a warning only (§9). The first count of 2026-12-20
+  used the b2e results file, which still had them in P1, and came out at 26 + 1 for every 4; it was corrected the
+  same day.
+- **Adam's draft has its bars wrong:** 42 bars in the file with no bar in the PDF, and 21 bars in the PDF with no bar
+  in the file. That is most of what the gate adds for Adam (124).
+- **A false alarm costs the user** a third of a credit and shows a wrong circle, so the validator work in §9 must be
+  done before launch.
 - **Revenue covers the most a job can spend.**
   - Revenue is about 1.3× the budget, and the sandbox and the job add about $0.07.
   - A job can pass its budget by one call (§8.6). The worst case seen is about $0.90 over: a dear ordinary call
     ($0.67 is the highest seen) that jumps past the reserve, then a wrap-up call at full price. That needs the
     largest prompts, which come with large scores and larger budgets.
-  - At the smallest possible budget ($2.60, from 26 credits = $3.38 of revenue), the worst case is about $3.29:
-    the $2.60 budget, plus $0.17 (a $0.67 call that started with $0.50 left), plus $0.45 (a full-price wrap-up at
+  - At the smallest possible budget ($2.70, from 27 credits = $3.51 of revenue), the worst case is about $3.39:
+    the $2.70 budget, plus $0.17 (a $0.67 call that started with $0.50 left), plus $0.45 (a full-price wrap-up at
     130k tokens), plus $0.07 for the sandbox and job. That is still under the revenue. The smallest of the 10
-    scores was 31 credits.
+    scores was 33 credits.
   - In both live wrap-up tests, spend stayed under the budget.
 - **Priced on list cost, not on what the GFS credits pay** (SIG-244 D7). Then a model change, or the end of the
   credits, doesn't break the margin.
@@ -828,7 +834,7 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
 - **What isn't measured yet** (phase B0):
   - **Long scores with few circles (8–12 pages).** Such a score pays little more than the base and gets a budget of
     about $3. If such scores cost more, the job reaches the wrap-up early: it loses accuracy, not money.
-  - **Four of the costs come from the older prompt** (b10), and the gate's counts from the b2e validator.
+  - **Four of the costs come from the older prompt** (b10).
   - **Refit the cost fit on the current prompt and validator** before launch.
 - **The daily report watches** (§14):
   - the margin per import;
@@ -846,8 +852,8 @@ fixBars    = the staff-bars that fix items name on the ticked pages, each counte
                together count 1)
 checkSpots = 1 for each check item, whatever bars it names
 base       = RESUME_BASE_CREDITS (16) when the saved agent can be resumed (§8.10)
-             BASE_CREDITS (26) when it can't: a fresh agent reads the PDF again
-credits    = base + ceil((fixBars + checkSpots) / CIRCLED_BARS_PER_CREDIT)       # 16 + 1 for every 4
+             BASE_CREDITS (27) when it can't: a fresh agent reads the PDF again
+credits    = base + ceil((fixBars + checkSpots) / CIRCLED_BARS_PER_CREDIT)       # 16 + 1 for every 3
 budgetUsd  = credits × BUDGET_USD_PER_CREDIT
 ```
 
@@ -859,7 +865,7 @@ budgetUsd  = credits × BUDGET_USD_PER_CREDIT
   the job, a fresh agent works on the 16-base budget. It reaches the wrap-up sooner, and the round is free if it
   fixes nothing.
 
-**How 16 was set.** Round 1's base pays for a fixed cost of $1.31, mostly reading the PDF before the first fix: in
+**How 16 was set.** Round 1's base pays for a fixed cost of $1.34, mostly reading the PDF before the first fix: in
 the runs where the agent wrote its fixes at the end, 60–70% of the spend came before the first write. A resumed round
 doesn't read the PDF again. Its fixed cost is the first call, which reads the saved conversation without the cache,
 plus the final check and submit:
@@ -874,29 +880,29 @@ A round that runs out has spent its budget, so its conversation size follows fro
 
 | Round 1 | Conversation | First resumed call | Fixed cost of the resumed round |
 |---|---|---|---|
-| 26 cr ($2.60), the smallest | 137k | $0.44 | $0.59 |
+| 27 cr ($2.70), the smallest | 141k | $0.45 | $0.60 |
 | 35 cr ($3.50) | 178k | $0.56 | $0.71 |
-| 49 cr ($4.90), Obradors | 242k | $0.76 | $0.91 |
-| 83 cr ($8.30), Adam | 399k | $1.23 | $1.38 |
+| 46 cr ($4.60), Obradors | 229k | $0.72 | $0.87 |
+| at the 400k cap | 400k | $1.23 | $1.38 |
+| 95 cr ($9.50), Adam | 454k, over the cap | – | starts fresh, from 27 |
 
-- **Same method as round 1:** the budget is 2× the fixed cost. Over the 10 scores of the table above, the mean fixed
-  cost is $0.81, so the base budget is $1.62, or 16 credits ($1.60). (It was 15 before the D15 refit raised round 1's
-  prices.)
-- **$1.60 covers the fixed cost alone of all 10 scores,** and of a conversation at the 400k cap ($1.38).
-- **The rate per circled bar is round 1's,** 1 credit for every 4. Each call in a resumed round reads the whole
+- **Same method as round 1:** the budget is 2× the fixed cost. Over the 9 scores of the table above that would
+  resume (Adam would start fresh), the mean fixed cost is $0.79, so the base budget is $1.57, or 16 credits ($1.60).
+- **$1.60 covers the fixed cost alone of each of them,** and of a conversation at the 400k cap ($1.38).
+- **The rate per circled bar is round 1's,** 1 credit for every 3. Each call in a resumed round reads the whole
   conversation from the cache ($0.15 per 1M tokens), so it costs about $0.01–0.03 more than an average call of
   round 1. B0's resume test measures this; if it matters, later rounds get their own rate, with a new `rateVersion`.
 
-**The Obradors tests** (UI spec §2.1), as if round 1 had been quoted 49 credits:
-- **After the v2.5 run: 17 credits.** The agent's 3 items left were checks (a final check of every bar, the piano's
+**The Obradors tests** (UI spec §2.1), as if round 1 had been quoted 46 credits:
+- **After the v2.5 run: 18 credits.** The agent's 3 items left were checks (a final check of every bar, the piano's
   slurs and tuplet brackets, the trill lines and hairpins), and the gate found 1 problem, the notes of bar 20 on
-  staff 3 (a clef change placed late): 16 + ceil((1 + 3) / 4). Its $1.70 budget leaves about $0.44 after the first
-  call ($0.76) and before the wrap-up reserve ($0.50), for the engrave check, the bar 20 clef and the submit.
-- **After the v2.4 run: about 32 credits.** Its 8 items were all fixes. The bar numbering and the credits have no
+  staff 3 (a clef change placed late): 16 + ceil((1 + 3) / 3). Its $1.80 budget leaves about $0.58 after the first
+  call ($0.72) and before the wrap-up reserve ($0.50), for the engrave check, the bar 20 clef and the submit.
+- **After the v2.4 run: about 37 credits.** Its 8 items were all fixes. The bar numbering and the credits have no
   bar (2); the vocal beams, lyrics, trill and hairpins name 13 staff-bars; the piano arpeggios and the bars 11–12
   and 21–22 name 44. The gate found 74 problems on the file, which was Fermata's draft: most fall on staff-bars the
   agent named; two lyric lines add bars 8 and 14 on the voice, and the missing words (subtitle, "OpenScore (CC0)")
-  add 1: 16 + ceil((59 + 2 + 1) / 4) = 32. Round 1 fixed nothing in that run, so it wasn't charged.
+  add 1: 16 + ceil((59 + 2 + 1) / 3) = 37. Round 1 fixed nothing in that run, so it wasn't charged.
 
 ## 12. FullScore: the full-detail parsed score (C9)
 
@@ -1047,7 +1053,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
     with no bar in page 1's title
     area; "all"; overlaps counted once; no items at all, so the circles stay;
   - the quote from round 2: the locked pages; fix items counted by the staff-bar, each once; a check or a fix with
-    no bar counted 1, on the page of its first circle; base 16 when the agent can be resumed, 26 when it can't;
+    no bar counted 1, on the page of its first circle; base 16 when the agent can be resumed, 27 when it can't;
   - the gate's problems as circles: from the candidate when the round fixed something, else from the validator run
     on the score so far; bars in score order from 1 on a draft that numbers its first bar "0"; a problem on a
     staff-bar an agent fix already covers adds no circle and no price; missing words make one title-area item;
@@ -1095,7 +1101,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 | # | Question | Recommendation |
 |---|---|---|
-| D1 | The price and the agent's budget | **Decided (Alan, 2026-12-19):** 30 credits + 1 for every 2 circled bars; the budget is the quoted credits × $0.10 (§11). Long scores with no circles are measured in B0. **Refit 2026-12-20** when the gate's problems joined the circles (D15): 26 credits + 1 for every 4 circled bars, the same method. |
+| D1 | The price and the agent's budget | **Decided (Alan, 2026-12-19):** 30 credits + 1 for every 2 circled bars; the budget is the quoted credits × $0.10 (§11). Long scores with no circles are measured in B0. **Refit 2026-12-20** when the gate's problems joined the circles (D15): 27 credits + 1 for every 3 circled bars, the same method. |
 | D2 | Offer "use Fermata's draft as is" for free? | **No, not in v1.** The agreed flow has one action, Fix It. A free draft is 2–9% wrong, and the user would find that out while singing. |
 | D3 | The sandbox at paid launch, while custom containers are Preview | **Decided (Alan, 2026-12-18): launch on the custom container sandbox in Preview.** How Preview risk is handled is under §6.3. |
 | D4 | The budget runs out before the agent finishes | **Decided (Alan, 2026-12-19):** the import goes back to page choosing as the next round: the same screen with the score so far and the agent's items left circled, the same card with a reason section, the same Fix It, which resumes the same agent (§8.8, §8.10). If the last submit listed `changes` and its file opens, this round's quote is charged; else nothing is. Nothing is committed to the Song until a round finishes; the user can download the score so far. This replaces "charged only for a checked score". |
@@ -1108,6 +1114,6 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D11 | Where the agent loop runs | **A Cloud Run Job** (§6.2), replacing the preprocess-worker plan in the SIG-244 draft |
 | D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
 | D13 | The wrap-up call misses the prompt cache when the submit is forced | **Decided (Alan, 2026-12-19): force the submit and pay full price.** The quote doesn't change. Tune it later from the daily report (§8.6, §14). |
-| D14 | A later round counted every staff-bar the agent listed as left. In both Obradors tests, one item covered every bar, so round 2 would have cost 63–64 credits, more than round 1 (48). | **Decided (Alan, 2026-12-20):** each item is a `fix` or a `check`; fixes count by the staff-bar, a check or a fix with no bar counts 1; a round that resumes the saved agent starts from a lower base, measured from the run logs; no cap (§11). After the D15 refit: 16 credits + 1 for every 4 (it was 15 + 1 for every 2). Obradors' round 2: 17 credits (v2.5 run) or about 32 (v2.4 run). |
+| D14 | A later round counted every staff-bar the agent listed as left. In both Obradors tests, one item covered every bar, so round 2 would have cost 63–64 credits, more than round 1 (48). | **Decided (Alan, 2026-12-20):** each item is a `fix` or a `check`; fixes count by the staff-bar, a check or a fix with no bar counts 1; a round that resumes the saved agent starts from a lower base, measured from the run logs; no cap (§11). After the D15 refit: 16 credits + 1 for every 3 (it was 15 + 1 for every 2). Obradors' round 2: 18 credits (v2.5 run) or about 37 (v2.4 run). |
 | D15 | Circle the gate's P1 problems too? In the Obradors v2.5 run, the gate at the wrap-up found a clef change in bar 20 that the agent didn't list: the agent writes its list in the same call that submits, so it can't include what the gate then finds. | **Decided (Alan, 2026-12-20):** yes, and the quote counts them. At the reading, the gate's problems on Fermata's draft are circled with Fermata's questions (§8.4); at each round end, the gate's problems on the score so far (§8.10). Round 1's price was fitted again for this (§11, D1). |
-| D16 | Round 1's quote: also run the gate on Fermata's draft at the reading, and circle and price its problems? | **Decided (Alan, 2026-12-20): yes,** as part of D15. Refit from the phase 0 runs and the drafts' gate results (`runs/b2e/val_drafts.json`): 26 + 1 for every 4 circled bars (§11). Obradors: 91 circled bars, 49 credits. |
+| D16 | Round 1's quote: also run the gate on Fermata's draft at the reading, and circle and price its problems? | **Decided (Alan, 2026-12-20): yes,** as part of D15. Refit from the phase 0 runs and the current validator's results on the 10 drafts: 27 + 1 for every 3 circled bars (§11). Obradors: 57 circled bars, 46 credits. |
