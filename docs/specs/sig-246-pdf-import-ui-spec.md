@@ -70,11 +70,11 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 | | Round 1 | From round 2 |
 |---|---|---|
 | Score panel pages | the PDF's pages | the **score so far:** the agent's last file, engraved with the PDF's own systems and page breaks, so page n holds the same bars as the PDF's page n. While no round has fixed anything, the PDF's pages again. |
-| Circles | the spots Fermata wasn't sure of | the spots the agent reported as left. One with no bar (a missing subtitle) is circled in page 1's title area. |
-| Notes | worded by the UI from `kind` (§5.4) | the agent's own words: what's left and why |
+| Circles | the spots Fermata wasn't sure of | the spots the agent reported as left, each one still to fix or not checked yet. One with no bar (a missing subtitle) is circled in page 1's title area. |
+| Notes | worded by the UI from `kind` (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why |
 | Ticks | the pages with music, changeable | the same pages as round 1, all ticked and locked |
-| Card | title, table, rule line, Fix It | the same, with a reason section on top (§5.2) |
-| Price | 30 + 1 for every 2 circled bars | the same rule, on the new circles |
+| Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
+| Price | 30 + 1 for every 2 circled bars | 15 + 1 for every 2 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 30 instead of 15 when the saved agent can't be resumed. |
 | Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
 | Cancel | deletes the import | asks first, and reminds the user to download the score so far (§5.2) |
 | Expires | 24 h after the drop | 7 days after the round ended |
@@ -98,31 +98,35 @@ With prompt v2.5 (run b1p5v25):
 4. **The round ends partly fixed:** 48 credits are charged, and the Song's score doesn't change.
 5. **Round 2. The score panel** shows the agent's file, engraved: all 607 notes, lyrics and slurs match the
    reference. Its 3 items left are circled:
-   - all 22 bars, all staves: "final check of the re-engraving against the PDF not run" (every system circled);
-   - bars 1–10 and 13–20, piano: "cross-staff slurs, tuplet brackets and hidden rests not checked";
-   - bars 12 and 22, piano right hand, and bars 21–22, voice: "trill lines and hairpins not checked".
+   - the whole score, not checked yet: "final check of the re-engraving against the PDF not run" (circled in
+     page 1's title area, as prompt v2.6 asks for a check of every bar);
+   - bars 1–10 and 13–20, piano, not checked yet: "cross-staff slurs, tuplet brackets and hidden rests";
+   - bars 12 and 22, piano right hand, and bars 21–22, voice, not checked yet: "trill lines and hairpins".
 
-   All 66 staff-bars are circled, so round 2 costs 30 + 33 = **63 credits** (backend D14).
+   All 3 are spots to check, so round 2 costs 15 + 2 = **17 credits** (backend §11).
 6. **The card** gets its reason section: "Not finished yet. I ran out of budget before I finished. Round 1 fixed part
    of the score · 48 cr charged. 3 spots are left; I've circled them on the pages." with **Download the score so
-   far**, then the usual table and **Fix It · 63 cr**.
+   far**, then the table (0 bars to fix, 3 spots to check) and **Fix It · 17 cr**.
 7. **The chat model's message,** for example: "I ran out of budget before I could finish your score. So far I've added
    the 18 bars of piano arpeggios that were missing, fixed the lyrics in bars 7, 9, 13 and 17, and fixed the vocal
    beams and the hairpins. That round cost 48 credits. I haven't yet checked the piano's slurs and tuplet brackets,
    the trill lines in bars 12 and 22, or the whole score against the PDF; I've circled those. Press Fix It and I'll
    carry on where I stopped. You can download the score so far from the card."
-8. **Fix It** resumes the agent with its conversation and files. Its first call costs about $0.30 (backend §8.10).
+8. **Fix It** resumes the agent with its conversation and files. Its first call reads the saved conversation without
+   the cache: $0.32 for this test's 99k tokens, about $0.74 after a real 48-credit round (backend §8.10). That leaves
+   about $0.46 of the $1.70 budget before the wrap-up, for the engrave check, the bar 20 clef and the submit.
 
 With prompt v2.4 (run b1p5):
 - The agent listed no changes and submitted Fermata's file unchanged, so **nothing was fixed**: nothing is charged.
-- Round 2 shows the PDF's pages again, with 8 circles: one in page 1's title area (the missing subtitle and credits)
-  and the others on their bars. "Renumber all 22 bars" circles every system, so 67 staff-bars count and round 2 costs
-  30 + 34 = **64 credits**.
+- Round 2 shows the PDF's pages again, with 8 circles, all still to fix. The missing subtitle and credits and the
+  bar numbering are about the whole score, so both sit in page 1's title area and count 1 each. The others name 57
+  staff-bars (the vocal beams, lyrics, trill and hairpins, and the piano arpeggios), so round 2 costs
+  15 + ceil(59 / 2) = **about 45 credits**.
 - The reason section reads "Round 1 fixed nothing, so nothing was charged.", with no Download.
 - Fix It resumes the agent, which has already read the PDF's vectors ($1.00 of work in that run).
 
-**In both runs, round 2 costs more than round 1's 48 credits,** because one item covered every bar. That is open
-point D14 in the backend spec.
+**Round 2 starts from 15 credits, not 30,** because the resumed agent doesn't read the PDF again: the base is set from
+the run logs (backend §11, D14). There is no cap: a round with more left to fix than round 1 costs more.
 
 ## 3. UI states
 
@@ -213,10 +217,14 @@ PDF to score
 │ Pages             │ 2–7      │                       # pageRanges(): "2–5, 7"
 │ Bars              │ 42       │                       # the sum of pages[].bars over the ticked pages
 │ Circled bars      │ 24       │                       # the sum of pages[].circledBars over the ticked pages
+                                                       # from round 2, two rows instead: Bars to fix (quote.fixBars)
+                                                       # and Spots to check (quote.checkSpots)
 │ Time              │ ~10 min  │                       # quote.etaSeconds
 │ Fix total         │ 42 cr    │                       # quote.credits
 └───────────────────┴──────────┘
 30 credits, plus 1 for every 2 circled bars.           # from quote.rule (§6.2), never hard-coded
+                                                       # from round 2: "15 credits, plus 1 for every 2 bars to fix
+                                                       # or spots to check."
 Page 1 has no music, so it isn't ticked.               # only when a non-music page exists
 You have 120 cr · 78 left after      [ Fix It · 42 cr ]
 I'll email you when it's done. If you stop it, unused credits come back.      Cancel
@@ -230,6 +238,10 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   {circledBarsPerCredit} circled bars." The numbers come from `quote.rule`, so the line always agrees with the
   server. A **circled bar** is one bar on one staff inside a red circle. A circle around a whole system counts every
   bar on every staff in it (backend §11).
+- **From round 2,** the table shows **Bars to fix** and **Spots to check** instead of Circled bars, and the rule line
+  reads "{baseCredits} credits, plus 1 for every {circledBarsPerCredit} bars to fix or spots to check." A bar to fix is
+  one bar on one staff inside a circle that is still to fix; a fix with no bar counts as 1. A spot to check counts 1
+  however many bars it covers.
 - **The quote.** The UI never computes a price. Each selection change calls `POST …/quote`, debounced by 300 ms, and
   drops any reply that doesn't match the current selection. While the quote loads, the button reads
   "Fix It · …" and is disabled.
@@ -300,8 +312,8 @@ English-only (backend D5).
 | any new kind | "to check" | "The first reading wasn't sure about this spot. The AI will check it against the page." |
 
 **From round 2,** the circles are the agent's items left (`kind: "agent"`):
-- The title is made the same way, from `bars` and `staves`. An item with no bar sits in page 1's title area, and its
-  title is "The whole score".
+- The title is made the same way, from `bars` and `staves`, then ": still to fix" (`need: "fix"`) or ": not checked
+  yet" (`need: "check"`). An item with no bar sits in page 1's title area, and its title starts "The whole score".
 - The note shows `what`, then `why`, as the agent wrote them. The prompt asks for plain words a singer understands
   (backend C4). This is the only place the UI shows the agent's own text; it isn't translated in v1.
 
@@ -425,6 +437,7 @@ export type PdfQuestion = {
   bars: string[];
   staves: { partId: string; partName: string; staff: number; staffCount: number }[];
   boxes: [number, number, number, number][];   // [x0, y0, x1, y1] in points on the shown page, origin top-left, y down
+  need?: "fix" | "check";        // kind "agent" only: known to be wrong, or not checked against the PDF yet
   what?: string;                 // kind "agent" only: what's left, in the agent's words
   why?: string;                  // kind "agent" only: why it wasn't done
 };
@@ -468,7 +481,9 @@ export type PdfImportQuote = {
   quoteId: string;
   pages: number[];
   bars: number;
-  circledBars: number;
+  circledBars: number;           // from round 2: fixBars + checkSpots
+  fixBars?: number;              // from round 2: staff-bars still to fix, plus 1 for each fix with no bar
+  checkSpots?: number;           // from round 2: 1 for each spot not checked yet
   credits: number;               // rule.baseCredits + ceil(circledBars / rule.circledBarsPerCredit)
   rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
   balance: number;               // the user's spendable credits now
@@ -580,7 +595,8 @@ No file names and no titles are logged.
 - Cancel;
 - working → done → the score shown and the follow-up added once;
 - working → round 2, partly fixed and nothing fixed: the reason section, the score so far's pages or the PDF's, the
-  agent's circles and notes, an item with no bar in page 1's title area, the locked ticks, Download, Fix It →
+  agent's circles and notes ("still to fix" and "not checked yet"), an item with no bar in page 1's title area, the
+  locked ticks, the Bars to fix and Spots to check rows and the round-2 rule line, Download, Fix It →
   working; Cancel in round 2 with the download reminder; Stop in round 2 → back to round 2's start;
 - every refusal code;
 - `quote_changed` re-quotes;

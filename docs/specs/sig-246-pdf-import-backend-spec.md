@@ -180,7 +180,7 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
 | `run(command, timeout_s)` | Runs a shell command in the sandbox's `/workspace` | `timeout_s ≤ 120`; output cut to 16 KB with a note saying so |
 | `look(path)` | Copies a PNG out of the sandbox and adds it to the next model request only | PNG only, ≤ 2000 px on a side (scaled down if larger), ≤ 8 MB |
 | `check(path)` | Copies the file out and runs the validator (C6). Returns its P0, P1 and P2 lists. Never ends the run. | Output cut to 16 KB, the most important first |
-| `submit(path, changes[], doubts[], remaining[])` | Runs the validator as the gate (§8.7). Each `remaining` item is `{bars, staves, what, why}`: `bars` is a range such as "12–14", a list, "all", or empty for something about the whole score (a missing subtitle); bars are counted from 1 in score order, as in Fermata's draft. `staves` is a list of staff numbers counted from the top of the system, or "all". The items become the next round's circles and its price (§8.10, §11). `what` and `why` are shown to the user in the circle's note. | Unlimited while budget remains |
+| `submit(path, changes[], doubts[], remaining[])` | Runs the validator as the gate (§8.7). Each `remaining` item is `{need, bars, staves, what, why}`. `need` is `fix` for something the agent knows is still wrong, or `check` for something it hasn't checked against the PDF yet. `bars` is a range such as "12–14", a list, "all", or empty for something about the whole score (a missing subtitle, the bar numbering, a final check of every bar); bars are counted from 1 in score order, as in Fermata's draft. `staves` is a list of staff numbers counted from the top of the system, or "all". The items become the next round's circles and its price (§8.10, §11). `what` and `why` are shown to the user in the circle's note. | Unlimited while budget remains |
 
 - **Each tool result** also carries `spent_usd`, `budget_usd` and `seconds_left`.
 - **Thought summaries** are logged (`include_thoughts=True`) and stripped from what goes back to the model, as in
@@ -192,6 +192,9 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
   `/workspace/input/score.pdf` and `/workspace/input/score_by_fermata.musicxml`.
 - **Prompt changes needed for rounds** (v2.6, worded by Alan before B2): `remaining` items use the bar numbering
   and staff numbers above, and `what` and `why` are written in plain words for a singer, because the user reads them.
+  Each item says whether it is a known error to fix or a part not yet checked (`need`), and one change or check
+  that applies to the whole score (the bar numbering, the credits, a final check of every bar) is one item with no
+  bar. The next round's price depends on both (§11).
 - **The next round** resumes the same agent: its saved conversation gets one more user turn, the round-start note
   (§8.10). If it can't be resumed, a fresh agent starts from the score so far, with a paragraph listing the items
   left. Alan words both before B2.
@@ -344,7 +347,7 @@ checked in phase 0).
 | `PDF_IMPORT_WRAPUP_RESERVE_USD` | | ✓ | 0.50 |
 | `PDF_IMPORT_RESUME_MAX_BYTES`, `PDF_IMPORT_RESUME_MAX_TOKENS` (§8.10) | | ✓ | 200 MB, 400k (B0 measures both) |
 | `PDF_IMPORT_MAX_WALL_SECONDS` | | ✓ | 3600 (phase B0 sets it from the measured p95) |
-| `PDF_IMPORT_BASE_CREDITS`, `PDF_IMPORT_CIRCLED_BARS_PER_CREDIT`, `PDF_IMPORT_BUDGET_USD_PER_CREDIT`, `PDF_IMPORT_RATE_VERSION` (§11) | ✓ | | 30, 2, 0.10, `2026-12-19` |
+| `PDF_IMPORT_BASE_CREDITS`, `PDF_IMPORT_RESUME_BASE_CREDITS`, `PDF_IMPORT_CIRCLED_BARS_PER_CREDIT`, `PDF_IMPORT_BUDGET_USD_PER_CREDIT`, `PDF_IMPORT_RATE_VERSION` (§11) | ✓ | | 30, 15, 2, 0.10, `2026-12-20` |
 | `PDF_IMPORT_REPAIR_MODE` (`agent` or `fake`) | | ✓ | `fake` in dev until B2, so the UI can be built against it |
 
 ### 7.5 Environments
@@ -378,9 +381,9 @@ round     1, 2, …                                                # the round b
 file      {name, bytes, sha256, pageCount, path}                 # path: GCS source.pdf
 fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath}
 pages     [{page, widthPt, heightPt, music, firstBar, lastBar, bars, staffBars, unreadStaffBars, circledBars, questions}]
-questions [{id, page, kind, bar, bars, staves:[{partId, partName, staff, staffCount}], boxes, what, why}]
+questions [{id, page, kind, bar, bars, staves:[{partId, partName, staff, staffCount}], boxes, need, what, why}]
           # boxes: [x0,y0,x1,y1], points, y down, on the pages the picker shows. Round 1: Fermata's questions.
-          # Later rounds: the agent's items left, kind "agent", with its what and why (§8.10)
+          # Later rounds: the agent's items left, kind "agent", with its need (fix or check), what and why (§8.10)
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
 repair    {attempt, quoteId, pages, title, credits, reservationId, execution, sandbox,
            budgetUsd, spentUsd, startedAt, heartbeatAt, stage, fraction, etaSeconds, stopRequested}
@@ -395,7 +398,8 @@ followUp  {id, role, content, timestamp} | null                 # the chat model
 
 - **Quotes** live in `pdfImportQuotes/{quoteId}`:
   `{importId, uid, pages, bars, circledBars, credits, budgetUsd, rateVersion, createdAt, expiresAt (+30 min)}`.
-  A later round's quote has the same shape and rule, with `round` added.
+  A later round's quote adds `round`, `fixBars`, `checkSpots` and `resume` (true when the saved agent can be resumed),
+  and its `circledBars` is `fixBars + checkSpots` (§11).
 - **The session** gets `activePdfImportId` while an import is choosing or repairing.
 - **Chat entries.** Session messages carrying `pdfImportId` are written at create, at Fix It and at the end, the same
   way Sing All's `singAllJobId` entries are. Their text is context for the chat model. The chat shows the card once,
@@ -477,7 +481,10 @@ quote(import, pages):
     import is choosing; pages ⊆ 1..pageCount, at least 1, ≤ PDF_MAX_CHOSEN_PAGES (else 400 pages_invalid)
     from round 2: pages == the score so far's pages, which are locked (else 400 pages_invalid)
     counts = per-page sums over the chosen pages: bars, circledBars          # this round's circles
-    credits = BASE_CREDITS + ceil(counts.circledBars / CIRCLED_BARS_PER_CREDIT)      # §11
+    base = BASE_CREDITS                                                      # 30
+    from round 2: base = RESUME_BASE_CREDITS (15) if the saved agent can be resumed (§8.10), else BASE_CREDITS;
+                  counts.circledBars = fixBars + checkSpots (§11)
+    credits = base + ceil(counts.circledBars / CIRCLED_BARS_PER_CREDIT)      # §11
     budgetUsd = credits × BUDGET_USD_PER_CREDIT
     store pdfImportQuotes/{quoteId}; return it with the user's balance, etaSeconds and the rule (base, bars per credit)
 
@@ -585,7 +592,8 @@ submit(path, changes, doubts, remaining):
   - **Charged when the agent fixed something:** the last submit listed `changes` and its file opens (passes P0).
     This rests on the agent's word, by Alan's choice. Nothing is committed to the Song until a round finishes, so a
     user can pay for a round whose file isn't in their Song yet. They can download it (UI spec §5.2).
-  - **The next round's circles** are the agent's `remaining` items, priced with the same rule (§11).
+  - **The next round's circles** are the agent's `remaining` items. Fixes are priced by the staff-bar and checks
+    count 1 each, from a base of 15 credits when the agent can be resumed (§11).
   - **Fix It resumes the same agent,** with its conversation and working files (§8.10).
   - **The chat payload** is `pdf_import_round_ended`: the round, `charged` this round and in all, the agent's last
     answer (§8.6), the P1 list, the number of circles and the price of the default next round. The chat model says
@@ -642,7 +650,8 @@ save_round(sandbox, outcome):                                    # in the job, w
     questions = one circle per item, boxes from the layout the picker will show:
                 the engraving of the score so far if there is one, else the PDF (the reader's bar and staff
                 geometry); an item with no bar → page 1's title area
-    pages[].circledBars = the items' staff-bars on each page, each counted once (§11)
+    pages[].fixBars, checkSpots, circledBars = the items' counts on each page (§11): fix items' staff-bars, each
+                counted once; 1 for a fix with no bar or a check, on the page of its first circle
     save the agent: the ADK session's events (thought signatures included) → session.json.gz
                     a tar of /workspace, copied out in 1 MB chunks (≤ PDF_IMPORT_RESUME_MAX_BYTES) → workspace.tar.gz
     write: status choosing, round + 1, pages, questions, scoreSoFar, resume, rounds += this round,
@@ -662,8 +671,9 @@ start of round N ≥ 2 (in the job):
 - **The pages stay the same** in every round: the pages chosen in round 1. The picker locks them (UI spec §5.3).
 - **A stop or a crash from round 2** puts back the state saved at the end of the round before: the score so far,
   the circles and the saved agent. Nothing from the stopped round is kept.
-- **The cost of resuming:** the first call reads the saved conversation without the cache, about 100k tokens, or
-  about $0.30 (b1p5v25's 99k-token wrap-up call cost $0.32). Later calls hit the cache again.
+- **The cost of resuming:** the first call reads the saved conversation without the cache, at $3 per million
+  tokens. The conversation grows with the round's spend, so this is about $0.49 after a $3.00 round and $0.74 after
+  Obradors' $4.80 (§11). b1p5v25's 99k-token wrap-up call cost $0.32. Later calls hit the cache again.
 - **The conversation grows each round.** Past `PDF_IMPORT_RESUME_MAX_TOKENS` the next round starts fresh.
 - **Untested:** reloading a Gemini conversation, thought signatures included, in a new process. B0 tests it, with
   Alan's go-ahead for the LLM spend: Obradors at $1.50, save, then resume with another $1.50. It checks that the
@@ -780,23 +790,63 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
   - the cost per usable score;
   - the share of jobs that reach the wrap-up.
 
-**Later rounds** (Alan, 2026-12-19) are priced with the same rule. Their circled bars are the staff-bars of the
-agent's items left (§8.10), each counted once:
+**Later rounds** (Alan, 2026-12-19 and 2026-12-20; D14). Each item the agent leaves says whether it is a known
+error (`fix`) or a part it hasn't checked against the PDF yet (`check`) (C4). Only fixes are counted by the bar, and
+a round that resumes the saved agent starts from a lower base, because the PDF has already been read:
 
 ```
-circledBars = the staff-bars the items name on the ticked pages, each counted once
-              (an item covers its bars × its staves; "all" means every bar or every staff;
-               an item that names no bar counts 1)
-credits     = BASE_CREDITS + ceil(circledBars / CIRCLED_BARS_PER_CREDIT)      # 30 + 1 for every 2
-budgetUsd   = credits × BUDGET_USD_PER_CREDIT
+fixBars    = the staff-bars that fix items name on the ticked pages, each counted once
+             + 1 for each fix item with no bar (a missing subtitle, the bar numbering)
+checkSpots = 1 for each check item, whatever bars it names
+base       = RESUME_BASE_CREDITS (15) when the saved agent can be resumed (§8.10)
+             BASE_CREDITS (30) when it can't: a fresh agent reads the PDF again
+credits    = base + ceil((fixBars + checkSpots) / CIRCLED_BARS_PER_CREDIT)       # 15 + 1 for every 2
+budgetUsd  = credits × BUDGET_USD_PER_CREDIT
 ```
 
-- **In the Obradors tests** (UI spec §2.1), round 2 would cost more than round 1's 48 credits:
-  - **63 credits after the v2.5 run.** One of its 3 items was "final re-check of all 22 bars, all staves, not run",
-    so all 66 staff-bars count.
-  - **64 credits after the v2.4 run.** One of its 8 items was "renumber all 22 bars", so all 66 count, plus 1 for
-    the missing subtitle and credits text.
-  - See D14.
+- **There is no cap** (Alan, 2026-12-20). A later round can cost more than round 1 when more is left to fix.
+- **Why a check counts 1:** one engrave check compares the whole file with the PDF sign by sign, however many bars
+  it covers. A fix costs work in each bar. A fix to the whole score (the bar numbering, the credits) is one edit.
+- **Whether the agent can be resumed** is known at the quote: the saved files are there, the model and prompt version
+  are the current ones, and the conversation is within `PDF_IMPORT_RESUME_MAX_TOKENS`. If the restore then fails in
+  the job, a fresh agent works on the 15-base budget. It reaches the wrap-up sooner, and the round is free if it
+  fixes nothing.
+
+**How 15 was set.** Round 1's base pays for a fixed cost of $1.52, mostly reading the PDF before the first fix: in
+the runs where the agent wrote its fixes at the end, 60–70% of the spend came before the first write. A resumed round
+doesn't read the PDF again. Its fixed cost is the first call, which reads the saved conversation without the cache,
+plus the final check and submit:
+
+| Input | Value | Source |
+|---|---|---|
+| Conversation size | 17k tokens + 46k per $1 spent | fit over all 785 calls of the 19 phase 0 runs (b10, b5, b2e, b1p5, b1p5v25). b1p5v25 ended at 99k tokens after $1.46; Adam (b5) at 215k after $4.29 |
+| The first resumed call | conversation × $3.00 per 1M tokens, plus about $0.03 of output | Gemini list price, no cache |
+| Final check and submit | $0.15 median, $0.33 at the 75th percentile | spend after the last write to the working file, 18 runs |
+
+A round that runs out has spent its budget, so its conversation size follows from round 1's price:
+
+| Round 1 | Conversation | First resumed call | Fixed cost of the resumed round |
+|---|---|---|---|
+| 30 cr ($3.00) | 155k | $0.49 | $0.64 |
+| 35 cr ($3.50) | 178k | $0.56 | $0.71 |
+| 48 cr ($4.80), Obradors | 238k | $0.74 | $0.89 |
+| 69 cr ($6.90), Adam | 334k | $1.03 | $1.18 |
+| at the 400k cap | 400k | $1.23 | $1.38 |
+
+- **Same method as round 1:** the budget is 2× the fixed cost. Over the 10 scores of the table above, the mean fixed
+  cost is $0.77, so the base budget is $1.53, or 15 credits ($1.50).
+- **$1.50 covers the fixed cost alone of all 10 scores,** and of a conversation at the 400k cap ($1.38).
+- **The rate per bar stays 1 credit for every 2.** Each call in a resumed round reads the whole conversation from
+  the cache ($0.15 per 1M tokens), so it costs about $0.01–0.03 more than an average call of round 1. B0's resume
+  test measures this; if it matters, the rate per bar changes for later rounds, with a new `rateVersion`.
+
+**The Obradors tests** (UI spec §2.1), as if round 1 had been quoted 48 credits:
+- **After the v2.5 run: 17 credits.** All 3 items left were checks (a final check of every bar, the piano's slurs
+  and tuplet brackets, the trill lines and hairpins): 15 + ceil(3 / 2). Its $1.70 budget leaves about $0.46 after the
+  first call ($0.74) and before the wrap-up reserve ($0.50), for the engrave check, the bar 20 clef and the submit.
+- **After the v2.4 run: about 45 credits.** Its 8 items were all fixes. The bar numbering and the credits have no
+  bar (2); the vocal beams, lyrics, trill and hairpins name 13 staff-bars; the piano arpeggios and the bars 11–12
+  and 21–22 name 44: 15 + ceil(59 / 2). Round 1 fixed nothing in that run, so it wasn't charged.
 
 ## 12. FullScore: the full-detail parsed score (C9)
 
@@ -942,7 +992,8 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
     release when not; nothing committed either way;
   - the next round's circles: items placed on the engraving and on the PDF; an item with no bar in page 1's title
     area; "all"; overlaps counted once; no items at all, so the circles stay;
-  - the quote from round 2: the locked pages and the same rule;
+  - the quote from round 2: the locked pages; fix items counted by the staff-bar, each once; a check or a fix with
+    no bar counted 1, on the page of its first circle; base 15 when the agent can be resumed, 30 when it can't;
   - resume with a fake model: the session saved and loaded with its thought signatures, the workspace restored, the
     round-start note added once, spend and the wrap-up reset; the fresh start when the files are missing, the model
     or prompt changed, or the token or size cap is passed;
@@ -1000,5 +1051,5 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D11 | Where the agent loop runs | **A Cloud Run Job** (§6.2), replacing the preprocess-worker plan in the SIG-244 draft |
 | D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
 | D13 | The wrap-up call misses the prompt cache when the submit is forced | **Decided (Alan, 2026-12-19): force the submit and pay full price.** The quote doesn't change. Tune it later from the daily report (§8.6, §14). |
-| D14 | A later round counts, and circles, every staff-bar the agent lists as left. In both Obradors tests, one item covered every bar, so every system would be circled and round 2 would cost 63–64 credits, more than round 1 (48). | **Open.** Options: (a) cap a later round's price at round 1's; (b) the prompt asks the agent to list only spots that may still be wrong, and to report a skipped whole-score check as one item with no bar (counted 1, circled in the title area); (c) both. |
+| D14 | A later round counted every staff-bar the agent listed as left. In both Obradors tests, one item covered every bar, so round 2 would have cost 63–64 credits, more than round 1 (48). | **Decided (Alan, 2026-12-20):** each item is a `fix` or a `check`; fixes count by the staff-bar, a check or a fix with no bar counts 1; a round that resumes the saved agent starts from 15 credits, not 30 (measured from the run logs); no cap (§11). Obradors' round 2: 17 credits (v2.5 run) or about 45 (v2.4 run). |
 | D15 | Circle the checks' P1 problems too? In the Obradors v2.5 run, the checks found a clef change in bar 20 that the agent didn't list. | **Open.** Recommendation: yes, counted like the agent's items, with a note that the check found it. |
