@@ -13,29 +13,24 @@ import { circleRects, drawScore, type ScoreDrawing, type SheetRect } from "./osm
 
 const DATA_URL = "/prototype-data/pdf-import/";
 
-// The PDF's pages. src: a page without music, shown from the PDF (pdf.js in the product).
-type Page = { src?: string; music: boolean; bars?: [number, number]; parts?: string; label?: string; circledBars: number };
 type Question = {
   id: number; page: number; kind: string; category?: string; bars: number[]; staves: number[]; title: string; text: string;
 };
 type Data = {
-  file: string; title: string; composer: string; parts: string[]; pages: Page[]; questions: Question[]; draft: string;
+  file: string; title: string; composer: string; parts: string[]; questions: Question[]; draft: string;
 };
 type Variant = "b1" | "b2";
 type Stage = "studio" | "reading" | "pages" | "working" | "done";
 type Mark = { q: Question; rects: SheetRect[] }; // a circle's ellipses on one page
-// A page of the picker: one of OSMD's pages of the draft, or a PDF page where the first reading found no music.
-type View =
-  | { kind: "sheet"; sheet: number; bars: [number, number]; circled: number; marks: Mark[] }
-  | { kind: "pdf"; page: Page };
+// A page of the picker: one of OSMD's pages of the draft. No PDF page is shown or chosen (UI spec D-U9).
+type View = { sheet: number; bars: [number, number]; circled: number; marks: Mark[] };
 
 const CREDITS = 120;
 // Backend §11, round 1: 25 credits, plus 1 for every 3 circled bars on the ticked pages.
 const BASE_CREDITS = 25;
 const CIRCLED_BARS_PER_CREDIT = 3;
 
-// The picker's pages: OSMD's pages in order, each PDF page without music put back where it sits among the bars.
-// A page's circled bars are the staff-bars inside its circles: a bar sits on one page, so they add up.
+// The picker's pages: OSMD's pages in order. A page's circled bars are the staff-bars inside its circles: a bar sits on one page, so they add up.
 function viewsOf(data: Data, d: ScoreDrawing): View[] {
   const marksOn = d.sheets.map(() => [] as Mark[]);
   const cellsOn = d.sheets.map(() => new Set<string>());
@@ -55,19 +50,12 @@ function viewsOf(data: Data, d: ScoreDrawing): View[] {
       if (c) cellsOn[c.sheet].add(`${b}:${st}`);
     }
   }
-  const noMusic = data.pages
-    .map((page, i) => ({ page, after: Math.max(0, ...data.pages.slice(0, i).map((p) => p.bars?.[1] ?? 0)) }))
-    .filter(({ page }) => !page.music);
-  const views: View[] = [];
-  d.sheets.forEach((sh, k) => {
-    while (noMusic.length && noMusic[0].after < sh.firstBar) views.push({ kind: "pdf", page: noMusic.shift()!.page });
+  return d.sheets.map((sh, k) => {
     const marks = marksOn[k].sort((a, b) => a.rects[0].y - b.rects[0].y || a.rects[0].x - b.rects[0].x);
-    views.push({ kind: "sheet", sheet: k, bars: [sh.firstBar, sh.lastBar], circled: cellsOn[k].size + extraOn[k], marks });
+    return { sheet: k, bars: [sh.firstBar, sh.lastBar], circled: cellsOn[k].size + extraOn[k], marks };
   });
-  for (const { page } of noMusic) views.push({ kind: "pdf", page });
-  return views;
 }
-const defaultTicks = (views: View[]) => views.map((v) => v.kind === "sheet");
+const defaultTicks = (views: View[]) => views.map(() => true);
 
 function useVariant(): [Variant, (v: Variant) => void] {
   const initial = new URLSearchParams(window.location.search).get("v") === "b2" ? "b2" : "b1";
@@ -96,7 +84,7 @@ const pageRanges = (ns: number[]) => {
 };
 
 // Everything the chat card and the score panel both need about the current choice of pages.
-type Choice = { pages: number[]; bars: number; circled: number; questions: number; price: number; noMusic: number[] };
+type Choice = { pages: number[]; bars: number; circled: number; questions: number; price: number };
 
 export default function PdfImportPrototype() {
   const [variant, setVariant] = useVariant();
@@ -184,7 +172,7 @@ export default function PdfImportPrototype() {
   const choice: Choice | null = data
     ? (() => {
         const on = views.map((v, i) => ({ v, i })).filter(({ i }) => ticked[i]);
-        const sheets = on.flatMap(({ v }) => (v.kind === "sheet" ? [v] : []));
+        const sheets = on.map(({ v }) => v);
         const circled = sheets.reduce((n, v) => n + v.circled, 0);
         return {
           pages: on.map(({ i }) => i),
@@ -192,7 +180,6 @@ export default function PdfImportPrototype() {
           circled,
           questions: new Set(sheets.flatMap((v) => v.marks.map((m) => m.q.id))).size,
           price: on.length ? BASE_CREDITS + Math.ceil(circled / CIRCLED_BARS_PER_CREDIT) : 0,
-          noMusic: on.filter(({ v }) => v.kind === "pdf").map(({ i }) => i),
         };
       })()
     : null;
@@ -331,7 +318,6 @@ export default function PdfImportPrototype() {
               <ScoreArea
                 stage={stage}
                 variant={variant}
-                data={data}
                 views={views}
                 drawing={drawing}
                 ticked={ticked}
@@ -393,7 +379,7 @@ function ChatFlow({ stage, data, fileName, title, setTitle, choice, progress, on
           <p>
             {stage === "reading"
               ? "Opening your PDF in the score panel…"
-              : "I've opened your PDF in the score panel. Tick the pages you want as a score; I've already ticked the pages with music."}
+              : "I've opened your PDF in the score panel. Tick the pages you want as a score; they're all ticked to start."}
           </p>
         </div>
       </div>
@@ -451,12 +437,6 @@ function FixCard({ stage, data, title, setTitle, choice, progress, onFix, onCanc
           {BASE_CREDITS} credits, plus 1 for every {CIRCLED_BARS_PER_CREDIT} circled bars.
         </span>
       ) : null}
-      {quoting && choice.noMusic.length ? (
-        <p className="pi-note">
-          I found no music on {choice.noMusic.length === 1 ? "page" : "pages"} {pageRanges(choice.noMusic.map((i) => i + 1))}. If you keep {choice.noMusic.length === 1 ? "it" : "them"}, the AI looks again, for a little extra.
-        </p>
-      ) : null}
-
       {quoting ? (
         <>
           <div className="sing-all-total-line">
@@ -491,8 +471,8 @@ function FixButton({ choice, onFix }: { choice: Choice; onFix: () => void }) {
 }
 
 // ------------------------------------------------------------------ the score panel
-function ScoreArea({ stage, variant, data, views, drawing, ticked, setTicked, choice, progress, openPage, onRead }: {
-  stage: Stage; variant: Variant; data: Data; views: View[]; drawing: ScoreDrawing | null; ticked: boolean[];
+function ScoreArea({ stage, variant, views, drawing, ticked, setTicked, choice, progress, openPage, onRead }: {
+  stage: Stage; variant: Variant; views: View[]; drawing: ScoreDrawing | null; ticked: boolean[];
   setTicked: (t: boolean[]) => void; choice: Choice; progress: number; openPage: (i: number) => void; onRead: () => void;
 }) {
   if (stage === "studio") {
@@ -503,7 +483,7 @@ function ScoreArea({ stage, variant, data, views, drawing, ticked, setTicked, ch
       </div>
     );
   }
-  if (stage === "reading") return <Reading pdfPages={data.pages.length} views={views} drawing={drawing} onDone={onRead} />;
+  if (stage === "reading") return <Reading views={views} drawing={drawing} onDone={onRead} />;
   if (stage === "pages") return <PagePicker variant={variant} views={views} drawing={drawing} ticked={ticked} setTicked={setTicked} choice={choice} openPage={openPage} />;
   if (stage === "working") {
     const chosen = views.map((v, i) => ({ v, i })).filter(({ i }) => ticked[i]);
@@ -540,16 +520,15 @@ function OsmdScore({ url }: { url: string }) {
   return <div className="pi-osmd" ref={host} />;
 }
 
-// A page as the picker shows it: one of OSMD's pages of the draft, or the PDF's page where there is no music.
+// A page as the picker shows it: one of OSMD's pages of the draft.
 function ViewArt({ view, drawing, alt }: { view: View; drawing: ScoreDrawing | null; alt: string }) {
-  if (view.kind === "pdf") return view.page.src ? <img src={DATA_URL + view.page.src} alt={alt} /> : null;
   const sheet = drawing?.sheets[view.sheet];
   if (!sheet) return null;
   return <div className="pi-svg" role="img" aria-label={alt} dangerouslySetInnerHTML={{ __html: sheet.svg }} />;
 }
 
 const viewMeta = (v: View) =>
-  v.kind === "sheet" ? (v.bars[0] === v.bars[1] ? `Bar ${v.bars[0]}` : `Bars ${v.bars[0]}–${v.bars[1]}`) : v.page.label ?? "No music found";
+  v.bars[0] === v.bars[1] ? `Bar ${v.bars[0]}` : `Bars ${v.bars[0]}–${v.bars[1]}`;
 
 function PagePicker({ variant, views, drawing, ticked, setTicked, choice, openPage }: {
   variant: Variant; views: View[]; drawing: ScoreDrawing | null; ticked: boolean[]; setTicked: (t: boolean[]) => void;
@@ -575,12 +554,12 @@ function PagePicker({ variant, views, drawing, ticked, setTicked, choice, openPa
       ) : null}
       <div className="pi-grid">
         {views.map((v, i) => {
-          const qn = v.kind === "sheet" ? v.marks.length : 0;
+          const qn = v.marks.length;
           return (
             <div key={i} className={clsx("pi-card", { off: !ticked[i] })}>
               <button type="button" className="pi-thumb" onClick={() => openPage(i)} aria-label={`Open page ${i + 1}`}>
                 <ViewArt view={v} drawing={drawing} alt="" />
-                {v.kind === "sheet" && qn > 0 ? <MarkerChip variant={variant} n={variant === "b1" ? v.circled : qn} /> : null}
+                {qn > 0 ? <MarkerChip variant={variant} n={variant === "b1" ? v.circled : qn} /> : null}
               </button>
               <label className="pi-card-foot">
                 <input type="checkbox" checked={ticked[i] ?? false} onChange={() => toggle(i)} />
@@ -598,8 +577,8 @@ function PagePicker({ variant, views, drawing, ticked, setTicked, choice, openPa
   );
 }
 
-// Skeletons, one per PDF page, until OSMD has drawn the draft; then its pages fill in, in order.
-function Reading({ pdfPages, views, drawing, onDone }: { pdfPages: number; views: View[]; drawing: ScoreDrawing | null; onDone: () => void }) {
+// Three skeletons until OSMD has drawn the draft (the page count is OSMD's, not known before); then its pages fill in.
+function Reading({ views, drawing, onDone }: { views: View[]; drawing: ScoreDrawing | null; onDone: () => void }) {
   const [tick, setTick] = useState(0);
   const ready = views.length > 0;
   useEffect(() => {
@@ -607,7 +586,7 @@ function Reading({ pdfPages, views, drawing, onDone }: { pdfPages: number; views
     const t = window.setInterval(() => setTick((n) => n + 1), 160);
     return () => window.clearInterval(t);
   }, [ready]);
-  const count = ready ? views.length : pdfPages;
+  const count = ready ? views.length : 3;
   const shown = ready ? Math.min(views.length, tick) : 0;
   const done = ready && shown === views.length;
   const onDoneRef = useRef(onDone);
@@ -654,7 +633,7 @@ function PageViewer({ variant, views, drawing, index, ticked, choice, onFix, onT
   const view = views[index];
   // Each circle placed on OSMD's drawing from its bars and staves: one ellipse per system it spans (UI spec §5.4),
   // in reading order, so the notes are numbered top to bottom, left to right.
-  const marks = view.kind === "sheet" ? view.marks : [];
+  const marks = view.marks;
   const [hover, setHover] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
   const active = pinned ?? hover;
@@ -667,7 +646,7 @@ function PageViewer({ variant, views, drawing, index, ticked, choice, onFix, onT
         <button type="button" className="pi-icon-btn" onClick={onClose} aria-label="Back to pages"><ArrowLeft size={18} /></button>
         <div className="pi-sheet-title">
           <h2>Page {index + 1} of {views.length}</h2>
-          <span className="pi-small">{viewMeta(view)}{marks.length && view.kind === "sheet" ? ` · ${variant === "b1" ? `${view.circled} circled bars` : `${marks.length} ${marks.length === 1 ? "note" : "notes"}`}` : ""}</span>
+          <span className="pi-small">{viewMeta(view)}{marks.length ? ` · ${variant === "b1" ? `${view.circled} circled bars` : `${marks.length} ${marks.length === 1 ? "note" : "notes"}`}` : ""}</span>
         </div>
         <label className="pi-include">
           <input type="checkbox" checked={ticked[index] ?? false} onChange={() => onToggle(index)} />
@@ -678,7 +657,7 @@ function PageViewer({ variant, views, drawing, index, ticked, choice, onFix, onT
       <div className="pi-viewer-body">
         <button type="button" className="pi-nav prev" onClick={() => onMove(-1)} disabled={index === 0} aria-label="Previous page"><ChevronLeft size={22} /></button>
         <div className="pi-viewer-scroll" onClick={() => setPinned(null)}>
-          <div className={clsx("pi-page", { "pi-page-drawn": view.kind === "sheet" })}>
+          <div className="pi-page pi-page-drawn">
             <ViewArt view={view} drawing={drawing} alt={`Page ${index + 1}`} />
             {marks.map(({ q, rects }, n) => {
               const on = active === q.id;
@@ -725,7 +704,7 @@ function PageViewer({ variant, views, drawing, index, ticked, choice, onFix, onT
       <div className="pi-viewer-bar">
         <span className="pi-small pi-viewer-hint">
           {marks.length === 0
-            ? view.kind === "sheet" ? "Nothing on this page looked doubtful. The AI still checks every bar." : "I found no music on this page, so it's left out unless you tick it."
+            ? "Nothing on this page looked doubtful. The AI still checks every bar."
             : `${isTouch() ? "Tap" : "Point at"} a ${variant === "b1" ? "circle" : "note"} to see what I'll check. You don't need to fix anything: the AI does.`}
         </span>
         {/* The chat's card has Fix It beside the panel; on a stacked (phone or tablet) layout the chat is out of view, so repeat it here. */}

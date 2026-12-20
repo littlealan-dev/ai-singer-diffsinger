@@ -8,68 +8,6 @@
   "Voice 3",
   "Piano"
  ],
- "pages": [
-  {
-   "src": "page-1.png",
-   "music": false,
-   "label": "No music found",
-   "circledBars": 0
-  },
-  {
-   "music": true,
-   "bars": [
-    1,
-    8
-   ],
-   "parts": "Voice + piano",
-   "circledBars": 36
-  },
-  {
-   "music": true,
-   "bars": [
-    9,
-    15
-   ],
-   "parts": "Voice + piano",
-   "circledBars": 35
-  },
-  {
-   "music": true,
-   "bars": [
-    16,
-    21
-   ],
-   "parts": "Voice + piano",
-   "circledBars": 24
-  },
-  {
-   "music": true,
-   "bars": [
-    22,
-    27
-   ],
-   "parts": "Voice + piano",
-   "circledBars": 7
-  },
-  {
-   "music": true,
-   "bars": [
-    28,
-    33
-   ],
-   "parts": "Voice + piano",
-   "circledBars": 27
-  },
-  {
-   "music": true,
-   "bars": [
-    34,
-    44
-   ],
-   "parts": "Voice + piano",
-   "circledBars": 52
-  }
- ],
  "questions": [
   {
    "page": 1,

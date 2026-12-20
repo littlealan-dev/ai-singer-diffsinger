@@ -8,7 +8,8 @@ This spec and the UI spec replace the SIG-244 draft (`docs/specs/sig-244-engrave
 the main checkout, 2026-12-15). What carries over from it: the credit pattern (reserve, settle, release), the
 safety rules, and the telemetry. What changed since then:
 
-- **Page selection** is new, and the draft preview has gone.
+- **Choosing what to fix** is new: the user ticks pages of the drawn draft, and the API gets their bars, never a PDF
+  page number (D-U9). The draft preview has gone.
 - **Fermata runs as its own Cloud Run service**, `fermata-reader`, not as a binary inside our images.
 - **The repair runs in its own Cloud Run Job**, no longer in the preprocess worker.
 - **Validation** uses the re-engrave comparison against the PDF, sorted into P0, P1 and P2. The old structural
@@ -22,9 +23,9 @@ A user drops a digitally engraved PDF into the studio. Within a few seconds the 
 
 1. reads the PDF with Fermata, a free rule-based reader;
 2. checks Fermata's draft against the PDF with our validator, the same check as the submit gate (D15);
-3. returns the draft, each page's bars, Fermata's doubtful spots ("questions") and the check's problems. The UI
-   draws each page's bars of the draft with OSMD, in OSMD's own layout, and circles both kinds of spot (D-U7);
-4. quotes a fixed credit price for the pages the user ticks.
+3. returns the draft, Fermata's doubtful spots ("questions") and the check's problems. The UI draws the draft with
+   OSMD in the app's page layout, and circles both kinds of spot (D-U7);
+4. quotes a fixed credit price for the bars on the pages the user ticks (D-U9).
 
 When the user presses **Fix It**:
 
@@ -49,7 +50,7 @@ When the user presses **Fix It**:
 ## 3. Scope
 
 In:
-- `POST` a PDF into a Song; the Fermata read; page facts and questions for the UI; a quote for any set of pages.
+- `POST` a PDF into a Song; the Fermata read; the questions for the UI; a quote for any set of bars.
 - Fix It: the credit reservation, the repair job, the agent, the sandbox, the validation, the commit to the Song,
   settlement or release, Stop, Cancel, expiry, and the restore on reload.
 - A chat message written by the chat model when the job ends, and an email.
@@ -75,7 +76,7 @@ Out (separate stories):
    │                  └─ on Fix It: reserve credits (C7), then start a job execution ─┐     │
    │                                                                                  ▼     │
    │                pdf-import-repair  (Cloud Run Job, one execution per Fix It)  (C3)      │
-   │                  ├─ HTTP ─► fermata-reader: facts of the chosen pages (for C6)         │
+   │                  ├─ GCS: the whole PDF's facts, from the reading (for C6)              │
    │                  ├─ agent loop: ADK + model adapter (C4) ──────────────────────────────┼──► Gemini API
    │                  │                                                                     │    (AI Studio key of this project)
    │                  ├─ SandboxClient (C5) ────────────────────────────────────────────────┼──► Agent Platform sandbox
@@ -98,7 +99,7 @@ Three rules shape it:
 | # | Component | Where it runs | New code (proposed paths) |
 |---|---|---|---|
 | C1 | **Fermata reader**: `POST /read` and `POST /facts` | its own private Cloud Run service, `fermata-reader` | `services/fermata-reader/` (Rust, pinned copyist commit), `src/backend/pdf_import/fermata.py` (client) |
-| C2 | **Import service**: endpoints, store, quote, page trimming | `sightsinger-api` | `src/backend/pdf_import/{api,store,quote,pages}.py` |
+| C2 | **Import service**: endpoints, store, quote, trimming to the chosen bars | `sightsinger-api` | `src/backend/pdf_import/{api,store,quote,bars}.py` |
 | C3 | **Repair job**: runs one Fix It from start to end | Cloud Run Job `pdf-import-repair` | `src/backend/pdf_import/job.py`, `Dockerfile.pdf-import-job` |
 | C4 | **Agent**: ADK loop, tools, prompt, budget, model adapter | inside C3 | `src/backend/pdf_import/{agent,agent_model,budget}.py`, `src/backend/config/system_prompt_pdf_import_agent.txt` |
 | C5 | **Sandbox**: an interface plus the Agent Platform implementation, and the in-image runner | client in C3; runner in the sandbox | `src/backend/pdf_import/sandbox.py`, `docker/pdf-import-sandbox/{Dockerfile,runner.py}`, `scripts/setup_pdf_import_sandbox.py` |
@@ -125,7 +126,7 @@ request timeout, memory limit), so our code manages no process, thread pool or r
 | Endpoint | Request | Response |
 |---|---|---|
 | `POST /read` | the PDF bytes (`application/pdf`, ≤ 20 MB) | `200` JSON with these fields: <br>• `refusal`: `null`, or `{reason}` <br>• `musicxml`, `fmn` <br>• `pages[]`: `{page, width_pt, height_pt, systems, bars:[{number, staff, bbox}]}` <br>• `unread[]`: `{bar, staff, reason}` <br>• `questions[]` and `latent[]`, in Fermata's own form: `{id, bar, bars, staves, kind, ask, why, page, spot, choices}` <br>• `stats`: `{ms, systems, bars, notes, syllables}` |
-| `POST /facts` | the PDF bytes: the whole PDF from the API at the reading (for the gate on the draft, D15), the chosen pages from the job | `200` JSON: the PDF-side facts the validator compares against (bars, noteheads, lyric lines, text, signs, stems, beams), in the shape the harness's `pdfgate.py` and `engrave_check.py` read today |
+| `POST /facts` | the PDF bytes: the whole PDF, from the API at the reading (for the gate on the draft, D15). The job reuses these facts (§8.6). | `200` JSON: the PDF-side facts the validator compares against (bars, noteheads, lyric lines, text, signs, stems, beams), in the shape the harness's `pdfgate.py` and `engrave_check.py` read today |
 | `GET /healthz` | – | `200` once the server is up (the Cloud Run startup probe) |
 
   - Every response carries `copyistRev` and `readerVersion`.
@@ -160,9 +161,9 @@ request timeout, memory limit), so our code manages no process, thread pool or r
 ### C2. Import service (in the API)
 
 - Implements the endpoints in UI spec §6.
-- `pages.py` holds the one function that maps Fermata's bars to pages, and the one function that trims a draft
-  to a set of pages (§8.4).
-- `quote.py` prices a set of pages (§11).
+- `bars.py` holds the one function that trims the draft to the chosen bars, and the one that limits the PDF's facts
+  to the PDF bars lined up with them (§8.4).
+- `quote.py` prices a set of bars (§11).
 - `store.py` handles Firestore and GCS (§8).
 
 ### C3. Repair job
@@ -192,6 +193,9 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
   submit the working file as it is),
   in `src/backend/config/system_prompt_pdf_import_agent.txt`. It names no score, font or engraver. Paths are
   `/workspace/input/score.pdf` and `/workspace/input/score_by_fermata.musicxml`.
+- **When only part of the score is chosen** (D-U9), the agent still gets the whole PDF, and the draft holds only the
+  chosen bars. One added sentence tells it to transcribe only those bars, by their printed numbers, and to leave the
+  rest of the PDF out. Alan words it before B2. With every bar chosen, the default, nothing is added.
 - **Prompt changes needed for rounds** (v2.6, worded by Alan before B2): `remaining` items use the bar numbering
   and staff numbers above, and `what` and `why` are written in plain words for a singer, because the user reads them.
   Each item says whether it is a known error to fix or a part not yet checked (`need`), and one change or check
@@ -289,7 +293,7 @@ See §10 and §8.8.
 | Item | Kind | Project / region | Image | Started by | Size and scaling | Identity |
 |---|---|---|---|---|---|---|
 | `sightsinger-api` | Cloud Run service (existing) | sightsinger-app / us-east4 | `sightsinger-cpu-backend` (unchanged) | users | unchanged | existing API service account |
-| `fermata-reader` | **Cloud Run service (new)** | sightsinger-app / us-east4 | `fermata-reader:<copyist-rev>-<ver>` | the API (read at upload) and the job (facts), with ID tokens; `--no-allow-unauthenticated` | 1 vCPU, 2 GiB, concurrency 1, `--timeout=30s`; prod min 1 / max 10 instances, dev min 0. B0 measures memory and whether min 1 is worth its idle cost. | new SA `fermata-reader@sightsinger-app`, no roles |
+| `fermata-reader` | **Cloud Run service (new)** | sightsinger-app / us-east4 | `fermata-reader:<copyist-rev>-<ver>` | the API (read and facts at upload), with ID tokens; `--no-allow-unauthenticated` | 1 vCPU, 2 GiB, concurrency 1, `--timeout=30s`; prod min 1 / max 10 instances, dev min 0. B0 measures memory and whether min 1 is worth its idle cost. | new SA `fermata-reader@sightsinger-app`, no roles |
 | `pdf-import-repair` | **Cloud Run Job (new)** | sightsinger-app / us-east4 | `sightsinger-pdf-import-job` | the API, via `run.googleapis.com/v2/…:run` with `PDF_IMPORT_ID` in env (the Sing All package pattern) | 2 vCPU, 4 GiB, `--task-timeout=7200s`, `--max-retries=1`, parallelism 1 | new SA `pdf-import-job@sightsinger-app` |
 | Sandbox instance and template | Agent Platform (new) | gen-lang-client-0416786104 / us-central1 | `pdf-import-sandbox:<tag>` in Artifact Registry there | created per Fix It by the job | 2 CPU, 4 GiB, TTL = wall cap + 10 min | none inside; the sandbox service agent pulls the image |
 | Gemini for the agent | API | gen-lang-client-0416786104 | – | the job | key spend cap set in AI Studio | AI Studio key in Secret Manager |
@@ -321,7 +325,7 @@ See §10 and §8.8.
 
 | Grant | To | Why |
 |---|---|---|
-| `roles/run.invoker` on `fermata-reader` | API service account and `pdf-import-job` SA | Call the reader |
+| `roles/run.invoker` on `fermata-reader` | API service account | Call the reader. The job doesn't: it reuses the facts from the reading. |
 | none | `fermata-reader` SA | The reader reads nothing and calls nothing |
 | Permission to run `pdf-import-repair` with overrides (the same role the API has on `sing-all-package`) | API service account | Start an execution per Fix It |
 | `roles/datastore.user`, Storage object admin on the app bucket, Secret Manager accessor on the three secrets below | `pdf-import-job` SA | Read and write the import record, files, credits and the Song |
@@ -341,8 +345,8 @@ checked in phase 0).
 | Setting | API | Job | Start value |
 |---|---|---|---|
 | `PDF_IMPORT_ENABLED`, `PDF_IMPORT_ALLOWLIST` | ✓ | | off in prod; test accounts only |
-| `FERMATA_READER_URL`, `FERMATA_READER_AUTH` (`id_token` or `none`), `FERMATA_READER_TIMEOUT_SECONDS` | ✓ | ✓ | the service URL, `id_token`, 30 |
-| `PDF_MAX_BYTES`, `PDF_MAX_PAGES`, `PDF_MAX_CHOSEN_PAGES` | ✓ | | 20 MB, 40, 12 |
+| `FERMATA_READER_URL`, `FERMATA_READER_AUTH` (`id_token` or `none`), `FERMATA_READER_TIMEOUT_SECONDS` | ✓ | | the service URL, `id_token`, 30 |
+| `PDF_MAX_BYTES`, `PDF_MAX_PAGES` | ✓ | | 20 MB, 40 |
 | `PDF_IMPORT_JOB` (full job resource name), `PDF_IMPORT_JOB_TRANSPORT` (`cloud_run_job` or `inline`) | ✓ | | like `SING_ALL_PACKAGE_*` |
 | `PDF_IMPORT_SANDBOX` (`agent_platform` or `fake`), `PDF_IMPORT_SANDBOX_PROJECT`, `_LOCATION`, `_INSTANCE`, `_TEMPLATE` | | ✓ | the SIG-246 project, us-central1 |
 | `PDF_IMPORT_AGENT_MODEL`, `PDF_IMPORT_AGENT_REASONING`, `PDF_IMPORT_AGENT_KEY_SECRET` | | ✓ | `gemini:gemini-4-neon`, `high` |
@@ -381,13 +385,11 @@ checked in phase 0).
 uid, sessionId, status, createdAt, updatedAt, expiresAt          # while choosing: 24 h after create in round 1, 7 days after the last round ended later
 round     1, 2, …                                                # the round being chosen, run, or last run (§8.10)
 file      {name, bytes, sha256, pageCount, path}                 # path: GCS source.pdf
-fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath}
-pages     [{page, widthPt, heightPt, music, firstBar, lastBar, firstBarIndex, lastBarIndex, bars, staffBars,
-            unreadStaffBars, circledBars, questions}]
-          # firstBarIndex, lastBarIndex: the page's first and last bar in score order (from 1). The UI draws just
-          # these bars of the file for the page, in OSMD's own layout: bars per line and lines per page needn't
-          # match the PDF (Alan, 2026-12-20; UI spec §5.5)
-questions [{id, page, kind, bar, bars, barIndexes, staves:[{partId, partName, staff, staffCount}], need, category,
+fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath, musicPages, staffBars, unreadStaffBars}
+          # musicPages, staffBars, unreadStaffBars: telemetry only. No PDF page is shown or chosen: the UI draws the
+          # draft with OSMD and the user ticks OSMD's pages (UI spec §5.3, §5.5; D-U9)
+chosenBars [[first, last], …] | null   # round 1's chosen bars, in the draft's score order from 1; set at its Fix It
+questions [{id, kind, bar, bars, barIndexes, staves:[{partId, partName, staff, staffCount}], need, category,
             what, why}]
           # bars: as printed, for the note's title; barIndexes: score order from 1, for placing the circle on
           # OSMD's drawing. No boxes: the UI places every circle from OSMD's bar positions (UI spec §5.4).
@@ -395,7 +397,7 @@ questions [{id, page, kind, bar, bars, barIndexes, staves:[{partId, partName, st
           # their category (D15). Later rounds: the agent's items left, kind "agent", with its need (fix or check),
           # what and why; and the gate's P1 problems on the score so far, kind "check" (§8.10)
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
-repair    {attempt, quoteId, pages, title, credits, reservationId, execution, sandbox,
+repair    {attempt, quoteId, barRanges, title, credits, reservationId, execution, sandbox,
            budgetUsd, spentUsd, startedAt, heartbeatAt, stage, fraction, etaSeconds, stopRequested}
 rounds    [{round, credits, charged, spentUsd, ending, changes[], doubts[], remaining[], p1[]}]   # one per ended round
 scoreSoFar {round, musicxmlPath} | null                       # from the last round that fixed something
@@ -407,7 +409,8 @@ followUp  {id, role, content, timestamp} | null                 # the chat model
 ```
 
 - **Quotes** live in `pdfImportQuotes/{quoteId}`:
-  `{importId, uid, pages, bars, circledBars, credits, budgetUsd, rateVersion, createdAt, expiresAt (+30 min)}`.
+  `{importId, uid, barRanges, bars, circledBars, credits, budgetUsd, rateVersion, createdAt, expiresAt (+30 min)}`.
+  `barRanges` are the chosen bars, in the draft's score order; `bars` is how many.
   A later round's quote adds `round`, `fixBars`, `checkSpots` and `resume` (true when the saved agent can be resumed),
   and its `circledBars` is `fixBars + checkSpots` (§11).
 - **The session** gets `activePdfImportId` while an import is choosing or repairing.
@@ -417,13 +420,12 @@ followUp  {id, role, content, timestamp} | null                 # the chat model
 - **The API view.** `GET /pdf-imports/{id}` returns the UI spec §6.2 shape: the record minus `uid`, paths,
   `fermata`, the quote and reservation ids, the budget and spend, `resume`, the paths in `scoreSoFar`, and the result's `changes`/`doubts`/`remaining`/
   `warnings`. The workspace response adds `song.activePdfImportId` and `pdfImportId` on messages (UI spec §6.5).
-  `GET /pdf-imports/availability` and `GET /pdf-imports/{id}/source` are in UI spec §6.1.
+  `GET /pdf-imports/availability` is in UI spec §6.1.
 
 ### 8.2 GCS: `users/{uid}/sessions/{sid}/pdf-imports/{importId}/`
 
 ```
 source.pdf  review.json  draft.musicxml  draft_gate.json  facts_full.json  (written at the reading, §8.4)
-facts.json  (chosen pages only, written by the job)
 runs/{attempt}/events.jsonl  looks/{n}.png  submits/{n}.musicxml  validation/{n}.json
 runs/{attempt}/session.json.gz  workspace.tar.gz  score_so_far.musicxml   # saved when a round runs out (§8.10)
 result.musicxml  full_score.json
@@ -463,15 +465,13 @@ create_import(session, file, replace):
     facts = fermata.facts(pdf) → facts_full.json                 # C1, all pages
     gate = validate(draft, pdf, facts).p1 → draft_gate.json       # C6, §9; about 2 s for the largest score (Adam)
         a crash in the check → log it, and go on with Fermata's questions only (the price then counts only those)
-    pages = pages_from_review(review)          # music = the page has ≥ 1 bar; first/last printed bar numbers;
-                                               # firstBarIndex and lastBarIndex; staffBars and unreadStaffBars (telemetry),
-                                               # circledBars (§11) and questions per page; a bar sits on one page,
-                                               # so the per-page circledBars add up across pages
+    counts = musicPages, staffBars, unreadStaffBars from the review → fermata (telemetry)
     questions = questions_from_review(review)  # Fermata's questions only (not `latent`); staves mapped to
                                                # {partId, partName, staff, staffCount}; bars → barIndexes
               + questions_from_gate(gate)      # D15: one circle per problem, kind "check", need "fix", its category;
                                                # a problem on a staff-bar Fermata already circled adds no circle;
-                                               # the missing words make one circle in page 1's title area
+                                               # the missing words make one circle with no bar, which the
+                                               # UI draws round the title area
     write the record (status choosing, round 1, expiresAt now + 24 h), the card message, session.activePdfImportId
     return the record
 ```
@@ -486,23 +486,29 @@ create_import(session, file, replace):
 - **Same file again:** a choosing import of the same user and Song with the same `sha256` and `copyistRev` is
   returned as is.
 
-**Trimming to the chosen pages:** this is one function in `pages.py`, used by the job.
+**Trimming to the chosen bars:** two functions in `bars.py`, used by the job. The PDF itself is never cut: the
+agent gets all of it (D-U9).
 
 ```
-trim_to_pages(review, pages):
-    pdf_subset   = pypdfium2: a new document with the chosen pages, in order
-    draft_subset = the draft's measures whose bars sit on the chosen pages, in order;
-                   the first kept measure gets the clef, key and time signature in force at that point
-    return pdf_subset, draft_subset
+trim_to_bars(draft, barRanges):
+    draft_subset = the draft's measures in the chosen ranges, in order; when every bar is chosen, the draft as is;
+                   the first kept measure of each range gets the clef, key and time signature in force at that point
+    return draft_subset                         # its bar i is the i-th chosen bar of the draft
+
+facts_for_bars(facts_full, draft_gate, barRanges):
+    the PDF's facts limited to the PDF bars that the reading's check lined up with the chosen bars (§9), with any
+    PDF bar the check couldn't line up that sits between two of them; when every bar is chosen, facts_full as is
 ```
 
 ### 8.5 Quote and Fix It (in the API)
 
 ```
-quote(import, pages):
-    import is choosing; pages ⊆ 1..pageCount, at least 1, ≤ PDF_MAX_CHOSEN_PAGES (else 400 pages_invalid)
-    from round 2: pages == the score so far's pages, which are locked (else 400 pages_invalid)
-    counts = per-page sums over the chosen pages: bars, circledBars          # this round's circles
+quote(import, barRanges):
+    import is choosing
+    round 1: barRanges = [[first, last], …] in the draft's score order from 1: at least one, ascending, not
+             overlapping, within the draft (else 400 bars_invalid)
+    from round 2: no barRanges (else 400 bars_invalid): the round carries on with round 1's chosen bars
+    counts = bars: how many bars are chosen; circledBars over the chosen bars (§11)          # this round's circles
     base = BASE_CREDITS                                                      # 25
     from round 2: base = RESUME_BASE_CREDITS (15) if the saved agent can be resumed (§8.10), else BASE_CREDITS;
                   counts.circledBars = fixBars + checkSpots (§11)
@@ -518,7 +524,8 @@ repair(import, quoteId, credits, title):
             guard=ImportStartGuard, reservation_ttl_seconds=3 h)
         guard.read : the import is still choosing (else 409 import_not_choosing); the Song has no other running work
                      (else 409 song_busy); the user has no other repairing import (else 409 repair_active)
-        guard.write: status repairing; repair{attempt: round, …, budgetUsd: quote.budgetUsd}; session.activePdfImportId
+        guard.write: status repairing; repair{attempt: round, barRanges, …, budgetUsd: quote.budgetUsd};
+                     round 1: chosenBars = quote.barRanges; session.activePdfImportId
     insufficient balance → 402 insufficient_credits
     start_job_execution(PDF_IMPORT_JOB, {"PDF_IMPORT_ID": importId})       # §7.2
         failure to start → release, status failed (job_start_failed)
@@ -532,13 +539,13 @@ repair(import, quoteId, credits, title):
 main(importId):
     rec = load; if rec.status is terminal: exit 0                   # idempotent on a retry
     heartbeat every 30 s: repair.heartbeatAt, stage, fraction, etaSeconds
-    pdf_subset, draft_subset = trim_to_pages(review, rec.repair.pages)       # §8.4
-    facts = fermata.facts(pdf_subset)  → facts.json             # C1; unavailable: back off ≤ 5 min, then failed (job_failed)
+    draft_subset = trim_to_bars(draft, rec.chosenBars)                       # §8.4
+    facts = facts_for_bars(facts_full.json, draft_gate.json, rec.chosenBars) # §8.4: no reader call
     if PDF_IMPORT_REPAIR_MODE == fake: result = draft_subset after 20 s of fake progress; go to finish
     budget = rec.repair.budgetUsd − rec.repair.spentUsd             # fixed at Fix It (§11); spend survives a retry
     sandbox = create_sandbox(ttl = MAX_WALL + 600)
     try:
-        round 1: put score.pdf and score_by_fermata.musicxml (draft_subset) into /workspace/input/
+        round 1: put score.pdf (the whole PDF) and score_by_fermata.musicxml (draft_subset) into /workspace/input/
         later rounds: restore the saved agent and its workspace, or start fresh (§8.10)
         outcome = run_agent(sandbox, budget, facts, stop = lambda: rec.repair.stopRequested)
         if the round ran out (§8.8): save_round(sandbox, outcome)              # §8.10, before the sandbox goes
@@ -665,9 +672,8 @@ state goes through storage.
 ```
 save_round(sandbox, outcome):                                    # in the job, when a round runs out (§8.8)
     if the round fixed something:
-        scoreSoFar = the candidate → score_so_far.musicxml; the UI draws it with OSMD, page by page (UI spec §5.5)
-        pages[].firstBarIndex, lastBarIndex = the score so far's bars on each chosen page, from the check's line-up
-                     of its bars with the PDF's (§9); while no round has fixed anything, Fermata's, as in round 1
+        scoreSoFar = the candidate → score_so_far.musicxml; the UI draws it with OSMD (UI spec §5.5). It holds
+                     only the chosen bars, counted from 1
     items = the last submit's `remaining`; with no submit, the `remaining` of the last submit call the model made
             (§8.6); with none at all, the round's circles stay as they were
     gate  = the validator's P1 problems on the score so far (D15): the candidate's, from the gate, when the round
@@ -675,15 +681,16 @@ save_round(sandbox, outcome):                                    # in the job, w
             has fixed anything), about 2 s
     items += one fix item per gate problem, `kind` "check", with its category; a problem on a staff-bar that an
              agent fix item already covers adds no circle; the problems with no bar (words missing from the file)
-             make one item in page 1's title area
+             make one item with no bar
     questions = one circle per item, with its bars in score order (barIndexes) and staves; the UI places it on
-                OSMD's drawing of the score so far, or of Fermata's draft while no round has fixed anything;
-                an item with no bar → page 1's title area
-    pages[].fixBars, checkSpots, circledBars = the items' counts on each page (§11): fix items' staff-bars, each
-                counted once; 1 for a fix with no bar or a check, on the page of its first circle
+                OSMD's drawing of the score so far; while no round has fixed anything, on Fermata's whole draft,
+                with the trimmed draft's bar i mapped back to the i-th chosen bar; an item with no bar → the title
+                area
+    fixBars, checkSpots = the items' counts (§11): fix items' staff-bars, each counted once; 1 for a fix with no
+                bar or a check
     save the agent: the ADK session's events (thought signatures included) → session.json.gz
                     a tar of /workspace, copied out in 1 MB chunks (≤ PDF_IMPORT_RESUME_MAX_BYTES) → workspace.tar.gz
-    write: status choosing, round + 1, pages, questions, scoreSoFar, resume, rounds += this round,
+    write: status choosing, round + 1, questions, scoreSoFar, resume, rounds += this round,
            expiresAt now + 7 days, followUp
 
 start of round N ≥ 2 (in the job):
@@ -697,7 +704,7 @@ start of round N ≥ 2 (in the job):
         the prompt plus a paragraph listing the items left
 ```
 
-- **The pages stay the same** in every round: the pages chosen in round 1. The picker locks them (UI spec §5.3).
+- **The bars stay the same** in every round: the bars chosen in round 1. The picker locks its ticks (UI spec §5.3).
 - **A stop or a crash from round 2** puts back the state saved at the end of the round before: the score so far,
   the circles and the saved agent. Nothing from the stopped round is kept.
 - **The cost of resuming:** the first call reads the saved conversation without the cache, at $3 per million
@@ -737,9 +744,12 @@ Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
    are never given to the agent.
 4. Known false alarm that can't be fixed: a mark MusicXML can't hold (Sullivan's footnote pointer, Palestrina's range
    sign). Those are E8+E9, which is P2, so they don't block.
-5. **A selection that starts mid-piece.** The first chosen page may not print a time signature, but the trimmed
-   draft carries one. The validator must not count, as "in the file but not printed", the clef, key and time
-   signature in force at the first kept bar.
+5. **A selection that is part of the score** (D-U9). The check compares only the PDF bars lined up with the chosen
+   bars (`facts_for_bars`, §8.4).
+   - The first chosen bar may not print a time signature, but the trimmed draft carries one. The validator must not
+     count, as "in the file but not printed", the clef, key and time signature in force at the first kept bar.
+   - Words outside any bar (a title, credits) belong to a piece, not a bar. How they are matched to a part of a
+     PDF with two pieces is worked out in B0, on a concert programme from the corpus.
 
 Speed: about 2 s for the largest score (Adam), locally.
 
@@ -769,11 +779,11 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
 
 - **The circles in round 1** are Fermata's questions (spots it wasn't sure of) and the gate's problems on Fermata's
   draft (spots where the draft doesn't match the PDF), D15. The gate runs at the reading (§8.4).
-- **Circled bars** are counted over the chosen pages. Each bar on each staff inside a red circle counts once, however
-  many circles it is in.
+- **Circled bars** are counted over the chosen bars. Each chosen bar on each staff inside a red circle counts once,
+  however many circles it is in; a circle's bars outside the chosen bars don't count.
   - A circle around a whole system (a `part` question) counts every bar on every staff in it.
-  - Words missing from the file (a subtitle, a credit) have no bar: together they make one circle in page 1's title
-    area and count 1.
+  - Words missing from the file (a subtitle, a credit) have no bar: together they make one circle round the title
+    area and count 1, when the first bar is chosen.
   - **Bars the check can't line up.** The bar check lines the file's bars up with the PDF's by how many noteheads
     each holds. A bar whose notes differ too much can't be lined up, so it is reported twice: as a PDF bar with no
     file bar, and as a file bar with no PDF bar. Each such pair is one bar with wrong notes: it is circled once, on
@@ -781,7 +791,8 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
     bar before it, counted 1) or an extra one (circled whole).
   - This is the number the card shows, so users can check their price.
 - **Users are told:** "Fix It costs 25 credits, plus 1 for every 3 bars I've circled."
-- **There is no page term.** With the current prompt, each page adds only about $0.05 of cost.
+- **There is no page term.** With the current prompt, each page adds only about $0.05 of cost. The agent now gets
+  the whole PDF, so a long PDF with only a small part chosen pays for pages it doesn't need; not measured yet (D17).
 
 **How the values were set:**
 
@@ -850,7 +861,7 @@ error (`fix`) or a part it hasn't checked against the PDF yet (`check`) (C4). On
 a round that resumes the saved agent starts from a lower base, because the PDF has already been read:
 
 ```
-fixBars    = the staff-bars that fix items name on the ticked pages, each counted once; fix items include the
+fixBars    = the staff-bars that fix items name, each counted once; fix items include the
                gate's problems on the score so far (D15)
              + 1 for each fix item with no bar (a missing subtitle, the bar numbering; the gate's missing words
                together count 1)
@@ -983,7 +994,7 @@ FullScore
 |---|---|
 | `PDF_MAX_BYTES` | 20 MB |
 | `PDF_MAX_PAGES` (read) | 40 (a concert programme may be long) |
-| `PDF_MAX_CHOSEN_PAGES` (repaired) | 12 |
+| Pages repaired | the whole PDF, up to `PDF_MAX_PAGES` (D-U9). The 12-page cap on chosen pages is gone with page numbers; D17 |
 | Active imports per Song | 1. One repairing import per user, like Sing All. |
 | Choosing import lifetime | 24 h in round 1; 7 days after the last round ended from round 2 (§8.9); then its files are deleted |
 | Saved agent | the workspace ≤ `PDF_IMPORT_RESUME_MAX_BYTES`, the conversation ≤ `PDF_IMPORT_RESUME_MAX_TOKENS`; past either, the next round starts fresh |
@@ -1004,7 +1015,7 @@ FullScore
 
 **Events** (one log line each, prefixed `pdf_import_`):
 - `created{pages, music_pages, questions, read_ms, producer}`, `refused{code, producer}`;
-- `quoted{pages, circled_bars, credits, budget_usd}`, `repair_started{credits, budget_usd, model}`;
+- `quoted{bars, circled_bars, credits, budget_usd}`, `repair_started{credits, budget_usd, model}`;
 - `submit{n, p0, p1, p2}`, `check{n, p0, p1, p2}`;
 - `done{charged, spent_usd, budget_usd, wrapped_up, sandbox_s, wall_s, model_calls, tokens, changes, doubts, remaining, warnings}`;
 - `round_ended{round, fixed, charged, changes, items_left, circled_bars, next_credits}`;
@@ -1032,8 +1043,8 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 - **Fermata client:**
   - parsing the `/read` JSON for a scan refusal, an unreadable refusal and a normal read;
-  - page facts: pages with no music, the first and last printed bars, unread bars per page;
-  - the question mapping: staff names, printed bars and score-order bar indexes; the pages' system starts;
+  - the counts: pages with music, staff-bars and unread staff-bars;
+  - the question mapping: staff names, printed bars and score-order bar indexes;
 - **The gate at the reading:** Fermata's questions plus the gate's problems on the draft; a problem on a staff-bar
   Fermata already circled adds no circle; the missing words as one title-area circle; a crash in the check falls
   back to Fermata's questions only;
@@ -1042,22 +1053,23 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
   - a golden read of two corpus PDFs;
   - the body cap, `not_pdf` and a refusal;
   - the timeout exit.
-- **`trim_to_pages`:** a pickup; the attributes carried into the first kept bar; non-adjacent pages; a bar split
-  across a page break.
+- **`trim_to_bars` and `facts_for_bars`:** every bar chosen gives the draft and the facts as they are; a pickup; the
+  attributes carried into the first kept bar of each range; two ranges; a range whose first bar the check couldn't
+  line up.
 - **Quote:**
   - circled bars: a `part` question counts every bar on every staff of its system;
-  - per-page counts add up across pages;
+  - a circle partly inside the chosen bars counts only its chosen bars; the title-area circle counts only when the
+    first bar is chosen;
   - the base and the rounding up;
   - `budgetUsd = credits × 0.10`;
-  - an empty selection, too many pages, expiry, `quote_changed`.
+  - an empty selection, overlapping or out-of-range bars, bars sent from round 2, expiry, `quote_changed`.
 - **Rounds:**
   - the two endings when a round runs out: settle when the last submit listed changes and its file passes P0,
     release when not; nothing committed either way;
-  - the next round's circles: items with score-order bar indexes, for the score so far and for the draft; an item
-    with no bar in page 1's title
-    area; "all"; overlaps counted once; no items at all, so the circles stay;
-  - the quote from round 2: the locked pages; fix items counted by the staff-bar, each once; a check or a fix with
-    no bar counted 1, on the page of its first circle; base 15 when the agent can be resumed, 25 when it can't;
+  - the next round's circles: items with score-order bar indexes, for the score so far, and for the whole draft
+    after a round that fixed nothing (mapped back from the trimmed draft); an item with no bar; "all"; overlaps counted once; no items at all, so the circles stay;
+  - the quote from round 2: no bars sent; fix items counted by the staff-bar, each once; a check or a fix with
+    no bar counted 1; base 15 when the agent can be resumed, 25 when it can't;
   - the gate's problems as circles: from the candidate when the round fixed something, else from the validator run
     on the score so far; bars in score order from 1 on a draft that numbers its first bar "0"; a problem on a
     staff-bar an agent fix already covers adds no circle and no price; missing words make one title-area item;
@@ -1096,7 +1108,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 | Phase | Tasks | Done when |
 |---|---|---|
-| **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.5 and the wall cap from measured p95; measure long scores with no circles (8–12 pages) and refit §11's cost fit on the current prompt; test resuming a saved agent and measure its size (§8.10) | each item has its result; §11's values hold, or Alan has agreed new ones |
+| **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.5 and the wall cap from measured p95; measure long scores with no circles (8–12 pages) and a long PDF with a small part chosen (D17), and refit §11's cost fit on the current prompt; test resuming a saved agent and measure its size (§8.10) | each item has its result; §11's values hold, or Alan has agreed new ones |
 | **B1. Read and quote** | C1 `fermata-reader` service (code, image, deploy script) and its client; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
 | **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); rounds: the endings when a round runs out, saving and resuming the agent, the score so far, the next round's circles (§8.8, §8.10); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
 | **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
@@ -1113,7 +1125,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
 | D7 | Email when the job ends | **Yes**, through Brevo, like Sing All. The UI promises it ("I'll email you when it's done"). |
 | D8 | Keep the source PDF after `done`? | **Keep it 30 days, not shown in the UI**, for support and a future re-check, then delete it. It is deleted with the Song before that. |
-| D9 | Allow non-adjacent pages (e.g. 2, 3, 5)? | **Yes.** The chosen pages are read as one score, in page order. |
+| D9 | Allow non-adjacent pages (e.g. 2, 3, 5)? | **Yes.** The quote gets one bar range per run of ticked pages, and the chosen bars are read as one score, in order. |
 | D10 | FullScore scope | **Build it in B1**, used for the card's facts and the result, and stored. Moving `parse_score` and synthesis onto it is its own story (§12.4). |
 | D11 | Where the agent loop runs | **A Cloud Run Job** (§6.2), replacing the preprocess-worker plan in the SIG-244 draft |
 | D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
@@ -1121,3 +1133,4 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D14 | A later round counted every staff-bar the agent listed as left. In both Obradors tests, one item covered every bar, so round 2 would have cost 63–64 credits, more than round 1 (48). | **Decided (Alan, 2026-12-20):** each item is a `fix` or a `check`; fixes count by the staff-bar, a check or a fix with no bar counts 1; a round that resumes the saved agent starts from a lower base, measured from the run logs; no cap (§11). After the D15 refit: 15 credits + 1 for every 3 (it was 15 + 1 for every 2). Obradors' round 2: 17 credits (v2.5 run) or about 36 (v2.4 run). |
 | D15 | Circle the gate's P1 problems too? In the Obradors v2.5 run, the gate at the wrap-up found a clef change in bar 20 that the agent didn't list: the agent writes its list in the same call that submits, so it can't include what the gate then finds. | **Decided (Alan, 2026-12-20):** yes, and the quote counts them. At the reading, the gate's problems on Fermata's draft are circled with Fermata's questions (§8.4); at each round end, the gate's problems on the score so far (§8.10). Round 1's price was fitted again for this (§11, D1). |
 | D16 | Round 1's quote: also run the gate on Fermata's draft at the reading, and circle and price its problems? | **Decided (Alan, 2026-12-20): yes,** as part of D15. Refit from the phase 0 runs and the current validator's results on the 10 drafts: 25 + 1 for every 3 circled bars (§11). Obradors: 57 circled bars, 44 credits. |
+| D17 | The 12-page cap on what is repaired. It was a cap on the PDF pages the user chose; the agent now gets the whole PDF (up to 40 pages), and the user chooses bars (D-U9). | **Open.** Recommendation: drop it. The budget still caps the spend: a long PDF with a small part chosen reaches the wrap-up sooner, so it loses accuracy, not money. B0 measures one (a concert programme with one piece chosen); if reading the unchosen pages costs too much, the job gives the agent only the PDF pages that hold the chosen bars, worked out from the reading's line-up, with no page number in the API. |

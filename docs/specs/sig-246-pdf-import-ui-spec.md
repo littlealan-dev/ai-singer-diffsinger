@@ -18,8 +18,8 @@ this:
 - **The score panel** shows the score as first read: Fermata's MusicXML drawn by OSMD, laid out as the app lays
   out a score's pages. The pages are OSMD's: how many there are, the bars per line and the lines per page needn't
   match the PDF, and the user ticks these pages (Alan, 2026-12-20). Seeing its own score drawn shows the user
-  that the PDF was read, even where it still has mistakes (Alan, 2026-12-20). A PDF page without music shows the
-  PDF's page, in its place among the bars. Pages with music are already ticked. The spots the first reading wasn't sure of, and the spots where a check
+  that the PDF was read, even where it still has mistakes (Alan, 2026-12-20). Every page is ticked to start. The
+  server gets the bars on the ticked pages, never a PDF page number (D-U9). The spots the first reading wasn't sure of, and the spots where a check
   against the PDF found a problem, are circled in red, like a human reviewer's marks. Each circle has a short
   handwritten note.
 - **The chat** shows a card in the style of the Sing All card: the song title and composer, what will be fixed, the
@@ -38,8 +38,8 @@ this:
 
 | # | The user | Chat panel (left) | Score panel (right) |
 |---|---|---|---|
-| 1 | Drops a PDF anywhere on the studio, or picks one with "Choose a file" or **+** → "Add a score…" | User bubble "Added {file}". The card bubble, with the lead line "Opening your PDF in the score panel…" | Header "Opening your PDF…". One skeleton thumbnail per page (the count comes from the PDF, read locally) |
-| 2 | Waits a few seconds (`POST` returns `choosing`) | Lead line: "I've opened your PDF in the score panel. Tick the pages you want as a score; I've already ticked the pages with music." The card shows its title, composer, table and **Fix It · N cr** | Header "Choose the pages · {file}". `PagePicker`: thumbnails with ticks, "N bars to check" red chips, a "No music found" label, Select all / Select none, and a review line |
+| 1 | Drops a PDF anywhere on the studio, or picks one with "Choose a file" or **+** → "Add a score…" | User bubble "Added {file}". The card bubble, with the lead line "Opening your PDF in the score panel…" | Header "Opening your PDF…". Three skeleton thumbnails, until the score is drawn |
+| 2 | Waits a few seconds (`POST` returns `choosing`) | Lead line: "I've opened your PDF in the score panel. Tick the pages you want as a score; they're all ticked to start." The card shows its title, composer, table and **Fix It · N cr** | Header "Choose the pages · {file}". `PagePicker`: thumbnails with ticks, "N bars to check" red chips, Select all / Select none, and a review line |
 | 3 | Ticks or unticks pages | The table (pages, bars, circled bars, time, total) and the button price update | Ticks change |
 | 4 | Clicks a page | – | `PageViewer` opens inside the panel: the page at full width, with red circles. Hover or tap a circle for its handwritten note. ‹ › move between pages; Esc or ✕ closes. At 980 px wide or less, the viewer bar has its own **Fix It · N cr** |
 | 5 | Edits the title (optional) | The title field in the card | – |
@@ -76,7 +76,7 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 | Score panel pages | Fermata's draft, drawn by OSMD in the app's page layout: OSMD's pages, as many as it needs, not the PDF's | the **score so far:** the agent's last file, drawn the same way. While no round has fixed anything, Fermata's draft again. |
 | Circles | the spots Fermata wasn't sure of, and the problems the check against the PDF found in Fermata's draft | the spots the agent reported as left, each one still to fix or not checked yet, and the problems the final check found in the score so far (still to fix). One with no bar (a missing subtitle) is circled in page 1's title area. |
 | Notes | worded by the UI from `kind`, and from `category` for the check's problems (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. The final check's problems are worded by the UI from their category. |
-| Ticks | the pages with music, changeable | the same pages as round 1, all ticked and locked |
+| Ticks | every page, changeable | locked: the round carries on with round 1's bars (§5.3) |
 | Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
 | Price | 25 + 1 for every 3 circled bars | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 25 instead of 15 when the saved agent can't be resumed. |
 | Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
@@ -143,7 +143,7 @@ on the client.
 | UI stage | When | Chat card | Score panel |
 |---|---|---|---|
 | `reading` | the PDF is dropped and the `POST` is in flight | lead line only, with a spinner | skeletons |
-| `pages` | `status = choosing`, any round | full card, Fix It enabled when ≥ 1 page is ticked and the quote is loaded; from round 2, with the reason section | `PagePicker` (+ `PageViewer`): the PDF, or the score so far |
+| `pages` | `status = choosing`, any round | full card, Fix It enabled when ≥ 1 page is ticked and the quote is loaded; from round 2, with the reason section | `PagePicker` (+ `PageViewer`): Fermata's draft, or the score so far |
 | `working` | `status = repairing` | progress, Stop | scan view |
 | `done` | `status = done` | "✓ Fixed · N cr" | the committed score |
 | `refused` | `status = refused`, or the `POST` failed | the reason (§6.4), and "Upload a MusicXML file instead" | back to before |
@@ -221,9 +221,9 @@ Round 1 fixed part of the score · 44 cr charged        # or "Round 1 fixed noth
 PDF to score
 [ editable title  ]  by {composer}                     # from import.draft; the title is required, ≤ 120 characters
 ┌───────────────────┬──────────┐
-│ Pages             │ 2–7      │                       # pageRanges(): "2–5, 7"
-│ Bars              │ 42       │                       # the bars on the ticked pages
-│ Circled bars      │ 51       │                       # the circled bars on the ticked pages (§5.3)
+│ Pages             │ 2–7      │                       # pageRanges() of the ticked pages: "2–5, 7"
+│ Bars              │ 42       │                       # quote.bars: the bars on the ticked pages
+│ Circled bars      │ 51       │                       # quote.circledBars: the circled bars on the ticked pages
                                                        # from round 2, two rows instead: Bars to fix (quote.fixBars)
                                                        # and Spots to check (quote.checkSpots)
 │ Time              │ ~10 min  │                       # quote.etaSeconds
@@ -232,7 +232,6 @@ PDF to score
 25 credits, plus 1 for every 3 circled bars.           # from quote.rule (§6.2), never hard-coded
                                                        # from round 2: "15 credits, plus 1 for every 3 bars to fix
                                                        # or spots to check."
-Page 1 has no music, so it isn't ticked.               # only when a non-music page exists
 You have 120 cr · 78 left after      [ Fix It · 42 cr ]
 I'll email you when it's done. If you stop it, unused credits come back.      Cancel
 ```
@@ -249,8 +248,11 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   reads "{baseCredits} credits, plus 1 for every {circledBarsPerCredit} bars to fix or spots to check." A bar to fix is
   one bar on one staff inside a circle that is still to fix; a fix with no bar counts as 1. A spot to check counts 1
   however many bars it covers.
-- **The quote.** The UI never computes a price. Each selection change calls `POST …/quote`, debounced by 300 ms, and
-  drops any reply that doesn't match the current selection. While the quote loads, the button reads
+- **The quote.** The UI never computes a price. Each selection change calls `POST …/quote` with the ticked pages'
+  bars, debounced by 300 ms, and drops any reply that doesn't match the current selection.
+  - **The bars sent** are each ticked page's first and last bar (from OSMD's drawing, §5.5), as score-order ranges,
+    with ranges that touch merged: pages 2, 3 and 5 send `[[8, 18], [26, 30]]`.
+  - **From round 2** the request is `{}`: the round carries on with round 1's bars. While the quote loads, the button reads
   "Fix It · …" and is disabled.
 - **Not enough credits.** When `quote.credits > quote.balance`, the button becomes **Top up** and opens the existing
   top-up flow (as `SingAllCard`'s `onTopUp` does). The line reads "You have {balance} cr · {credits} needed".
@@ -269,27 +271,29 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 
 ### 5.3 Score panel: `PdfImportPanel`
 
-- **`Reading`:** one skeleton thumbnail per page, shown in the panel, until the record and the draft are in and
-  OSMD has drawn it.
+- **`Reading`:** three skeleton thumbnails, shown in the panel until the record and the draft are in and OSMD has
+  drawn it. The number of pages isn't known before that: it is OSMD's, not the PDF's.
 - **`PagePicker`:**
-  - a grid of page thumbnails: OSMD's pages of Fermata's draft (§5.5), numbered from 1 in order, with each PDF page
-    without music put in where it sits among the bars (after the PDF page before it). Each has a checkbox, the page
-    number, "Bars a–b" (or "No music found"), and the "N bars to check" red-ring chip, shown when N is above 0;
+  - a grid of page thumbnails: OSMD's pages of Fermata's draft (§5.5), numbered from 1 in order. Each has a
+    checkbox, the page number, "Bars a–b", and the "N bars to check" red-ring chip, shown when N is above 0;
+  - **no PDF page is shown** (D-U9). A PDF page where Fermata found no music, such as a programme's cover, has no
+    bars, so it has no page here; the agent still gets the whole PDF;
   - **N, a page's circled bars,** is counted by the UI: the staff-bars inside the circles on that page, from the
     questions' `barIndexes` and staves, each counted once, plus 1 for a circle with no bar. A bar sits on one page,
-    so the pages' counts add up to the import's;
+    so the pages' counts add up to the import's, and the ticked pages' counts to the quote's (the server counts the
+    same way; the card shows the quote's);
   - **Select all / Select none**;
   - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.
-- **The default selection** is every page with `music = true`. Pages without music can be ticked, and are priced
-  like any page.
+- **The default selection** is every page.
 - **From round 2:**
-  - the thumbnails are the score so far's pages when `scoreSoFar` is set, else Fermata's draft's pages again;
-  - the ticks are locked on the round 1 pages, with the tooltip "This round carries on with the pages you chose";
+  - the thumbnails are the score so far's pages when `scoreSoFar` is set, all ticked: it holds only the chosen bars.
+    Otherwise Fermata's draft's pages again, with the pages holding `chosenBars` ticked;
+  - the ticks are locked, with the tooltip "This round carries on with the pages you chose";
     Select all / Select none are hidden;
   - the chip reads "N spots left" and the review line "{n} spots left to check · click a page to see them".
 - **`PageViewer`:**
-  - the page drawn by OSMD at the panel's width (the PDF's page where there is no music);
+  - the page drawn by OSMD at the panel's width;
   - one red ellipse per circle (§5.4), each a `<button>` whose `aria-label` is the note's title;
   - the bar holds ‹ ›, "Page n of N", the page's tick, ✕, and Fix It at 980 px or less;
   - a hint, "Tap a circle to see what I'll check";
@@ -351,7 +355,7 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
 
 ### 5.5 Drawing the pages
 
-- **OSMD** (`opensheetmusicdisplay`, already used by the app's score view) draws the pages with music. It is loaded
+- **OSMD** (`opensheetmusicdisplay`, already used by the app's score view) draws the pages. It is loaded
   with a dynamic `import()`, as the player does.
   - **What it draws:** Fermata's draft from `GET …/draft.musicxml`, or from round 2 the score so far from
     `GET …/score-so-far.musicxml` when `scoreSoFar` is set (§6.1).
@@ -369,16 +373,10 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
     changes (the next round).
   - **OSMD draws some notation less well than the PDF** (cross-staff arpeggios, uncommon tuplets, trill lines).
     Finished Songs are already shown by OSMD, so the user sees the same drawing they'll get.
-- **pdf.js** (`pdfjs-dist`, Apache-2.0), loaded on first use with a dynamic `import()`. Its worker is bundled by
-  Vite (`?url`). Nothing is added to the main bundle. It is used for:
-  - **the page count first:** on drop, pdf.js opens the local `File` and gives the page count within milliseconds,
-    so the skeletons are right before the server answers;
-  - **the pages without music,** drawn from the PDF at 2× the thumbnail's CSS size (at most 400 px wide), and in the
-    viewer at the panel's width × `devicePixelRatio` (capped at 2);
-  - after a reload or on another device, where the local file is gone, the bytes come from
-    `GET /pdf-imports/{id}/source` (§6.1).
-- **The client doesn't read music itself.** OSMD draws the file; each page's bars, the circles and the page facts
-  come from the server.
+- **No pdf.js.** The client never draws the PDF: the picker shows only OSMD's drawing, and no PDF page is chosen
+  (D-U9).
+- **The client doesn't read music itself.** OSMD draws the file and gives each page's bars; the circles come from
+  the server.
 
 ### 5.6 Reload, other tabs and other devices
 
@@ -419,8 +417,7 @@ status shown (§6.4).
 | `GET /pdf-imports/availability` | – | `PdfImportAvailability` | Feature flag and limits for this user |
 | `POST /sessions/{sessionId}/pdf-imports` | multipart: `file` (the PDF), `replace` (`"true"` when the user confirmed replacing the score) | `201 PdfImport` with `status` `choosing` or `refused` | A few seconds (Fermata, then the check against the PDF). A refused PDF is still a record (`201`), so it shows in the history. |
 | `GET /pdf-imports/{importId}` | – | `PdfImport` | Polled while `repairing` (§6.6) |
-| `GET /pdf-imports/{importId}/source` | – | `application/pdf` bytes | For pdf.js after a reload. `410 import_expired` once the files are gone. |
-| `POST /pdf-imports/{importId}/quote` | `{pages: number[]}` (1-based, ascending, no repeats) | `PdfImportQuote` | Cheap; no model call. Valid for 30 min. |
+| `POST /pdf-imports/{importId}/quote` | Round 1: `{barRanges: [number, number][]}`, the ticked pages' bars in score order from 1, ascending, not overlapping (§5.2). From round 2: `{}`. | `PdfImportQuote` | Cheap; no model call. Valid for 30 min. No PDF page number (D-U9). |
 | `POST /pdf-imports/{importId}/repair` | `{quoteId: string, credits: number, title: string}` | `PdfImport` with `status = repairing` | `credits` must equal the quote's. The server re-checks everything. |
 | `GET /pdf-imports/{importId}/draft.musicxml` | – | MusicXML | Fermata's draft, for OSMD to draw (§5.5). Not offered as a download. `410 import_expired` once the files are gone. |
 | `GET /pdf-imports/{importId}/score-so-far.musicxml` | – | MusicXML, `Content-Disposition: attachment` | For OSMD to draw (§5.5) and for Download. Only while `scoreSoFar` is set, which means a round was charged (`409 nothing_to_download` otherwise; the UI offers Download only then). |
@@ -433,8 +430,7 @@ status shown (§6.4).
 export type PdfImportAvailability = {
   enabled: boolean;              // PDF_IMPORT_ENABLED and the allowlist, for this user
   maxBytes: number;              // 20 MB
-  maxPages: number;              // pages read (40)
-  maxChosenPages: number;        // pages fixed in one go (12)
+  maxPages: number;              // PDF pages read (40)
 };
 
 export type PdfImportStatus =
@@ -450,7 +446,7 @@ export type PdfImport = {
   expiresAt: string | null;      // while choosing: createdAt + 24 h in round 1; 7 days after the last round ended later
   round: number;                 // 1, 2, …: the round being chosen, run, or last run (§2.1)
   file: { name: string; bytes: number; pageCount: number };
-  pages: PdfPage[];              // [] when refused; from round 2, the score so far's pages when it is set
+  chosenBars: [number, number][] | null;      // round 1's bars, in the draft's score order; set at its Fix It
   questions: PdfQuestion[];      // [] when refused; round 1: Fermata's and the check's; from round 2, the agent's
                                  // items left and the check's
   draft: PdfDraftInfo | null;    // null when refused
@@ -462,26 +458,10 @@ export type PdfImport = {
   followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
 };
 
-export type PdfPage = {
-  page: number;                  // 1-based
-  widthPt: number;               // PDF points (1/72 in)
-  heightPt: number;
-  music: boolean;                // at least one bar read on the page
-  firstBar: string | null;       // printed bar numbers, e.g. "1", "12a"
-  lastBar: string | null;
-  bars: number;                  // bars that start on this page
-  firstBarIndex: number | null;  // the page's first and last bar in score order (from 1); places a page without music
-                                 // among OSMD's pages (§5.3)
-  lastBarIndex: number | null;
-  questions: number;             // circles on this page
-  circledBars: number;           // bars on each staff inside this page's circles; prices the fix (§5.2)
-};
-
 export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | "check" | (string & {});
 
 export type PdfQuestion = {
   id: string;
-  page: number;                  // 1-based
   kind: PdfQuestionKind;
   bar: string | null;            // the first bar, as printed; null for an agent item about the whole score
   bars: string[];                // as printed, for the note's title
@@ -502,7 +482,7 @@ export type PdfDraftInfo = {
 
 export type PdfRepair = {
   attempt: number;               // the round
-  pages: number[];
+  barRanges: [number, number][]; // the chosen bars, in the draft's score order
   title: string;
   credits: number;               // reserved
   stage: "starting" | "working" | "checking" | "saving";
@@ -530,8 +510,8 @@ export type PdfRoundSummary = {
 
 export type PdfImportQuote = {
   quoteId: string;
-  pages: number[];
-  bars: number;
+  barRanges: [number, number][]; // round 1: as sent; from round 2: round 1's
+  bars: number;                  // how many bars are chosen
   circledBars: number;           // from round 2: fixBars + checkSpots
   fixBars?: number;              // from round 2: staff-bars still to fix (the agent's and the final check's), plus 1
                                  // for each fix with no bar
@@ -554,8 +534,8 @@ export type PdfImportQuote = {
 | Rule | So the UI can… |
 |---|---|
 | `POST …/pdf-imports` ends in `choosing` or `refused`, never in between | treat the `POST` reply as final for `reading` |
-| From round 2, a quote must name exactly the locked pages (else `pages_invalid`) | send `pages` as given |
-| A quote is for exactly the pages sent. Its `credits` never change, and the repair charges at most that. | show the quote's credits as the price, with no client maths |
+| From round 2, a quote names no bars (else `bars_invalid`): the round carries on with round 1's | send `{}` |
+| A quote is for exactly the bars sent. Its `credits` never change, and the repair charges at most that. | show the quote's credits as the price, with no client maths |
 | `repair` refuses a stale or changed quote (`quote_expired`, `quote_changed`) | re-quote and show the new price; never charge silently |
 | Each round is charged when it fixes something, though the score is committed only when a round finishes (backend D4). Stopping charges nothing for that round. | say "If you stop it, unused credits come back" |
 | A terminal record never changes again. `followUp` is set in the same write that makes the status `done` or `failed`, or that starts the next round (`null` if the chat model failed) | stop polling at the first reply that isn't `repairing` |
@@ -576,7 +556,7 @@ export type PdfImportQuote = {
 | refused `pdf_unreadable` | 201 | Fermata can't read it | "I couldn't read the music in this PDF. If you have the MusicXML, add that instead." |
 | refused `pdf_encrypted` | 201 | password-protected | "This PDF is password-protected. Remove the password and add it again." |
 | refused `pdf_too_many_pages` | 201 | over `maxPages` | "This PDF has more than {maxPages} pages. Try a PDF of just the piece you want." |
-| `pages_invalid` | 400 | empty selection, out of range, or over `maxChosenPages` | "Choose up to {maxChosenPages} pages." (the UI blocks the other cases first) |
+| `bars_invalid` | 400 | no bars, bars out of range or overlapping, or bars sent from round 2 | none: the UI blocks these first (Fix It is disabled with no page ticked) |
 | `import_not_choosing` | 409 | quote, repair or cancel after the import moved on | none: re-fetch the import and show its state |
 | `quote_expired`, `quote_changed` | 409 | a stale quote | none: re-quote; the button shows the new price |
 | `title_invalid` | 400 | empty, or over 120 characters | "Give the score a title." |
@@ -641,8 +621,9 @@ No file names and no titles are logged.
 **Playwright e2e** (`ui/e2e`), against a mocked API:
 - the drop gives skeletons, then the picker with the default ticks;
 - unticking a page re-quotes, and the price changes;
-- the drawing: OSMD's pages of the whole file at the fitted zoom on A4, each with its bars; a PDF page without
-  music drawn from the PDF, in its place among the bars; the circled bars per page add up to the import's;
+- the drawing: OSMD's pages of the whole file at the fitted zoom on A4, each with its bars; no PDF page shown; the
+  circled bars per page add up to the import's;
+- the quote request: the ticked pages' bars as merged ranges; `{}` from round 2;
 - the viewer opens, the circles sit on OSMD's bars and staves, one ellipse per system, the note opens with the copy
   for each `kind` and each check `category`;
 - Fix It at 980 px and at 640 px;
@@ -667,7 +648,7 @@ No file names and no titles are logged.
 
 | Phase | Tasks | Needs |
 |---|---|---|
-| U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, OSMD drawing of each page's bars, pdf.js loading; `applyCommittedScore` and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
+| U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, OSMD drawing of the draft's pages; `applyCommittedScore` and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
 | U2 | Wire to dev: the availability check, create, quote, repair with the fake repair, stop, cancel, the workspace restore | backend B1 |
 | U3 | Real repair on dev: progress, the `followUp`, the email link opening the Song; rounds: the reason section, the score so far's pages, the agent's notes, Download and the Cancel reminder | backend B2 |
 | U4 | Launch behind the flag; the copy into the message catalog | backend B3 |
@@ -682,9 +663,9 @@ inside the studio, and don't ship `/prototype/pdf-import.html`.
 | D-U1 | The chat lines "Opening your PDF…" and "I've opened your PDF…": who writes them? | **UI copy, shown as the card's lead line**, so they are instant and free. The chat model writes only the end message. |
 | D-U2 | The price as pages change | **Ask the server each time** (debounced). Pricing logic lives in one place. |
 | D-U3 | Score actions while an import is open | **Disable them**, with a tooltip. Two scores in play is confusing, and the commit replaces the score anyway. |
-| D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Allowed** (backend D9). The table shows "2–3, 5". |
+| D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Allowed** (backend D9). The table shows "2–3, 5", and the quote gets two bar ranges. |
 | D-U5 | After `failed`: offer "Try again" with the stored PDF? | **Not in v1.** The user adds the PDF again. Revisit if the daily report shows failures. |
 | D-U6 | Show the P2 warnings (lines and curves) anywhere? | **No.** The chat model may mention them in its follow-up; there is no list in the UI. |
 | D-U7 | What round 1's page picker shows | **Decided (Alan, 2026-12-20): Fermata's draft, drawn by OSMD** in the app's page layout; the pages are OSMD's, and the user ticks those (Alan: "If there are 3 pages, then treat it as 3 separate pages. There is no requirement to keep the same page no. as the original"); the score so far from round 2, drawn the same way (§5.5). It shows the user the PDF was read, even where it still has mistakes. The draft MusicXML goes to the browser; accepted. The prototype draws Adam's Fermata draft this way. |
-| D-U9 | What the quote and the repair take, now that the user ticks OSMD's pages | **Open.** The server can't know OSMD's pages, so `POST …/quote` can't take page numbers any more. Proposal: it takes the chosen bars (score-order ranges, from the ticked pages' first and last bars) and the ticked PDF pages without music; the server counts the circled bars inside those bars (the UI's count is for show); the repair gets the PDF pages that hold those bars, and the agent is told which bars to transcribe. Needs the backend spec (C1, §8.4, §8.5, §11) and the prompt changed, and Alan's word. Until then §6.1 and §6.2 still say `pages`. |
+| D-U9 | What the quote and the repair take, now that the user ticks OSMD's pages | **Decided (Alan, 2026-12-20): the ticked bars only.** No PDF page number in the API, the job or the price. The PDF stays the source: the agent gets all of it and transcribes the chosen bars, and the check compares the result with the PDF's bars lined up with them (backend §8.4, §9). The quote takes the ticked pages' bars (§5.2) and counts the circled bars inside them (backend §11). PDF pages without music aren't shown, so pdf.js and `GET …/source` are gone. |
 | D-U8 | Cancel from round 2 | **Decided (Alan, 2026-12-20):** a dialog over the page choice reminds the user to download the score so far, with Download, Cancel import and Keep it (§5.2). |
