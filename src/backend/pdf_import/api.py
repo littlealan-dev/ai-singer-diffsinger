@@ -2,13 +2,37 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
+import logging
+import os
+from dataclasses import asdict
+from datetime import timedelta
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import Annotated, BinaryIO, Literal
 
+import pypdfium2 as pdfium
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response
+from google.api_core.exceptions import NotFound
+from lxml import etree
 from pydantic import BaseModel, model_serializer
 
-from .quote import ImportErrorCode, PdfQuestion
+from src.backend import credits
+from src.backend.sing_all_store import active_job_for_song
+from src.musicxml.full_score import full_score_from_musicxml
+
+from . import fermata, job
+from .finish import finish
+from .quote import ImportErrorCode, PdfImportQuote, PdfQuestion, make_quote, reading_questions
+from .store import Store, event, now, prefix
+from .validate import Validation, validate
+from .validate.marks import _pdfium_lock
+
+logger = logging.getLogger(__name__)
 
 
 class PdfImportAvailability(BaseModel):
@@ -117,3 +141,329 @@ def stage_pdf(source: BinaryIO, path: Path, max_bytes: int) -> tuple[int, str]:
         if staged.read(4) != b"%PDF":
             raise ImportErrorCode(400, "not_pdf")
     return size, digest.hexdigest()
+
+
+def availability(uid, email):
+    allow = {v.strip().casefold() for v in os.getenv("PDF_IMPORT_ALLOWLIST", "").split(",") if v.strip()}
+    enabled = os.getenv("PDF_IMPORT_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+    return PdfImportAvailability(
+        enabled=enabled and (not allow or uid.casefold() in allow or (email or "").casefold() in allow),
+        maxBytes=int(os.getenv("PDF_MAX_BYTES", 20 * 1024 * 1024)),
+        maxPages=int(os.getenv("PDF_MAX_PAGES", 40)),
+    )
+
+
+def _inspect(path, max_pages):
+    with _pdfium_lock:
+        try:
+            with pdfium.PdfDocument(path) as doc:
+                count = len(doc)
+                producer = doc.get_metadata_dict().get("Producer", "")
+                # Log a known application family only, never arbitrary PDF metadata.
+                family = next(
+                    (
+                        n
+                        for n in ("MuseScore", "Finale", "Sibelius", "Dorico", "LilyPond")
+                        if n.lower() in producer.lower()
+                    ),
+                    "other",
+                )
+                return count, family, "pdf_too_many_pages" if count > max_pages else None
+        except pdfium.PdfiumError as exc:
+            code = "pdf_encrypted" if exc.err_code == pdfium.raw.FPDF_ERR_PASSWORD else "pdf_unreadable"
+            return 0, "unknown", code
+
+
+def _gate(facts, draft, path):
+    try:
+        checked = validate(facts, draft, path)
+        if not checked.p0:
+            return checked
+        logger.warning("pdf_import_validation_failed p0=%d", len(checked.p0))
+        return Validation(p0=checked.p0)
+    except Exception as exc:
+        logger.warning("pdf_import_validation_failed type=%s", type(exc).__name__)
+        return Validation()
+
+
+def _read(store, record, path, limits):
+    count, producer, refusal = _inspect(path, limits.maxPages)
+    record["file"].update(pageCount=count)
+    record["fermata"]["producer"] = producer
+    pdf = path.read_bytes()
+    assets = {"source.pdf": pdf}
+    if not refusal:
+        try:
+            review = fermata.read(pdf)
+            assets["review.json"] = review.model_dump_json(by_alias=True).encode()
+            record["fermata"].update(
+                copyistRev=review.copyist_rev,
+                readerVersion=review.reader_version,
+                readMs=review.stats.ms,
+                musicPages=review.music_pages,
+                staffBars=review.staff_bars,
+                unreadStaffBars=review.unread_staff_bars,
+                reviewPath=prefix(record) + "review.json",
+            )
+            if review.refusal:
+                reason = review.refusal.reason.lower()
+                refusal = (
+                    "pdf_scanned"
+                    if any(t in reason for t in ("no staves", "scan", "no vector"))
+                    else "pdf_unreadable"
+                )
+            else:
+                draft = path.with_name("draft.musicxml")
+                draft.write_text(review.musicxml, encoding="utf-8")
+                score = full_score_from_musicxml(draft)
+                facts = fermata.facts(pdf)
+                gate = _gate(facts, draft, path)
+                assets.update(
+                    {
+                        "draft.musicxml": draft.read_bytes(),
+                        "facts_full.json": json.dumps(facts).encode(),
+                        "draft_gate.json": json.dumps(asdict(gate)).encode(),
+                    }
+                )
+                info = PdfDraftInfo(
+                    **score.meta,
+                    parts=[PdfPart(partId=p["id"], name=p["name"], staves=p["staves"]) for p in score.parts],
+                )
+                record.update(
+                    draft=info.model_dump(),
+                    barCount=len(score.measures),
+                    questions=reading_questions(score, review, gate),
+                )
+        except fermata.FermataUnavailable as exc:
+            raise ImportErrorCode(503, "reader_unavailable") from exc
+        except fermata.PdfTooLarge as exc:
+            raise ImportErrorCode(413, "pdf_too_large") from exc
+        except (ValueError, TypeError, KeyError, ArithmeticError, etree.XMLSyntaxError):
+            refusal = "pdf_unreadable"
+    if refusal:
+        record.update(status="refused", error=dict(code=refusal), expiresAt=None)
+        record["fermata"]["refusal"] = refusal
+    return assets
+
+
+def _persist(store, record, assets):
+    try:
+        for name, data in assets.items():
+            store.put(record, name, data)
+        created = store.create(record)
+    except Exception:
+        # A transaction can succeed despite a lost reply. Never remove its files.
+        if not store.ref(record["id"]).get().exists:
+            store.delete_files(record)
+        raise
+    if created["id"] != record["id"]:
+        store.delete_files(record)
+        return created
+    f = record["fermata"]
+    if created["status"] == "refused":
+        event(record, "refused", code=record["error"]["code"], producer=f["producer"])
+    else:
+        event(
+            record,
+            "created",
+            pages=record["file"]["pageCount"],
+            music_pages=f["musicPages"],
+            questions=len(record["questions"]),
+            read_ms=f["readMs"],
+            producer=f["producer"],
+        )
+    return created
+
+
+def _get(store, identifier, uid):
+    return job.refresh(store, store.get(identifier, uid))
+
+
+async def replace_import(settings, identifier, uid):
+    store = Store(settings)
+    record = await asyncio.to_thread(_get, store, identifier, uid)
+    if record["status"] == "choosing":
+        await asyncio.to_thread(store.end_choice, record, "cancelled")
+    elif record["status"] == "repairing":
+        ended = await asyncio.to_thread(finish, store, record, "stopped")
+        if ended["status"] == "repairing":
+            raise ImportErrorCode(409, "song_busy")
+
+
+async def _body(request, code):
+    try:
+        data = await request.json()
+    except (ValueError, UnicodeError) as exc:
+        raise ImportErrorCode(400, code) from exc
+    if not isinstance(data, dict):
+        raise ImportErrorCode(400, code)
+    return data
+
+
+def register(app, authenticate, require_credits, get_session, stop_work, commit):
+    router = APIRouter()
+
+    @app.exception_handler(ImportErrorCode)
+    async def error_response(request, exc):
+        return JSONResponse({"code": exc.code}, status_code=exc.status)
+
+    @router.get("/pdf-imports/availability")
+    async def available(request: Request) -> PdfImportAvailability:
+        return availability(*await authenticate(request))
+
+    async def context(request):
+        uid, email = await authenticate(request)
+        limits = availability(uid, email)
+        if not limits.enabled:
+            raise ImportErrorCode(403, "pdf_import_disabled")
+        return uid, email, limits, Store(request.app.state.settings)
+
+    async def load(request, identifier):
+        uid, _, _, store = await context(request)
+        return store, await asyncio.to_thread(_get, store, identifier, uid)
+
+    @router.post("/sessions/{session_id}/pdf-imports", status_code=201)
+    async def create(
+        request: Request,
+        session_id: str,
+        file: Annotated[UploadFile, File()],
+        replace: Annotated[str, Form()] = "",
+    ) -> PdfImport:
+        uid, email, limits, store = await context(request)
+        try:
+            state = await get_session(request.app.state.sessions, session_id, uid)
+        except HTTPException as exc:
+            raise ImportErrorCode(404, "import_not_found") from exc
+        try:
+            await require_credits(uid, email)
+        except HTTPException as exc:
+            raise ImportErrorCode(402, "credits_locked") from exc
+        jobs = request.app.state.job_store
+        running = bool(
+            await asyncio.to_thread(jobs.list_active_jobs, user_id=uid, session_id=session_id)
+        ) or bool(await asyncio.to_thread(active_job_for_song, uid, session_id))
+        replacing = replace.strip().lower() == "true"
+        if running and not replacing:
+            raise ImportErrorCode(409, "song_busy")
+        prior = None
+        if state.active_pdf_import_id:
+            prior = await asyncio.to_thread(_get, store, state.active_pdf_import_id, uid)
+            if prior["status"] not in ("choosing", "repairing"):
+                prior = None
+        with TemporaryDirectory(dir=store.root.parent) as directory:
+            path = Path(directory) / "source.pdf"
+            size, digest = await asyncio.to_thread(stage_pdf, file.file, path, limits.maxBytes)
+            if (
+                prior
+                and not replacing
+                and (prior["status"] != "choosing" or prior["file"]["sha256"] != digest)
+            ):
+                raise ImportErrorCode(409, "song_busy")
+            stamp = now()
+            record = dict(
+                id=uuid4().hex,
+                uid=uid,
+                sessionId=session_id,
+                status="choosing",
+                createdAt=stamp.isoformat(),
+                updatedAt=stamp.isoformat(),
+                expiresAt=(stamp + timedelta(hours=24)).isoformat(),
+                round=1,
+                chosenBars=None,
+                questions=[],
+                draft=None,
+                repair=None,
+                lastRound=None,
+                rounds=[],
+                scoreSoFar=None,
+                result=None,
+                error=None,
+                followUp=None,
+                resume=None,
+                fermata=dict(copyistRev=None, refusal=None),
+            )
+            record["file"] = dict(
+                name=Path(file.filename or "score.pdf").name,
+                bytes=size,
+                sha256=digest,
+                path=prefix(record) + "source.pdf",
+            )
+            assets = await asyncio.to_thread(_read, store, record, path, limits)
+        if (
+            prior
+            and prior["status"] == "choosing"
+            and prior["file"]["sha256"] == digest
+            and prior["fermata"]["copyistRev"] == record["fermata"]["copyistRev"]
+        ):
+            return PdfImport.model_validate(prior)
+        if prior:
+            if not replacing or record["status"] == "refused":
+                raise ImportErrorCode(409, "song_busy")
+            await replace_import(request.app.state.settings, prior["id"], uid)
+        if running:
+            stopped = await stop_work(request, session_id=session_id, user_id=uid, state=state)
+            if (
+                any(j["result"] != "stopped" for j in stopped["jobs"])
+                or (stopped["singAll"] or {}).get("result") == "too_late"
+            ):
+                raise ImportErrorCode(409, "song_busy")
+        return PdfImport.model_validate(await asyncio.to_thread(_persist, store, record, assets))
+
+    @router.get("/pdf-imports/{identifier}")
+    async def get_import(request: Request, identifier: str) -> PdfImport:
+        _, record = await load(request, identifier)
+        return PdfImport.model_validate(record)
+
+    @router.post("/pdf-imports/{identifier}/quote")
+    async def quote(request: Request, identifier: str) -> PdfImportQuote:
+        store, record = await load(request, identifier)
+        body = await _body(request, "bars_invalid")
+        account = await asyncio.to_thread(credits.get_credits_by_user_id, record["uid"])
+        data = make_quote(record, body, uuid4().hex, account.available_balance if account else 0, now())
+        await asyncio.to_thread(store.save_quote, data)
+        event(
+            record,
+            "quoted",
+            bars=data["bars"],
+            circled_bars=data["circledBars"],
+            credits=data["credits"],
+            budget_usd=data["budgetUsd"],
+        )
+        return PdfImportQuote.model_validate(data)
+
+    @router.post("/pdf-imports/{identifier}/repair")
+    async def repair(request: Request, identifier: str) -> PdfImport:
+        store, record = await load(request, identifier)
+        return PdfImport.model_validate(
+            await job.start(store, record, await _body(request, "title_invalid"), commit)
+        )
+
+    @router.get("/pdf-imports/{identifier}/draft.musicxml")
+    async def draft(request: Request, identifier: str):
+        store, record = await load(request, identifier)
+        if record["status"] in ("expired", "cancelled"):
+            raise ImportErrorCode(410, "import_expired")
+        try:
+            xml = await asyncio.to_thread(store.download, record, "draft.musicxml")
+        except (FileNotFoundError, NotFound) as exc:
+            raise ImportErrorCode(410, "import_expired") from exc
+        return Response(xml, media_type="application/vnd.recordare.musicxml+xml")
+
+    @router.get("/pdf-imports/{identifier}/score-so-far.musicxml")
+    async def score_so_far(request: Request, identifier: str):
+        await load(request, identifier)
+        raise ImportErrorCode(409, "nothing_to_download")
+
+    @router.post("/pdf-imports/{identifier}/stop")
+    async def stop(request: Request, identifier: str) -> PdfImport:
+        store, record = await load(request, identifier)
+        if record["status"] == "repairing":
+            record = await asyncio.to_thread(finish, store, record, "stopped")
+        return PdfImport.model_validate(record)
+
+    @router.delete("/pdf-imports/{identifier}")
+    async def cancel(request: Request, identifier: str) -> PdfImport:
+        store, record = await load(request, identifier)
+        return PdfImport.model_validate(await asyncio.to_thread(store.end_choice, record, "cancelled"))
+
+    app.include_router(router)

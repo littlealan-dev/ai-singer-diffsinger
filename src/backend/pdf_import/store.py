@@ -139,6 +139,13 @@ class Store:
             if busy(self.db, tx, record, read(self.user(record), tx)):
                 raise ImportErrorCode(409, "song_busy")
             updates = {"history": history(record, "created")}
+            if not state.get("songCreatedAt"):
+                updates.update(
+                    songCreatedAt=firestore.SERVER_TIMESTAMP,
+                    songListed=True,
+                    titleEdited=False,
+                    title=(record.get("draft") or {}).get("title") or "Untitled",
+                )
             if record["status"] == "choosing":
                 updates["activePdfImportId"] = record["id"]
             tx.create(self.ref(record["id"]), encoded(record))

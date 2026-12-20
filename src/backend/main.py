@@ -2805,6 +2805,9 @@ def create_app() -> FastAPI:
             midi_signature=midi_signature, restore_midi=restore_midi,
         )
 
+    from src.backend.pdf_import.api import register
+    register(app, _get_user_context_or_401, _require_active_credits, _get_session_or_404,
+             _stop_song_work, commit_score_file)
     return app
 
 
