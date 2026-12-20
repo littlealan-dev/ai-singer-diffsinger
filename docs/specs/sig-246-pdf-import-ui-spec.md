@@ -77,7 +77,7 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 | Notes | worded by the UI from `kind`, and from `category` for the check's problems (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. The final check's problems are worded by the UI from their category. |
 | Ticks | the pages with music, changeable | the same pages as round 1, all ticked and locked |
 | Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
-| Price | 27 + 1 for every 3 circled bars | 16 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 27 instead of 16 when the saved agent can't be resumed. |
+| Price | 25 + 1 for every 3 circled bars | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 25 instead of 15 when the saved agent can't be resumed. |
 | Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
 | Cancel | deletes the import | asks first, and reminds the user to download the score so far (§5.2) |
 | Expires | 24 h after the drop | 7 days after the round ended |
@@ -89,7 +89,7 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 - The wrap-up shows nothing new. `stage` is `checking` while the last file is checked, then `saving`.
 
 **Example: Obradors with a $1.50 budget** (the live tests of 2026-12-19, backend §2). In the product, Obradors would
-be quoted 46 credits with a $4.60 budget, and it normally costs about $3.05. So this shows what a user would see if a
+be quoted 44 credits with a $4.40 budget, and it normally costs about $3.05. So this shows what a user would see if a
 score like it ran out of budget.
 
 With prompt v2.5 (run b1p5v25):
@@ -98,7 +98,7 @@ With prompt v2.5 (run b1p5v25):
 2. **About 7 minutes of progress.** With this budget, the bar passes 95% about half way and stays there.
 3. **At $1.15 the budget runs low.** The agent is told to stop. It submits its file with 5 changes, 2 doubts and
    3 items left. The user sees no change.
-4. **The round ends partly fixed:** 46 credits are charged, and the Song's score doesn't change.
+4. **The round ends partly fixed:** 44 credits are charged, and the Song's score doesn't change.
 5. **Round 2. The score panel** shows the agent's file, drawn by OSMD: all 607 notes, lyrics and slurs match the
    reference. Its 3 items left are circled:
    - the whole score, not checked yet: "final check of the re-engraving against the PDF not run" (circled in
@@ -108,18 +108,18 @@ With prompt v2.5 (run b1p5v25):
 
    The final check found one problem the agent didn't list, circled too: bar 20, piano lower staff, still to fix,
    "the notes here aren't where the page prints them" (a clef change placed late). So round 2 has 1 bar to fix and
-   3 spots to check: 16 + ceil(4 / 3) = **18 credits** (backend §11).
+   3 spots to check: 15 + ceil(4 / 3) = **17 credits** (backend §11).
 6. **The card** gets its reason section: "Not finished yet. I ran out of budget before I finished. Round 1 fixed part
-   of the score · 46 cr charged. 3 spots are left; I've circled them on the pages." with **Download the score so
-   far**, then the table (1 bar to fix, 3 spots to check) and **Fix It · 18 cr**.
+   of the score · 44 cr charged. 3 spots are left; I've circled them on the pages." with **Download the score so
+   far**, then the table (1 bar to fix, 3 spots to check) and **Fix It · 17 cr**.
 7. **The chat model's message,** for example: "I ran out of budget before I could finish your score. So far I've added
    the 18 bars of piano arpeggios that were missing, fixed the lyrics in bars 7, 9, 13 and 17, and fixed the vocal
-   beams and the hairpins. That round cost 46 credits. I haven't yet checked the piano's slurs and tuplet brackets,
+   beams and the hairpins. That round cost 44 credits. I haven't yet checked the piano's slurs and tuplet brackets,
    the trill lines in bars 12 and 22, or the whole score against the PDF; I've circled those. Press Fix It and I'll
    carry on where I stopped. You can download the score so far from the card."
 8. **Fix It** resumes the agent with its conversation and files. Its first call reads the saved conversation without
-   the cache: $0.32 for this test's 99k tokens, about $0.72 after a real 46-credit round (backend §8.10). That leaves
-   about $0.58 of the $1.80 budget before the wrap-up, for the engrave check, the bar 20 clef and the submit.
+   the cache: $0.32 for this test's 99k tokens, about $0.69 after a real 44-credit round (backend §8.10). That leaves
+   about $0.51 of the $1.70 budget before the wrap-up, for the engrave check, the bar 20 clef and the submit.
 
 With prompt v2.4 (run b1p5):
 - The agent listed no changes and submitted Fermata's file unchanged, so **nothing was fixed**: nothing is charged.
@@ -127,11 +127,11 @@ With prompt v2.4 (run b1p5):
   bar numbering are about the whole score, so both sit in page 1's title area and count 1 each. The others name 57
   staff-bars (the vocal beams, lyrics, trill and hairpins, and the piano arpeggios). The final check's 74 problems
   on Fermata's file mostly fall on those; two lyric lines add bars 8 and 14 on the voice, and the missing words add
-  one more title-area circle. Round 2 costs 16 + ceil(62 / 3) = **about 37 credits**.
+  one more title-area circle. Round 2 costs 15 + ceil(62 / 3) = **about 36 credits**.
 - The reason section reads "Round 1 fixed nothing, so nothing was charged.", with no Download.
 - Fix It resumes the agent, which has already read the PDF's vectors ($1.00 of work in that run).
 
-**Round 2 starts from 16 credits, not 27,** because the resumed agent doesn't read the PDF again: the base is set from
+**Round 2 starts from 15 credits, not 25,** because the resumed agent doesn't read the PDF again: the base is set from
 the run logs (backend §11, D14). There is no cap: a round with more left to fix than round 1 costs more.
 
 ## 3. UI states
@@ -203,7 +203,7 @@ score.
   - it sits in an assistant bubble with the class `sing-all-inline-bubble`;
   - it uses the `sing-all-card sing-all-inline` classes;
   - it shows once per round, at the round's first chat entry carrying `pdfImportId` (§6.5). An earlier round's
-    card shrinks to one line: "Round 1 · partly fixed · 46 cr" or "Round 1 · nothing fixed · not charged".
+    card shrinks to one line: "Round 1 · partly fixed · 44 cr" or "Round 1 · nothing fixed · not charged".
 - **Shared building blocks.** The card reuses the parts it has in common with `SingAllCard`: the table, the credit
   line, the primary button and the muted note. Those parts are copied in at most one more place; if a third card
   ever needs them, move them into a shared component then (rule of three).
@@ -213,7 +213,7 @@ Contents in `pages`:
 ```
 Not finished yet                                       # from round 2 only: the reason section
 I ran out of budget before I finished.
-Round 1 fixed part of the score · 46 cr charged        # or "Round 1 fixed nothing, so nothing was charged."
+Round 1 fixed part of the score · 44 cr charged        # or "Round 1 fixed nothing, so nothing was charged."
 3 spots are left. I've circled them on the pages.
 [ Download the score so far ]                          # only when import.scoreSoFar is set
 ───────────────────────────────
@@ -222,14 +222,14 @@ PDF to score
 ┌───────────────────┬──────────┐
 │ Pages             │ 2–7      │                       # pageRanges(): "2–5, 7"
 │ Bars              │ 42       │                       # the sum of pages[].bars over the ticked pages
-│ Circled bars      │ 45       │                       # the sum of pages[].circledBars over the ticked pages
+│ Circled bars      │ 51       │                       # the sum of pages[].circledBars over the ticked pages
                                                        # from round 2, two rows instead: Bars to fix (quote.fixBars)
                                                        # and Spots to check (quote.checkSpots)
 │ Time              │ ~10 min  │                       # quote.etaSeconds
 │ Fix total         │ 42 cr    │                       # quote.credits
 └───────────────────┴──────────┘
-27 credits, plus 1 for every 3 circled bars.           # from quote.rule (§6.2), never hard-coded
-                                                       # from round 2: "16 credits, plus 1 for every 3 bars to fix
+25 credits, plus 1 for every 3 circled bars.           # from quote.rule (§6.2), never hard-coded
+                                                       # from round 2: "15 credits, plus 1 for every 3 bars to fix
                                                        # or spots to check."
 Page 1 has no music, so it isn't ticked.               # only when a non-music page exists
 You have 120 cr · 78 left after      [ Fix It · 42 cr ]
