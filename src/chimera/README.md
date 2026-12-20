@@ -17,6 +17,22 @@ python scripts/test_chimera_local.py
 
 The locked build prints a release manifest. Pass `--offline` when Cargo has the pinned dependencies cached. The final command needs Java 21 and the cached Firestore emulator 1.21.0. It starts its own emulator on a free loopback port using a unique demo project and tears it down on exit. The HTTP worker binds a second free local port. Chat fixtures use scripted responses.
 
+## Local development scripts
+
+After building the WASM bundle, add the following settings to `env/local.env` for a local rehearsal with static chat. The 60-second rate is for testing.
+
+```sh
+LLM_PROVIDER=static
+CHIMERA_ENABLED=true
+CHIMERA_WORKER_URL=http://127.0.0.1:8006
+CHIMERA_VOCAL_CREDIT_DURATION_SECONDS=60
+CHIMERA_SING_ALL_ENABLED=true
+```
+
+With the local Firebase emulators running, use `./scripts/start_all_dev.sh` and `./scripts/stop_all_dev.sh` from the repository root. The start script includes the CPU worker when `CHIMERA_ENABLED=true`. Shutdown checks the worker PID file even if the flag has since changed. Firebase runs separately.
+
+Use `./scripts/start_chimera_worker_dev.sh` and `./scripts/stop_chimera_worker_dev.sh` to manage just the worker. Check readiness with `curl -fsS http://127.0.0.1:8006/readyz` and inspect `logs/chimera_worker_dev.log` if startup fails.
+
 ## Internal configuration
 
 Set these variables before starting the API and catalog readers. Restart readers after changes. The production manifest has no CHIMERA singer.
