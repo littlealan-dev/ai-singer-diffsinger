@@ -154,3 +154,29 @@ def test_partial_engraving_ignores_carried_signatures_and_checks_each_bar(tmp_pa
     assert {tuple(p.bars) for p in result.p1 if p.category == "lyrics"} == {(1,), (2,)}
     assert any("wordsecond" in p.detail for p in result.p1)
     assert any("wordfourth" in p.detail for p in result.p1)
+
+
+def test_rereading_pdf_does_not_move_marks_from_an_omitted_system():
+    from src.backend.pdf_import.validate import engrave_check, marks
+
+    facts = _facts()
+    page = facts["pages"][0]
+    lower = deepcopy(facts["systems"][0])
+    lower["staves"][0]["lines"] = [300, 305, 310, 315, 320]
+    facts["systems"].append(lower)
+    page["vlines"].extend([[x, 300, 320, 1] for x in (110, 210, 310, 410)])
+    page["glyphs"].extend([[0xE0A2, x - 2, x + 2, 320, 20] for x in (60, 160, 260, 360)])
+    mapping = {i: i for i in range(1, 9)}
+    for bar in (2, 6):
+        cut = facts_for_bars(facts, mapping, [(bar, bar)])
+        # The optional PDF path reader sees the original page, including
+        # the other system and unselected bars at the same height.
+        cut["pieces"] = {
+            1: [
+                marks._piece([("M", (x, y)), ("L", (x + 30, y + 10))], False, True, 1, False, set(), 1)
+                for y in (125, 325)
+                for x in (40, 140)
+            ]
+        }
+        systems, _ = engrave_check.read(cut)
+        assert len(systems[0]["marks"]) == 1

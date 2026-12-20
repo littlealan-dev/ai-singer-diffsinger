@@ -621,8 +621,13 @@ def line_marks(s, facts, heads_here, stems_at, owner, staves_of, sp, left):
         x0, y0, x1, y1 = mk.box(p)
         if owner(s["page"], (y0 + y1) / 2) != s["i"] or x1 < left + 0.3 * sp:
             continue  # another line's, or the brace and brackets at the line's start
-        if s["selected"] and not any(a <= (x0 + x1) / 2 < b for a, b in s["bars"]):
-            continue
+        if s["mark_bounds"] is not None:
+            top, bottom = s["mark_bounds"]
+            y = (y0 + y1) / 2
+            if (top is not None and y <= top) or (bottom is not None and y > bottom):
+                continue
+            if not any(a <= (x0 + x1) / 2 < b for a, b in s["bars"]):
+                continue
         w, h = x1 - x0, y1 - y0
         curved = mk.is_curved(p, sp)
         if not curved and w < 0.8 * sp and h > 1.5 * sp:  # upright: a stem, a barline (a final one is thick)

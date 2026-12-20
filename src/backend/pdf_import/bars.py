@@ -140,6 +140,13 @@ def facts_for_bars(
         keep.update(set(range(min(keep), max(keep) + 1)).difference(mapping.values()))
 
     layout, _ = pdf_layout(facts_full)
+    # PDF path pieces are read separately from the original PDF at check
+    # time. Preserve the nearest-staff boundary even across omitted lines.
+    for upper, lower in zip(layout, layout[1:], strict=False):
+        if upper["page"] == lower["page"]:
+            midpoint = (upper["staves"][-1]["bottom"] + lower["staves"][0]["top"]) / 2
+            upper["mark_bottom"] = lower["mark_top"] = midpoint
+
     selected = []
     first = 1
     for source, system in zip(facts_full["systems"], layout, strict=True):
@@ -150,7 +157,13 @@ def facts_for_bars(
             # Store explicit boundaries so disjoint runs on one line don't
             # create phantom measures when the reduced page is read again.
             selected.append(
-                dict(source, bar_spans=spans, band=system["band"], cut=len(spans) != len(system["bars"]))
+                dict(
+                    source,
+                    bar_spans=spans,
+                    band=system["band"],
+                    mark_bounds=(system.get("mark_top"), system.get("mark_bottom")),
+                    cut=len(spans) != len(system["bars"]),
+                )
             )
 
     pages = []

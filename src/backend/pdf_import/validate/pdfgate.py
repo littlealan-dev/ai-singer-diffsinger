@@ -159,7 +159,7 @@ def pdf_layout(facts):
                 "ottavas": ottavas,
                 "band": (band_lo, band_hi),
                 "cut": s.get("cut", False),
-                "selected": "bar_spans" in s,
+                "mark_bounds": s.get("mark_bounds"),
             }
         )
     # words outside every system band: titles, credits, footnotes
