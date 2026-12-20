@@ -298,7 +298,8 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 **Placement.** Each `question` names its bars in score order (`barIndexes`, from 1) and its staves (§6.2). The
 viewer places it on OSMD's drawing like this:
 1. For each bar and staff, take that bar's box on that staff from OSMD's layout (`GraphicSheet.MeasureList`, one
-   graphical measure per staff), in the drawn page's own units.
+   graphical measure per staff), on its A4 sheet, in the sheet's own units. Its height is the staff's
+   (`ParentStaffLine.StaffHeight`, from the top line): the measure's own box grows with its content.
 2. Merge the boxes of one question on the same system into one ellipse. Two systems get two ellipses.
 3. Pad each ellipse by 8 px on each side and 6 px above and below, and tilt it by ±0.6° (alternating, as in the
    prototype) so it looks hand-drawn.
@@ -354,10 +355,16 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
     `drawFromMeasureNumber` and `drawUpToMeasureNumber` (both count bars in score order from 1). The layout is
     OSMD's own: it ignores the file's `new-system` and `new-page`, and bars per line and lines per page needn't
     match the PDF (Alan, 2026-12-20). The title, composer and lyricist are drawn only on the page with bar 1.
+  - **Laid out as the app lays out a score's pages** (`player/score.tsx`), with the same OSMD options:
+    - **bars per line:** the zoom is the share page's fitted zoom, `fitPageZoom`: the largest of 100%, 90% … 45% at
+      which a typical line holds 3 bars, worked out once for the whole file. The studio's own page view starts at
+      100%, which gave Adam's draft 1–3 bars a line (2 at the median); the fitted zoom, 70%, gives 3–4;
+    - **lines per page:** A4 portrait pages (`applyPageLayoutZoom`), so OSMD breaks the page where an A4 page is
+      full. A PDF page's bars may take more than one A4 sheet: Adam's 6 PDF pages of music take 13.
   - **One parse per file, one drawing per page.** OSMD reads the file once, then draws each page in turn at a fixed
-    width of 800 px (`pageFormat` `Endless`). Each page's SVG and its bars' boxes (§5.4) are kept. The thumbnail is
-    that SVG scaled down, top-aligned in a portrait box; the viewer scales the same SVG to the panel's width. Nothing
-    is drawn again until the file changes (the next round).
+    width of 800 px. Each sheet's SVG (with OSMD's own `viewBox`, which carries the zoom) and its bars' boxes
+    (§5.4) are kept. The thumbnail is the page's first sheet scaled down; the viewer shows all its sheets, one under
+    the other, at the panel's width. Nothing is drawn again until the file changes (the next round).
   - **OSMD draws some notation less well than the PDF** (cross-staff arpeggios, uncommon tuplets, trill lines).
     Finished Songs are already shown by OSMD, so the user sees the same drawing they'll get.
 - **pdf.js** (`pdfjs-dist`, Apache-2.0), loaded on first use with a dynamic `import()`. Its worker is bundled by
@@ -631,8 +638,9 @@ No file names and no titles are logged.
 **Playwright e2e** (`ui/e2e`), against a mocked API:
 - the drop gives skeletons, then the picker with the default ticks;
 - unticking a page re-quotes, and the price changes;
-- the drawing: page n draws only bars `firstBarIndex`–`lastBarIndex`, the title only on the page with bar 1; pages
-  without music drawn from the PDF;
+- the drawing: page n draws only bars `firstBarIndex`–`lastBarIndex`, the title only on the page with bar 1, at the
+  fitted zoom on A4 sheets; a page with more than one sheet shows them all in the viewer; pages without music drawn
+  from the PDF;
 - the viewer opens, the circles sit on OSMD's bars and staves, one ellipse per system, the note opens with the copy
   for each `kind` and each check `category`;
 - Fix It at 980 px and at 640 px;

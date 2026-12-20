@@ -8,7 +8,7 @@ import {
   ArrowLeft, Check, ChevronLeft, ChevronRight, FilePlus, Flame, Music2, PanelLeftClose, Plus, Send,
   Square, StickyNote, Upload, X,
 } from "lucide-react";
-import { circleRects, drawPages, type PageDrawing, type Rect } from "./osmdPages";
+import { circleRects, drawPages, type PageDrawing, type SheetRect } from "./osmdPages";
 
 const DATA_URL = "/prototype-data/pdf-import/";
 
@@ -504,11 +504,20 @@ function OsmdScore({ url }: { url: string }) {
 }
 
 // A page as the picker shows it: OSMD's drawing of the page's bars, or the PDF's page where there is no music.
-function PageArt({ page, drawing, alt, crop = false }: { page: Page; drawing: PageDrawing | null | undefined; alt: string; crop?: boolean }) {
+// The bars of one PDF page may take more than one A4 sheet: a thumbnail shows the first (`firstSheetOnly`).
+function PageArt({ page, drawing, alt, firstSheetOnly = false }: {
+  page: Page; drawing: PageDrawing | null | undefined; alt: string; firstSheetOnly?: boolean;
+}) {
   if (!page.music) return page.src ? <img src={DATA_URL + page.src} alt={alt} /> : null;
   if (!drawing) return null;
-  // In a thumbnail the drawing fills the width and is cut at the bottom; elsewhere it is shown whole (CSS).
-  return <div className="pi-svg" role="img" aria-label={alt} dangerouslySetInnerHTML={{ __html: crop ? drawing.svg.replace('preserveAspectRatio="xMidYMin meet"', 'preserveAspectRatio="xMidYMin slice"') : drawing.svg }} />;
+  const sheets = firstSheetOnly ? drawing.sheets.slice(0, 1) : drawing.sheets;
+  return (
+    <>
+      {sheets.map((sh, k) => (
+        <div key={k} className="pi-svg" role="img" aria-label={alt} dangerouslySetInnerHTML={{ __html: sh.svg }} />
+      ))}
+    </>
+  );
 }
 
 function PagePicker({ variant, data, drawings, ticked, setTicked, choice, openPage }: {
@@ -539,7 +548,7 @@ function PagePicker({ variant, data, drawings, ticked, setTicked, choice, openPa
           return (
             <div key={i} className={clsx("pi-card", { off: !ticked[i] })}>
               <button type="button" className="pi-thumb" onClick={() => openPage(i)} aria-label={`Open page ${i + 1}`}>
-                <PageArt page={p} drawing={drawings[i]} alt="" crop />
+                <PageArt page={p} drawing={drawings[i]} alt="" firstSheetOnly />
                 {qn > 0 ? <MarkerChip variant={variant} n={variant === "b1" ? p.circledBars : qn} /> : null}
               </button>
               <label className="pi-card-foot">
@@ -583,7 +592,7 @@ function Reading({ pages, drawings, onDone }: { pages: Page[]; drawings: Drawing
         {pages.map((p, i) => (
           <div key={i} className="pi-card">
             <div className={clsx("pi-thumb pi-skeleton", { loaded: i < shown })}>
-              {i < shown ? <PageArt page={p} drawing={drawings[i]} alt="" crop /> : null}
+              {i < shown ? <PageArt page={p} drawing={drawings[i]} alt="" firstSheetOnly /> : null}
             </div>
             <div className="pi-card-foot"><span className="pi-card-name">Page {i + 1}</span></div>
           </div>
@@ -619,7 +628,7 @@ function PageViewer({ variant, data, drawing, index, ticked, choice, onFix, onTo
       .filter((q) => q.page === index)
       .map((q) => ({ q, rects: circleRects(drawing, q.bars, q.staves) }))
       .filter((m) => m.rects.length > 0)
-      .sort((a, b) => a.rects[0].y - b.rects[0].y || a.rects[0].x - b.rects[0].x);
+      .sort((a, b) => a.rects[0].sheet - b.rects[0].sheet || a.rects[0].y - b.rects[0].y || a.rects[0].x - b.rects[0].x);
   }, [data, index, drawing]);
   const qs = marks.map((m) => m.q);
   const [hover, setHover] = useState<number | null>(null);
@@ -645,46 +654,61 @@ function PageViewer({ variant, data, drawing, index, ticked, choice, onFix, onTo
       <div className="pi-viewer-body">
         <button type="button" className="pi-nav prev" onClick={() => onMove(-1)} disabled={index === 0} aria-label="Previous page"><ChevronLeft size={22} /></button>
         <div className="pi-viewer-scroll" onClick={() => setPinned(null)}>
-          <div className={clsx("pi-page", { "pi-page-drawn": page.music })}>
-            <PageArt page={page} drawing={drawing} alt={`Page ${index + 1}`} />
-            {marks.map(({ q, rects }, n) => {
-              const on = active === q.id;
-              const handlers = {
-                onMouseEnter: () => { if (!isTouch()) setHover(q.id); },
-                onMouseLeave: () => { if (!isTouch()) setHover(null); },
-                onClick: (e: React.MouseEvent) => { e.stopPropagation(); setPinned(pinned === q.id ? null : q.id); },
-              };
-              return variant === "b1" ? (
-                rects.map((r, k) => (
-                  <button
-                    type="button"
-                    key={`${q.id}-${k}`}
-                    className={clsx("pi-circle", { on })}
-                    style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`, transform: `rotate(${(n + k) % 2 ? 0.6 : -0.6}deg)` }}
-                    aria-label={q.title}
-                    {...handlers}
-                  />
-                ))
-              ) : (
-                <div key={q.id}>
-                  {rects.map((r, k) => (
-                    <div key={k} className={clsx("pi-note-area", { on })} style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }} />
-                  ))}
-                  <button
-                    type="button"
-                    className={clsx("pi-sticky", { on })}
-                    style={{ left: `calc(${Math.min(rects[0].x + rects[0].w, 97)}% - 12px)`, top: `calc(${rects[0].y}% - 14px)` }}
-                    aria-label={q.title}
-                    {...handlers}
-                  >
-                    <StickyNote size={14} aria-hidden="true" />
-                    <span>{n + 1}</span>
-                  </button>
+          {!page.music || !drawing ? (
+            <div className="pi-page"><PageArt page={page} drawing={drawing} alt={`Page ${index + 1}`} /></div>
+          ) : (
+            <div className="pi-sheets">
+              {drawing.sheets.map((sh, sheet) => (
+                // one A4 sheet of the page's bars, with the circles that sit on it
+                <div key={sheet} className="pi-page pi-page-drawn">
+                  <div className="pi-svg" role="img" aria-label={`Page ${index + 1}, sheet ${sheet + 1}`} dangerouslySetInnerHTML={{ __html: sh.svg }} />
+                  {marks.map(({ q, rects }, n) => {
+                    const on = active === q.id;
+                    const here = rects.filter((r) => r.sheet === sheet);
+                    if (!here.length) return null;
+                    const handlers = {
+                      onMouseEnter: () => { if (!isTouch()) setHover(q.id); },
+                      onMouseLeave: () => { if (!isTouch()) setHover(null); },
+                      onClick: (e: React.MouseEvent) => { e.stopPropagation(); setPinned(pinned === q.id ? null : q.id); },
+                    };
+                    return variant === "b1" ? (
+                      here.map((r, k) => (
+                        <button
+                          type="button"
+                          key={`${q.id}-${k}`}
+                          className={clsx("pi-circle", { on })}
+                          style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`, transform: `rotate(${(n + k) % 2 ? 0.6 : -0.6}deg)` }}
+                          aria-label={q.title}
+                          {...handlers}
+                        />
+                      ))
+                    ) : (
+                      <div key={q.id}>
+                        {here.map((r, k) => (
+                          <div key={k} className={clsx("pi-note-area", { on })} style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }} />
+                        ))}
+                        {rects[0].sheet === sheet ? (
+                          <button
+                            type="button"
+                            className={clsx("pi-sticky", { on })}
+                            style={{ left: `calc(${Math.min(rects[0].x + rects[0].w, 97)}% - 12px)`, top: `calc(${rects[0].y}% - 14px)` }}
+                            aria-label={q.title}
+                            {...handlers}
+                          >
+                            <StickyNote size={14} aria-hidden="true" />
+                            <span>{n + 1}</span>
+                          </button>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {activeMark && activeMark.rects[0].sheet === sheet ? (
+                    <Explain q={activeMark.q} box={activeMark.rects[0]} variant={variant} floating={!isTouch()} onClose={() => { setPinned(null); setHover(null); }} />
+                  ) : null}
                 </div>
-              );
-            })}
-            {activeMark ? <Explain q={activeMark.q} box={activeMark.rects[0]} variant={variant} floating={!isTouch()} onClose={() => { setPinned(null); setHover(null); }} /> : null}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
         <button type="button" className="pi-nav next" onClick={() => onMove(1)} disabled={index === data.pages.length - 1} aria-label="Next page"><ChevronRight size={22} /></button>
       </div>
@@ -703,7 +727,7 @@ function PageViewer({ variant, data, drawing, index, ticked, choice, onFix, onTo
 }
 
 function Explain({ q, box, variant, floating, onClose }: {
-  q: Question; box: Rect; variant: Variant; floating: boolean; onClose: () => void;
+  q: Question; box: SheetRect; variant: Variant; floating: boolean; onClose: () => void;
 }) {
   const { x, y, h } = box;
   const below = y + h < 70;
