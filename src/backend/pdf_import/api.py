@@ -179,6 +179,11 @@ def _inspect(path, max_pages):
 
 def _gate(facts, draft, path):
     try:
+        # Verovio initializes its resource path only on the importing thread.
+        # An earlier thumbnail may have imported it on another worker.
+        import verovio
+
+        verovio.setDefaultResourcePath(str(Path(verovio.__file__).resolve().parent / "data"))
         checked = validate(facts, draft, path)
         if not checked.p0:
             return checked
