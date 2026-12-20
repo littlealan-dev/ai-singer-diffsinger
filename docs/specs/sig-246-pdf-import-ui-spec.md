@@ -15,11 +15,11 @@ sheet, a banner and a flags list) is dropped.
 The user drops a PDF score into the studio, the same way they add a MusicXML file. The studio then works like
 this:
 
-- **The score panel** shows the score as first read: Fermata's MusicXML drawn by OSMD page by page. Each page shows
-  the bars the PDF's page holds, in OSMD's own layout: bars per line and lines per page needn't match the PDF
-  (Alan, 2026-12-20). Seeing its own score drawn shows the user
-  that the PDF was read, even where it still has mistakes (Alan, 2026-12-20). Pages without music show the PDF's
-  page. Pages with music are already ticked. The spots the first reading wasn't sure of, and the spots where a check
+- **The score panel** shows the score as first read: Fermata's MusicXML drawn by OSMD, laid out as the app lays
+  out a score's pages. The pages are OSMD's: how many there are, the bars per line and the lines per page needn't
+  match the PDF, and the user ticks these pages (Alan, 2026-12-20). Seeing its own score drawn shows the user
+  that the PDF was read, even where it still has mistakes (Alan, 2026-12-20). A PDF page without music shows the
+  PDF's page, in its place among the bars. Pages with music are already ticked. The spots the first reading wasn't sure of, and the spots where a check
   against the PDF found a problem, are circled in red, like a human reviewer's marks. Each circle has a short
   handwritten note.
 - **The chat** shows a card in the style of the Sing All card: the song title and composer, what will be fixed, the
@@ -73,7 +73,7 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 
 | | Round 1 | From round 2 |
 |---|---|---|
-| Score panel pages | Fermata's draft, drawn by OSMD page by page: page n shows the bars of the PDF's page n, in OSMD's own layout | the **score so far:** the agent's last file, drawn the same way. While no round has fixed anything, Fermata's draft again. |
+| Score panel pages | Fermata's draft, drawn by OSMD in the app's page layout: OSMD's pages, as many as it needs, not the PDF's | the **score so far:** the agent's last file, drawn the same way. While no round has fixed anything, Fermata's draft again. |
 | Circles | the spots Fermata wasn't sure of, and the problems the check against the PDF found in Fermata's draft | the spots the agent reported as left, each one still to fix or not checked yet, and the problems the final check found in the score so far (still to fix). One with no bar (a missing subtitle) is circled in page 1's title area. |
 | Notes | worded by the UI from `kind`, and from `category` for the check's problems (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. The final check's problems are worded by the UI from their category. |
 | Ticks | the pages with music, changeable | the same pages as round 1, all ticked and locked |
@@ -222,8 +222,8 @@ PDF to score
 [ editable title  ]  by {composer}                     # from import.draft; the title is required, ≤ 120 characters
 ┌───────────────────┬──────────┐
 │ Pages             │ 2–7      │                       # pageRanges(): "2–5, 7"
-│ Bars              │ 42       │                       # the sum of pages[].bars over the ticked pages
-│ Circled bars      │ 51       │                       # the sum of pages[].circledBars over the ticked pages
+│ Bars              │ 42       │                       # the bars on the ticked pages
+│ Circled bars      │ 51       │                       # the circled bars on the ticked pages (§5.3)
                                                        # from round 2, two rows instead: Bars to fix (quote.fixBars)
                                                        # and Spots to check (quote.checkSpots)
 │ Time              │ ~10 min  │                       # quote.etaSeconds
@@ -272,8 +272,12 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 - **`Reading`:** one skeleton thumbnail per page, shown in the panel, until the record and the draft are in and
   OSMD has drawn it.
 - **`PagePicker`:**
-  - a grid of page thumbnails (OSMD's drawing of each page's bars of Fermata's draft; the PDF's page where there is no music), each with a checkbox, the page number, the "N bars to check" red-ring chip (N is
-    `page.circledBars`; shown when it is above 0), and "No music found" on pages without music;
+  - a grid of page thumbnails: OSMD's pages of Fermata's draft (§5.5), numbered from 1 in order, with each PDF page
+    without music put in where it sits among the bars (after the PDF page before it). Each has a checkbox, the page
+    number, "Bars a–b" (or "No music found"), and the "N bars to check" red-ring chip, shown when N is above 0;
+  - **N, a page's circled bars,** is counted by the UI: the staff-bars inside the circles on that page, from the
+    questions' `barIndexes` and staves, each counted once, plus 1 for a circle with no bar. A bar sits on one page,
+    so the pages' counts add up to the import's;
   - **Select all / Select none**;
   - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.
@@ -298,7 +302,7 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 **Placement.** Each `question` names its bars in score order (`barIndexes`, from 1) and its staves (§6.2). The
 viewer places it on OSMD's drawing like this:
 1. For each bar and staff, take that bar's box on that staff from OSMD's layout (`GraphicSheet.MeasureList`, one
-   graphical measure per staff), on its A4 sheet, in the sheet's own units. Its height is the staff's
+   graphical measure per staff), on its page, in the page's own units. Its height is the staff's
    (`ParentStaffLine.StaffHeight`, from the top line): the measure's own box grows with its content.
 2. Merge the boxes of one question on the same system into one ellipse. Two systems get two ellipses.
 3. Pad each ellipse by 8 px on each side and 6 px above and below, and tilt it by ±0.6° (alternating, as in the
@@ -351,20 +355,18 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
   with a dynamic `import()`, as the player does.
   - **What it draws:** Fermata's draft from `GET …/draft.musicxml`, or from round 2 the score so far from
     `GET …/score-so-far.musicxml` when `scoreSoFar` is set (§6.1).
-  - **Each page draws only its own bars,** `pages[].firstBarIndex` to `lastBarIndex`, with OSMD's
-    `drawFromMeasureNumber` and `drawUpToMeasureNumber` (both count bars in score order from 1). The layout is
-    OSMD's own: it ignores the file's `new-system` and `new-page`, and bars per line and lines per page needn't
-    match the PDF (Alan, 2026-12-20). The title, composer and lyricist are drawn only on the page with bar 1.
-  - **Laid out as the app lays out a score's pages** (`player/score.tsx`), with the same OSMD options:
+  - **The whole file, as the app lays out a score's pages** (`player/score.tsx`), with the same OSMD options. The
+    pages are OSMD's: their number, the bars per line and the lines per page needn't match the PDF (Alan,
+    2026-12-20). OSMD ignores the file's `new-system` and `new-page`.
     - **bars per line:** the zoom is the share page's fitted zoom, `fitPageZoom`: the largest of 100%, 90% … 45% at
-      which a typical line holds 3 bars, worked out once for the whole file. The studio's own page view starts at
-      100%, which gave Adam's draft 1–3 bars a line (2 at the median); the fitted zoom, 70%, gives 3–4;
-    - **lines per page:** A4 portrait pages (`applyPageLayoutZoom`), so OSMD breaks the page where an A4 page is
-      full. A PDF page's bars may take more than one A4 sheet: Adam's 6 PDF pages of music take 13.
-  - **One parse per file, one drawing per page.** OSMD reads the file once, then draws each page in turn at a fixed
-    width of 800 px. Each sheet's SVG (with OSMD's own `viewBox`, which carries the zoom) and its bars' boxes
-    (§5.4) are kept. The thumbnail is the page's first sheet scaled down; the viewer shows all its sheets, one under
-    the other, at the panel's width. Nothing is drawn again until the file changes (the next round).
+      which a typical line holds 3 bars. The studio's own page view starts at 100%, which gave Adam's draft 1–3
+      bars a line (2 at the median); the fitted zoom, 70%, gives 3–4;
+    - **lines per page:** A4 portrait pages (`applyPageLayoutZoom`), so OSMD starts a page where an A4 page is
+      full. Adam's draft (6 PDF pages of music) makes 11 pages.
+  - **Drawn once per file.** OSMD draws the file at a fixed width of 800 px. Each page's SVG (with OSMD's own
+    `viewBox`, which carries the zoom), its first and last bar, and its bars' boxes (§5.4) are kept. The thumbnail
+    is the page's SVG scaled down; the viewer shows it at the panel's width. Nothing is drawn again until the file
+    changes (the next round).
   - **OSMD draws some notation less well than the PDF** (cross-staff arpeggios, uncommon tuplets, trill lines).
     Finished Songs are already shown by OSMD, so the user sees the same drawing they'll get.
 - **pdf.js** (`pdfjs-dist`, Apache-2.0), loaded on first use with a dynamic `import()`. Its worker is bundled by
@@ -468,7 +470,8 @@ export type PdfPage = {
   firstBar: string | null;       // printed bar numbers, e.g. "1", "12a"
   lastBar: string | null;
   bars: number;                  // bars that start on this page
-  firstBarIndex: number | null;  // the page's first and last bar in score order (from 1); OSMD draws just these (§5.5)
+  firstBarIndex: number | null;  // the page's first and last bar in score order (from 1); places a page without music
+                                 // among OSMD's pages (§5.3)
   lastBarIndex: number | null;
   questions: number;             // circles on this page
   circledBars: number;           // bars on each staff inside this page's circles; prices the fix (§5.2)
@@ -638,9 +641,8 @@ No file names and no titles are logged.
 **Playwright e2e** (`ui/e2e`), against a mocked API:
 - the drop gives skeletons, then the picker with the default ticks;
 - unticking a page re-quotes, and the price changes;
-- the drawing: page n draws only bars `firstBarIndex`–`lastBarIndex`, the title only on the page with bar 1, at the
-  fitted zoom on A4 sheets; a page with more than one sheet shows them all in the viewer; pages without music drawn
-  from the PDF;
+- the drawing: OSMD's pages of the whole file at the fitted zoom on A4, each with its bars; a PDF page without
+  music drawn from the PDF, in its place among the bars; the circled bars per page add up to the import's;
 - the viewer opens, the circles sit on OSMD's bars and staves, one ellipse per system, the note opens with the copy
   for each `kind` and each check `category`;
 - Fix It at 980 px and at 640 px;
@@ -683,5 +685,6 @@ inside the studio, and don't ship `/prototype/pdf-import.html`.
 | D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Allowed** (backend D9). The table shows "2–3, 5". |
 | D-U5 | After `failed`: offer "Try again" with the stored PDF? | **Not in v1.** The user adds the PDF again. Revisit if the daily report shows failures. |
 | D-U6 | Show the P2 warnings (lines and curves) anywhere? | **No.** The chat model may mention them in its follow-up; there is no list in the UI. |
-| D-U7 | What round 1's page picker shows | **Decided (Alan, 2026-12-20): Fermata's draft, drawn by OSMD** page by page, each page's bars in OSMD's own layout (Alan: bars per line and lines per page needn't match the PDF); the score so far from round 2, drawn the same way (§5.5). It shows the user the PDF was read, even where it still has mistakes. The draft MusicXML goes to the browser; accepted. The prototype draws Adam's Fermata draft this way. |
+| D-U7 | What round 1's page picker shows | **Decided (Alan, 2026-12-20): Fermata's draft, drawn by OSMD** in the app's page layout; the pages are OSMD's, and the user ticks those (Alan: "If there are 3 pages, then treat it as 3 separate pages. There is no requirement to keep the same page no. as the original"); the score so far from round 2, drawn the same way (§5.5). It shows the user the PDF was read, even where it still has mistakes. The draft MusicXML goes to the browser; accepted. The prototype draws Adam's Fermata draft this way. |
+| D-U9 | What the quote and the repair take, now that the user ticks OSMD's pages | **Open.** The server can't know OSMD's pages, so `POST …/quote` can't take page numbers any more. Proposal: it takes the chosen bars (score-order ranges, from the ticked pages' first and last bars) and the ticked PDF pages without music; the server counts the circled bars inside those bars (the UI's count is for show); the repair gets the PDF pages that hold those bars, and the agent is told which bars to transcribe. Needs the backend spec (C1, §8.4, §8.5, §11) and the prompt changed, and Alan's word. Until then §6.1 and §6.2 still say `pages`. |
 | D-U8 | Cancel from round 2 | **Decided (Alan, 2026-12-20):** a dialog over the page choice reminds the user to download the score so far, with Download, Cancel import and Keep it (§5.2). |

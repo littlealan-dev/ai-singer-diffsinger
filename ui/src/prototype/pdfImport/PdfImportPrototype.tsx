@@ -1,18 +1,19 @@
 // SIG-246 option B prototype: upload a PDF → choose pages in the score panel → Fix It from a card in the chat.
-// Fake timing, no backend. The pages are Fermata's real draft of Adam's "Minuit, chrétiens", drawn by OSMD page by
-// page in OSMD's own layout; the circles are Fermata's questions and the check's problems on that draft (backend
-// D15). B.1 marks them with red circles, B.2 with sticky notes.
+// Fake timing, no backend. The pages are Fermata's real draft of Adam's "Minuit, chrétiens", drawn by OSMD as the
+// app lays out a score's pages: OSMD's pages, however many, not the PDF's (Alan, 2026-12-20). The circles are
+// Fermata's questions and the check's problems on that draft (backend D15). B.1 marks them with red circles, B.2
+// with sticky notes.
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import {
   ArrowLeft, Check, ChevronLeft, ChevronRight, FilePlus, Flame, Music2, PanelLeftClose, Plus, Send,
   Square, StickyNote, Upload, X,
 } from "lucide-react";
-import { circleRects, drawPages, type PageDrawing, type SheetRect } from "./osmdPages";
+import { circleRects, drawScore, type ScoreDrawing, type SheetRect } from "./osmdPages";
 
 const DATA_URL = "/prototype-data/pdf-import/";
 
-// src: a page without music, shown from the PDF (pdf.js in the product). Pages with music are drawn by OSMD.
+// The PDF's pages. src: a page without music, shown from the PDF (pdf.js in the product).
 type Page = { src?: string; music: boolean; bars?: [number, number]; parts?: string; label?: string; circledBars: number };
 type Question = {
   id: number; page: number; kind: string; category?: string; bars: number[]; staves: number[]; title: string; text: string;
@@ -22,18 +23,51 @@ type Data = {
 };
 type Variant = "b1" | "b2";
 type Stage = "studio" | "reading" | "pages" | "working" | "done";
-// undefined: not drawn yet; null: nothing to draw (no music)
-type Drawings = (PageDrawing | null | undefined)[];
+type Mark = { q: Question; rects: SheetRect[] }; // a circle's ellipses on one page
+// A page of the picker: one of OSMD's pages of the draft, or a PDF page where the first reading found no music.
+type View =
+  | { kind: "sheet"; sheet: number; bars: [number, number]; circled: number; marks: Mark[] }
+  | { kind: "pdf"; page: Page };
 
 const CREDITS = 120;
 // Backend §11, round 1: 25 credits, plus 1 for every 3 circled bars on the ticked pages.
 const BASE_CREDITS = 25;
 const CIRCLED_BARS_PER_CREDIT = 3;
-const priceOf = (pages: Page[], ticked: boolean[]) => {
-  const chosen = pages.filter((_, i) => ticked[i]);
-  if (!chosen.length) return 0;
-  return BASE_CREDITS + Math.ceil(chosen.reduce((n, p) => n + p.circledBars, 0) / CIRCLED_BARS_PER_CREDIT);
-};
+
+// The picker's pages: OSMD's pages in order, each PDF page without music put back where it sits among the bars.
+// A page's circled bars are the staff-bars inside its circles: a bar sits on one page, so they add up.
+function viewsOf(data: Data, d: ScoreDrawing): View[] {
+  const marksOn = d.sheets.map(() => [] as Mark[]);
+  const cellsOn = d.sheets.map(() => new Set<string>());
+  const extraOn = d.sheets.map(() => 0); // a circle with no bar counts 1
+  for (const q of data.questions) {
+    const rects = circleRects(d, q.bars, q.staves);
+    for (let k = 0; k < d.sheets.length; k++) {
+      const here = rects.filter((r) => r.sheet === k);
+      if (here.length) marksOn[k].push({ q, rects: here });
+    }
+    if (!q.bars.length) {
+      if (d.titleArea) extraOn[d.titleArea.sheet] += 1;
+      continue;
+    }
+    for (const b of q.bars) for (const st of q.staves) {
+      const c = d.cells[`${b}:${st}`];
+      if (c) cellsOn[c.sheet].add(`${b}:${st}`);
+    }
+  }
+  const noMusic = data.pages
+    .map((page, i) => ({ page, after: Math.max(0, ...data.pages.slice(0, i).map((p) => p.bars?.[1] ?? 0)) }))
+    .filter(({ page }) => !page.music);
+  const views: View[] = [];
+  d.sheets.forEach((sh, k) => {
+    while (noMusic.length && noMusic[0].after < sh.firstBar) views.push({ kind: "pdf", page: noMusic.shift()!.page });
+    const marks = marksOn[k].sort((a, b) => a.rects[0].y - b.rects[0].y || a.rects[0].x - b.rects[0].x);
+    views.push({ kind: "sheet", sheet: k, bars: [sh.firstBar, sh.lastBar], circled: cellsOn[k].size + extraOn[k], marks });
+  });
+  for (const { page } of noMusic) views.push({ kind: "pdf", page });
+  return views;
+}
+const defaultTicks = (views: View[]) => views.map((v) => v.kind === "sheet");
 
 function useVariant(): [Variant, (v: Variant) => void] {
   const initial = new URLSearchParams(window.location.search).get("v") === "b2" ? "b2" : "b1";
@@ -75,7 +109,7 @@ export default function PdfImportPrototype() {
   const [title, setTitle] = useState("");
   const [progress, setProgress] = useState(0);
   const [viewer, setViewer] = useState<number | null>(null);
-  const [drawings, setDrawings] = useState<Drawings>([]);
+  const [drawing, setDrawing] = useState<ScoreDrawing | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const chatStream = useRef<HTMLDivElement | null>(null);
 
@@ -85,26 +119,23 @@ export default function PdfImportPrototype() {
       const d: Data = await (await fetch(DATA_URL + "data.json")).json();
       if (cancelled) return;
       setData(d);
-      setTicked(d.pages.map((p) => p.music));
       setTitle(d.title);
-      setDrawings(d.pages.map(() => undefined));
-      // The draft is drawn once, page by page, and kept: every view below reuses these drawings.
+      // The draft is drawn once and kept: every view below reuses its pages.
       const xml = await (await fetch(DATA_URL + d.draft)).text();
-      await drawPages(
-        xml,
-        d.pages,
-        (i, drawing) => setDrawings((prev) => prev.map((x, k) => (k === i ? drawing : x))),
-        () => cancelled,
-      );
+      const drawn = await drawScore(xml);
+      if (!cancelled) setDrawing(drawn);
     })();
     return () => { cancelled = true; };
   }, []);
+
+  const views = useMemo(() => (data && drawing ? viewsOf(data, drawing) : []), [data, drawing]);
+  useEffect(() => { setTicked(defaultTicks(views)); }, [views]);
 
   const startImport = (name?: string) => {
     if (!data) return;
     setMenuOpen(false);
     setFileName(name || data.file);
-    setTicked(data.pages.map((p) => p.music));
+    setTicked(defaultTicks(views));
     setTitle(data.title);
     setViewer(null);
     setStage("reading");
@@ -143,7 +174,7 @@ export default function PdfImportPrototype() {
     setStage("studio");
     setProgress(0);
     setViewer(null);
-    if (data) setTicked(data.pages.map((p) => p.music));
+    setTicked(defaultTicks(views));
   };
   const fixIt = () => {
     setViewer(null);
@@ -151,14 +182,19 @@ export default function PdfImportPrototype() {
   };
 
   const choice: Choice | null = data
-    ? {
-        pages: data.pages.map((_, i) => i).filter((i) => ticked[i]),
-        bars: data.pages.reduce((n, p, i) => n + (ticked[i] && p.bars ? p.bars[1] - p.bars[0] + 1 : 0), 0),
-        circled: data.pages.reduce((n, p, i) => n + (ticked[i] ? p.circledBars : 0), 0),
-        questions: data.questions.filter((q) => ticked[q.page]).length,
-        price: priceOf(data.pages, ticked),
-        noMusic: data.pages.map((p, i) => ({ p, i })).filter(({ p, i }) => ticked[i] && !p.music).map(({ i }) => i),
-      }
+    ? (() => {
+        const on = views.map((v, i) => ({ v, i })).filter(({ i }) => ticked[i]);
+        const sheets = on.flatMap(({ v }) => (v.kind === "sheet" ? [v] : []));
+        const circled = sheets.reduce((n, v) => n + v.circled, 0);
+        return {
+          pages: on.map(({ i }) => i),
+          bars: sheets.reduce((n, v) => n + v.bars[1] - v.bars[0] + 1, 0),
+          circled,
+          questions: new Set(sheets.flatMap((v) => v.marks.map((m) => m.q.id))).size,
+          price: on.length ? BASE_CREDITS + Math.ceil(circled / CIRCLED_BARS_PER_CREDIT) : 0,
+          noMusic: on.filter(({ v }) => v.kind === "pdf").map(({ i }) => i),
+        };
+      })()
     : null;
   const spent = stage === "working" || stage === "done";
 
@@ -296,7 +332,8 @@ export default function PdfImportPrototype() {
                 stage={stage}
                 variant={variant}
                 data={data}
-                drawings={drawings}
+                views={views}
+                drawing={drawing}
                 ticked={ticked}
                 setTicked={setTicked}
                 choice={choice}
@@ -305,17 +342,17 @@ export default function PdfImportPrototype() {
                 onRead={() => setStage((s) => (s === "reading" ? "pages" : s))}
               />
             ) : null}
-            {data && choice && stage === "pages" && viewer !== null ? (
+            {data && choice && stage === "pages" && viewer !== null && views[viewer] ? (
               <PageViewer
                 variant={variant}
-                data={data}
-                drawing={drawings[viewer]}
+                views={views}
+                drawing={drawing}
                 index={viewer}
                 ticked={ticked}
                 choice={choice}
                 onFix={fixIt}
                 onToggle={(i) => setTicked(ticked.map((t, k) => (k === i ? !t : t)))}
-                onMove={(d) => setViewer((v) => (v === null ? v : Math.min(data.pages.length - 1, Math.max(0, v + d))))}
+                onMove={(d) => setViewer((v) => (v === null ? v : Math.min(views.length - 1, Math.max(0, v + d))))}
                 onClose={() => setViewer(null)}
               />
             ) : null}
@@ -454,9 +491,9 @@ function FixButton({ choice, onFix }: { choice: Choice; onFix: () => void }) {
 }
 
 // ------------------------------------------------------------------ the score panel
-function ScoreArea({ stage, variant, data, drawings, ticked, setTicked, choice, progress, openPage, onRead }: {
-  stage: Stage; variant: Variant; data: Data; drawings: Drawings; ticked: boolean[]; setTicked: (t: boolean[]) => void;
-  choice: Choice; progress: number; openPage: (i: number) => void; onRead: () => void;
+function ScoreArea({ stage, variant, data, views, drawing, ticked, setTicked, choice, progress, openPage, onRead }: {
+  stage: Stage; variant: Variant; data: Data; views: View[]; drawing: ScoreDrawing | null; ticked: boolean[];
+  setTicked: (t: boolean[]) => void; choice: Choice; progress: number; openPage: (i: number) => void; onRead: () => void;
 }) {
   if (stage === "studio") {
     return (
@@ -466,16 +503,16 @@ function ScoreArea({ stage, variant, data, drawings, ticked, setTicked, choice, 
       </div>
     );
   }
-  if (stage === "reading") return <Reading pages={data.pages} drawings={drawings} onDone={onRead} />;
-  if (stage === "pages") return <PagePicker variant={variant} data={data} drawings={drawings} ticked={ticked} setTicked={setTicked} choice={choice} openPage={openPage} />;
+  if (stage === "reading") return <Reading pdfPages={data.pages.length} views={views} drawing={drawing} onDone={onRead} />;
+  if (stage === "pages") return <PagePicker variant={variant} views={views} drawing={drawing} ticked={ticked} setTicked={setTicked} choice={choice} openPage={openPage} />;
   if (stage === "working") {
-    const chosen = data.pages.map((p, i) => ({ p, i })).filter(({ i }) => ticked[i]);
+    const chosen = views.map((v, i) => ({ v, i })).filter(({ i }) => ticked[i]);
     return (
       <div className="pi-score-originals">
         <p className="pi-small">Your pages as first read, while the AI works. The finished score replaces them here.</p>
-        {chosen.map(({ p, i }) => (
+        {chosen.map(({ v, i }) => (
           <div key={i} className="pi-original-page">
-            <PageArt page={p} drawing={drawings[i]} alt={`Page ${i + 1}`} />
+            <ViewArt view={v} drawing={drawing} alt={`Page ${i + 1}`} />
             <div className="pi-scan" style={{ top: `${(progress * chosen.length) % 100}%` }} />
           </div>
         ))}
@@ -503,26 +540,20 @@ function OsmdScore({ url }: { url: string }) {
   return <div className="pi-osmd" ref={host} />;
 }
 
-// A page as the picker shows it: OSMD's drawing of the page's bars, or the PDF's page where there is no music.
-// The bars of one PDF page may take more than one A4 sheet: a thumbnail shows the first (`firstSheetOnly`).
-function PageArt({ page, drawing, alt, firstSheetOnly = false }: {
-  page: Page; drawing: PageDrawing | null | undefined; alt: string; firstSheetOnly?: boolean;
-}) {
-  if (!page.music) return page.src ? <img src={DATA_URL + page.src} alt={alt} /> : null;
-  if (!drawing) return null;
-  const sheets = firstSheetOnly ? drawing.sheets.slice(0, 1) : drawing.sheets;
-  return (
-    <>
-      {sheets.map((sh, k) => (
-        <div key={k} className="pi-svg" role="img" aria-label={alt} dangerouslySetInnerHTML={{ __html: sh.svg }} />
-      ))}
-    </>
-  );
+// A page as the picker shows it: one of OSMD's pages of the draft, or the PDF's page where there is no music.
+function ViewArt({ view, drawing, alt }: { view: View; drawing: ScoreDrawing | null; alt: string }) {
+  if (view.kind === "pdf") return view.page.src ? <img src={DATA_URL + view.page.src} alt={alt} /> : null;
+  const sheet = drawing?.sheets[view.sheet];
+  if (!sheet) return null;
+  return <div className="pi-svg" role="img" aria-label={alt} dangerouslySetInnerHTML={{ __html: sheet.svg }} />;
 }
 
-function PagePicker({ variant, data, drawings, ticked, setTicked, choice, openPage }: {
-  variant: Variant; data: Data; drawings: Drawings; ticked: boolean[]; setTicked: (t: boolean[]) => void; choice: Choice;
-  openPage: (i: number) => void;
+const viewMeta = (v: View) =>
+  v.kind === "sheet" ? (v.bars[0] === v.bars[1] ? `Bar ${v.bars[0]}` : `Bars ${v.bars[0]}–${v.bars[1]}`) : v.page.label ?? "No music found";
+
+function PagePicker({ variant, views, drawing, ticked, setTicked, choice, openPage }: {
+  variant: Variant; views: View[]; drawing: ScoreDrawing | null; ticked: boolean[]; setTicked: (t: boolean[]) => void;
+  choice: Choice; openPage: (i: number) => void;
 }) {
   const toggle = (i: number) => setTicked(ticked.map((t, k) => (k === i ? !t : t)));
   return (
@@ -530,9 +561,9 @@ function PagePicker({ variant, data, drawings, ticked, setTicked, choice, openPa
       <div className="pi-pages-intro">
         <p>Tick the pages you want as a score.</p>
         <div className="pi-select-links">
-          <button type="button" className="pi-link" onClick={() => setTicked(data.pages.map(() => true))}>Select all</button>
+          <button type="button" className="pi-link" onClick={() => setTicked(views.map(() => true))}>Select all</button>
           <span aria-hidden="true">·</span>
-          <button type="button" className="pi-link" onClick={() => setTicked(data.pages.map(() => false))}>Select none</button>
+          <button type="button" className="pi-link" onClick={() => setTicked(views.map(() => false))}>Select none</button>
         </div>
       </div>
       {choice.questions > 0 ? (
@@ -543,20 +574,20 @@ function PagePicker({ variant, data, drawings, ticked, setTicked, choice, openPa
         </p>
       ) : null}
       <div className="pi-grid">
-        {data.pages.map((p, i) => {
-          const qn = data.questions.filter((q) => q.page === i).length;
+        {views.map((v, i) => {
+          const qn = v.kind === "sheet" ? v.marks.length : 0;
           return (
             <div key={i} className={clsx("pi-card", { off: !ticked[i] })}>
               <button type="button" className="pi-thumb" onClick={() => openPage(i)} aria-label={`Open page ${i + 1}`}>
-                <PageArt page={p} drawing={drawings[i]} alt="" firstSheetOnly />
-                {qn > 0 ? <MarkerChip variant={variant} n={variant === "b1" ? p.circledBars : qn} /> : null}
+                <ViewArt view={v} drawing={drawing} alt="" />
+                {v.kind === "sheet" && qn > 0 ? <MarkerChip variant={variant} n={variant === "b1" ? v.circled : qn} /> : null}
               </button>
               <label className="pi-card-foot">
-                <input type="checkbox" checked={ticked[i]} onChange={() => toggle(i)} />
+                <input type="checkbox" checked={ticked[i] ?? false} onChange={() => toggle(i)} />
                 <span className={clsx("pi-tick", { on: ticked[i] })} aria-hidden="true">{ticked[i] ? <Check size={14} strokeWidth={3} /> : null}</span>
                 <span className="pi-card-text">
                   <span className="pi-card-name">Page {i + 1}</span>
-                  <span className="pi-card-meta">{p.music && p.bars ? `Bars ${p.bars[0]}–${p.bars[1]}` : p.label}</span>
+                  <span className="pi-card-meta">{viewMeta(v)}</span>
                 </span>
               </label>
             </div>
@@ -567,17 +598,18 @@ function PagePicker({ variant, data, drawings, ticked, setTicked, choice, openPa
   );
 }
 
-// Skeletons fill in as OSMD finishes each page; the picker opens once every page is drawn.
-function Reading({ pages, drawings, onDone }: { pages: Page[]; drawings: Drawings; onDone: () => void }) {
+// Skeletons, one per PDF page, until OSMD has drawn the draft; then its pages fill in, in order.
+function Reading({ pdfPages, views, drawing, onDone }: { pdfPages: number; views: View[]; drawing: ScoreDrawing | null; onDone: () => void }) {
   const [tick, setTick] = useState(0);
+  const ready = views.length > 0;
   useEffect(() => {
-    const t = window.setInterval(() => setTick((n) => n + 1), 230);
+    if (!ready) return;
+    const t = window.setInterval(() => setTick((n) => n + 1), 160);
     return () => window.clearInterval(t);
-  }, []);
-  // a page shows once it is drawn, and not before the one before it: the pages appear in order
-  let shown = 0;
-  while (shown < pages.length && shown < tick && drawings[shown] !== undefined) shown++;
-  const done = shown === pages.length;
+  }, [ready]);
+  const count = ready ? views.length : pdfPages;
+  const shown = ready ? Math.min(views.length, tick) : 0;
+  const done = ready && shown === views.length;
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
   useEffect(() => {
@@ -587,12 +619,12 @@ function Reading({ pages, drawings, onDone }: { pages: Page[]; drawings: Drawing
   }, [done]);
   return (
     <div className="pi-picker pi-reading">
-      <p>Reading your PDF… {shown} of {pages.length} pages</p>
+      <p>{ready ? `Drawing your score… ${shown} of ${count} pages` : "Reading your PDF…"}</p>
       <div className="pi-grid">
-        {pages.map((p, i) => (
+        {Array.from({ length: count }, (_, i) => (
           <div key={i} className="pi-card">
             <div className={clsx("pi-thumb pi-skeleton", { loaded: i < shown })}>
-              {i < shown ? <PageArt page={p} drawing={drawings[i]} alt="" firstSheetOnly /> : null}
+              {i < shown ? <ViewArt view={views[i]} drawing={drawing} alt="" /> : null}
             </div>
             <div className="pi-card-foot"><span className="pi-card-name">Page {i + 1}</span></div>
           </div>
@@ -605,7 +637,7 @@ function Reading({ pages, drawings, onDone }: { pages: Page[]; drawings: Drawing
 function MarkerChip({ variant, n }: { variant: Variant; n: number }) {
   return variant === "b1" ? (
     <span className="pi-chip pi-chip-circle" title={`${n} circled bars the AI will check`}>
-      <span className="pi-chip-ring" aria-hidden="true" /> {n} bars to check
+      <span className="pi-chip-ring" aria-hidden="true" /> {n} {n === 1 ? "bar" : "bars"} to check
     </span>
   ) : (
     <span className="pi-chip pi-chip-note" title={`${n} notes from the first reading`}>
@@ -615,22 +647,14 @@ function MarkerChip({ variant, n }: { variant: Variant; n: number }) {
 }
 
 // ------------------------------------------------------------------ one page, large, with the markers, inside the score panel
-function PageViewer({ variant, data, drawing, index, ticked, choice, onFix, onToggle, onMove, onClose }: {
-  variant: Variant; data: Data; drawing: PageDrawing | null | undefined; index: number; ticked: boolean[];
+function PageViewer({ variant, views, drawing, index, ticked, choice, onFix, onToggle, onMove, onClose }: {
+  variant: Variant; views: View[]; drawing: ScoreDrawing | null; index: number; ticked: boolean[];
   choice: Choice; onFix: () => void; onToggle: (i: number) => void; onMove: (d: number) => void; onClose: () => void;
 }) {
-  const page = data.pages[index];
-  // Each circle placed on OSMD's drawing from its bars and staves: one ellipse per system it spans (UI spec §5.4).
-  // In reading order, so the notes are numbered top to bottom, left to right.
-  const marks = useMemo(() => {
-    if (!drawing) return [];
-    return data.questions
-      .filter((q) => q.page === index)
-      .map((q) => ({ q, rects: circleRects(drawing, q.bars, q.staves) }))
-      .filter((m) => m.rects.length > 0)
-      .sort((a, b) => a.rects[0].sheet - b.rects[0].sheet || a.rects[0].y - b.rects[0].y || a.rects[0].x - b.rects[0].x);
-  }, [data, index, drawing]);
-  const qs = marks.map((m) => m.q);
+  const view = views[index];
+  // Each circle placed on OSMD's drawing from its bars and staves: one ellipse per system it spans (UI spec §5.4),
+  // in reading order, so the notes are numbered top to bottom, left to right.
+  const marks = view.kind === "sheet" ? view.marks : [];
   const [hover, setHover] = useState<number | null>(null);
   const [pinned, setPinned] = useState<number | null>(null);
   const active = pinned ?? hover;
@@ -642,11 +666,11 @@ function PageViewer({ variant, data, drawing, index, ticked, choice, onFix, onTo
       <div className="pi-viewer-head">
         <button type="button" className="pi-icon-btn" onClick={onClose} aria-label="Back to pages"><ArrowLeft size={18} /></button>
         <div className="pi-sheet-title">
-          <h2>Page {index + 1} of {data.pages.length}</h2>
-          <span className="pi-small">{page.music && page.bars ? `Bars ${page.bars[0]}–${page.bars[1]}` : page.label}{qs.length ? ` · ${variant === "b1" ? `${page.circledBars} circled bars` : `${qs.length} ${qs.length === 1 ? "note" : "notes"}`}` : ""}</span>
+          <h2>Page {index + 1} of {views.length}</h2>
+          <span className="pi-small">{viewMeta(view)}{marks.length && view.kind === "sheet" ? ` · ${variant === "b1" ? `${view.circled} circled bars` : `${marks.length} ${marks.length === 1 ? "note" : "notes"}`}` : ""}</span>
         </div>
         <label className="pi-include">
-          <input type="checkbox" checked={ticked[index]} onChange={() => onToggle(index)} />
+          <input type="checkbox" checked={ticked[index] ?? false} onChange={() => onToggle(index)} />
           <span className={clsx("pi-tick", { on: ticked[index] })} aria-hidden="true">{ticked[index] ? <Check size={14} strokeWidth={3} /> : null}</span>
           <span>Use this page</span>
         </label>
@@ -654,69 +678,54 @@ function PageViewer({ variant, data, drawing, index, ticked, choice, onFix, onTo
       <div className="pi-viewer-body">
         <button type="button" className="pi-nav prev" onClick={() => onMove(-1)} disabled={index === 0} aria-label="Previous page"><ChevronLeft size={22} /></button>
         <div className="pi-viewer-scroll" onClick={() => setPinned(null)}>
-          {!page.music || !drawing ? (
-            <div className="pi-page"><PageArt page={page} drawing={drawing} alt={`Page ${index + 1}`} /></div>
-          ) : (
-            <div className="pi-sheets">
-              {drawing.sheets.map((sh, sheet) => (
-                // one A4 sheet of the page's bars, with the circles that sit on it
-                <div key={sheet} className="pi-page pi-page-drawn">
-                  <div className="pi-svg" role="img" aria-label={`Page ${index + 1}, sheet ${sheet + 1}`} dangerouslySetInnerHTML={{ __html: sh.svg }} />
-                  {marks.map(({ q, rects }, n) => {
-                    const on = active === q.id;
-                    const here = rects.filter((r) => r.sheet === sheet);
-                    if (!here.length) return null;
-                    const handlers = {
-                      onMouseEnter: () => { if (!isTouch()) setHover(q.id); },
-                      onMouseLeave: () => { if (!isTouch()) setHover(null); },
-                      onClick: (e: React.MouseEvent) => { e.stopPropagation(); setPinned(pinned === q.id ? null : q.id); },
-                    };
-                    return variant === "b1" ? (
-                      here.map((r, k) => (
-                        <button
-                          type="button"
-                          key={`${q.id}-${k}`}
-                          className={clsx("pi-circle", { on })}
-                          style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`, transform: `rotate(${(n + k) % 2 ? 0.6 : -0.6}deg)` }}
-                          aria-label={q.title}
-                          {...handlers}
-                        />
-                      ))
-                    ) : (
-                      <div key={q.id}>
-                        {here.map((r, k) => (
-                          <div key={k} className={clsx("pi-note-area", { on })} style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }} />
-                        ))}
-                        {rects[0].sheet === sheet ? (
-                          <button
-                            type="button"
-                            className={clsx("pi-sticky", { on })}
-                            style={{ left: `calc(${Math.min(rects[0].x + rects[0].w, 97)}% - 12px)`, top: `calc(${rects[0].y}% - 14px)` }}
-                            aria-label={q.title}
-                            {...handlers}
-                          >
-                            <StickyNote size={14} aria-hidden="true" />
-                            <span>{n + 1}</span>
-                          </button>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  {activeMark && activeMark.rects[0].sheet === sheet ? (
-                    <Explain q={activeMark.q} box={activeMark.rects[0]} variant={variant} floating={!isTouch()} onClose={() => { setPinned(null); setHover(null); }} />
-                  ) : null}
+          <div className={clsx("pi-page", { "pi-page-drawn": view.kind === "sheet" })}>
+            <ViewArt view={view} drawing={drawing} alt={`Page ${index + 1}`} />
+            {marks.map(({ q, rects }, n) => {
+              const on = active === q.id;
+              const handlers = {
+                onMouseEnter: () => { if (!isTouch()) setHover(q.id); },
+                onMouseLeave: () => { if (!isTouch()) setHover(null); },
+                onClick: (e: React.MouseEvent) => { e.stopPropagation(); setPinned(pinned === q.id ? null : q.id); },
+              };
+              return variant === "b1" ? (
+                rects.map((r, k) => (
+                  <button
+                    type="button"
+                    key={`${q.id}-${k}`}
+                    className={clsx("pi-circle", { on })}
+                    style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%`, transform: `rotate(${(n + k) % 2 ? 0.6 : -0.6}deg)` }}
+                    aria-label={q.title}
+                    {...handlers}
+                  />
+                ))
+              ) : (
+                <div key={q.id}>
+                  {rects.map((r, k) => (
+                    <div key={k} className={clsx("pi-note-area", { on })} style={{ left: `${r.x}%`, top: `${r.y}%`, width: `${r.w}%`, height: `${r.h}%` }} />
+                  ))}
+                  <button
+                    type="button"
+                    className={clsx("pi-sticky", { on })}
+                    style={{ left: `calc(${Math.min(rects[0].x + rects[0].w, 97)}% - 12px)`, top: `calc(${rects[0].y}% - 14px)` }}
+                    aria-label={q.title}
+                    {...handlers}
+                  >
+                    <StickyNote size={14} aria-hidden="true" />
+                    <span>{n + 1}</span>
+                  </button>
                 </div>
-              ))}
-            </div>
-          )}
+              );
+            })}
+            {activeMark ? <Explain q={activeMark.q} box={activeMark.rects[0]} variant={variant} floating={!isTouch()} onClose={() => { setPinned(null); setHover(null); }} /> : null}
+          </div>
         </div>
-        <button type="button" className="pi-nav next" onClick={() => onMove(1)} disabled={index === data.pages.length - 1} aria-label="Next page"><ChevronRight size={22} /></button>
+        <button type="button" className="pi-nav next" onClick={() => onMove(1)} disabled={index === views.length - 1} aria-label="Next page"><ChevronRight size={22} /></button>
       </div>
       {activeMark && isTouch() ? <Explain q={activeMark.q} box={activeMark.rects[0]} variant={variant} floating={false} onClose={() => setPinned(null)} /> : null}
       <div className="pi-viewer-bar">
         <span className="pi-small pi-viewer-hint">
-          {qs.length === 0
-            ? page.music ? "Nothing on this page looked doubtful. The AI still checks every bar." : "I found no music on this page, so it's left out unless you tick it."
+          {marks.length === 0
+            ? view.kind === "sheet" ? "Nothing on this page looked doubtful. The AI still checks every bar." : "I found no music on this page, so it's left out unless you tick it."
             : `${isTouch() ? "Tap" : "Point at"} a ${variant === "b1" ? "circle" : "note"} to see what I'll check. You don't need to fix anything: the AI does.`}
         </span>
         {/* The chat's card has Fix It beside the panel; on a stacked (phone or tablet) layout the chat is out of view, so repeat it here. */}
