@@ -246,3 +246,25 @@ def test_public_import_contract_hides_server_fields():
     assert done["repair"] == repair and done["result"] == result
     assert done["chosenBars"] == [[1, 2]] and done["followUp"] is None
     assert "private" not in str(done)
+
+
+def test_stage_pdf_limits_bytes_and_checks_the_header(tmp_path):
+    import hashlib
+    from io import BytesIO
+
+    from src.backend.pdf_import.api import stage_pdf
+
+    content = b"%PDF-1.4"
+    path = tmp_path / "source.pdf"
+    assert stage_pdf(BytesIO(content), path, len(content)) == (
+        len(content),
+        hashlib.sha256(content).hexdigest(),
+    )
+    assert path.read_bytes() == content
+    large = BytesIO(content + b"extra")
+    with pytest.raises(ImportErrorCode, match="pdf_too_large") as exc:
+        stage_pdf(large, tmp_path / "large.pdf", len(content))
+    assert exc.value.status == 413 and large.tell() == len(content) + 1
+    with pytest.raises(ImportErrorCode, match="not_pdf") as exc:
+        stage_pdf(BytesIO(b"invalid"), tmp_path / "invalid.pdf", len(content))
+    assert exc.value.status == 400

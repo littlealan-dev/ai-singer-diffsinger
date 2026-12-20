@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import hashlib
+from pathlib import Path
+from typing import BinaryIO, Literal
 
 from pydantic import BaseModel, model_serializer
 
-from .quote import PdfQuestion
+from .quote import ImportErrorCode, PdfQuestion
 
 
 class PdfImportAvailability(BaseModel):
@@ -98,3 +100,20 @@ class PdfImport(BaseModel):
                 if question.get(optional) is None:
                     question.pop(optional, None)
         return value
+
+
+def stage_pdf(source: BinaryIO, path: Path, max_bytes: int) -> tuple[int, str]:
+    """Stream into a request-owned temporary directory before calling the reader."""
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("xb") as target:
+        while chunk := source.read(min(1024 * 1024, max_bytes - size + 1)):
+            size += len(chunk)
+            if size > max_bytes:
+                raise ImportErrorCode(413, "pdf_too_large")
+            target.write(chunk)
+            digest.update(chunk)
+    with path.open("rb") as staged:
+        if staged.read(4) != b"%PDF":
+            raise ImportErrorCode(400, "not_pdf")
+    return size, digest.hexdigest()
