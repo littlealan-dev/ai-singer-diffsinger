@@ -1729,8 +1729,8 @@ class Orchestrator:
             projection = frozen_projection(score, arguments)
             if self._settings.backend_use_storage:
                 key = f"sessions/{user_id}/{session_id}/jobs/{job_id}/projection.json"
-                await asyncio.to_thread(upload_bytes, self._settings.storage_bucket, key,
-                                        json.dumps(projection).encode(), "application/json")
+                await asyncio.to_thread(upload_bytes, self._settings.storage_bucket,
+                                        json.dumps(projection).encode(), key, "application/json")
                 spec["projectionStoragePath"] = key
             else:
                 spec["projection"] = projection

@@ -463,6 +463,68 @@ def test_written_controls_and_reference(singer):
 
 
 @built
+def test_stored_projection_reaches_the_worker(singer, monkeypatch):
+    """With storage on, the worker reads the projection where the dispatch saved it."""
+    store = {}
+
+    def upload_bytes(bucket_name, data, dest_path, content_type=None):
+        assert isinstance(data, bytes) and isinstance(dest_path, str)
+        store[(bucket_name, dest_path)] = data
+
+    monkeypatch.setattr("src.backend.orchestrator.upload_bytes", upload_bytes)
+    monkeypatch.setattr(
+        "src.backend.orchestrator.download_bytes", lambda bucket, path: store[(bucket, path)]
+    )
+    o = object.__new__(Orchestrator)
+    o._settings = SimpleNamespace(
+        synthesis_max_duration_seconds=300, backend_use_storage=True, storage_bucket="bucket"
+    )
+    o._logger = Mock()
+    o._job_store = Mock()
+    o._synthesis_tasks = {}
+    o._synthesis_dispatcher = Mock()
+    o._chimera_dispatcher = SimpleNamespace(
+        route=SimpleNamespace(variant="chimera", lease_seconds=90, max_dispatch_attempts=3),
+        mode="http",
+        dispatch=AsyncMock(),
+    )
+    score = song({"notes": [(60, 2, "la", "single")], "bpm": 120})
+    request = args("la")
+    request["_chimera"] = asyncio.run(o._plan_native_take(request, score, "s", "u"))
+    asyncio.run(
+        o._dispatch_synthesis_job(
+            "s",
+            "job",
+            user_id="u",
+            score=score,
+            arguments=request,
+            input_path=None,
+            output_storage_path=None,
+            billing_components=["vocal"],
+            originating_turn_id=None,
+        )
+    )
+    spec = json.loads(o._job_store.update_job.call_args.kwargs["synthesisSpecJson"])
+    assert spec["projectionStoragePath"] == "sessions/u/s/jobs/job/projection.json"
+    assert "projection" not in spec
+    ran = {}
+
+    async def run(_session_id, _score, arguments, _job_id, _user_id, **_kw):
+        ran.update(arguments)
+
+    o._run_synthesis_job = run
+    o._renew_job_lease_until_cancelled = AsyncMock()
+    job = {
+        "sessionId": "s",
+        "userId": "u",
+        "dispatchRoute": "chimera",
+        "synthesisSpecJson": json.dumps(spec),
+    }
+    asyncio.run(o.run_dispatched_synthesis_job("job", job, attempt=1, worker_id="w"))
+    assert catalog.digest(ran["_projection"]) == request["_chimera"]["projection"]
+
+
+@built
 def test_cancel_and_reap(monkeypatch, singer):
     processes = []
     create = asyncio.create_subprocess_exec
