@@ -272,7 +272,7 @@ def test_stage_pdf_limits_bytes_and_checks_the_header(tmp_path):
 
 
 @pytest.fixture
-def service(monkeypatch, firestore_emulator):
+def service(monkeypatch, firestore_emulator, request):
     import os
     import tempfile
     from pathlib import Path
@@ -293,8 +293,14 @@ def service(monkeypatch, firestore_emulator):
         credits, "ensure_billing_state_for_login", lambda *args, **kwargs: user.get().to_dict()
     )
     storage = bool(
-        os.getenv("SIG246_CORPUS") and os.getenv("STORAGE_EMULATOR_HOST", "").startswith("http://127.0.0.1:")
+        request.node.name == "test_local_reader_flow"
+        and os.getenv("SIG246_CORPUS")
+        and os.getenv("STORAGE_EMULATOR_HOST", "").startswith("http://127.0.0.1:")
     )
+    if storage:
+        from src.backend import storage_client
+
+        monkeypatch.setattr(storage_client, "_storage_client", None)
     with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent) as directory:
         settings = dict(
             APP_ENV="test",
@@ -569,3 +575,35 @@ def test_reader_unavailable_and_allowlist(reading, monkeypatch):
     monkeypatch.setenv("PDF_IMPORT_ALLOWLIST", "someone-else")
     assert not client.get("/pdf-imports/availability").json()["enabled"]
     assert client.get("/pdf-imports/anything").status_code == 403
+
+
+def test_stale_quote_and_invalid_requests_do_not_reserve(reading):
+    client, store, user = reading
+    record = _create(client, b"%PDF-example")
+    path, body = _quote(client, record)
+    assert client.post(path + "/quote", json={"barRanges": [[3, 6]]}).json() == {"code": "bars_invalid"}
+    assert client.post(path + "/repair", json=dict(body, credits=1)).json() == {"code": "quote_changed"}
+    assert client.post(path + "/repair", json=dict(body, title=" ")).json() == {"code": "title_invalid"}
+    ref = store.db.collection("pdfImportQuotes").document(body["quoteId"])
+    ref.update({"expiresAt": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()})
+    assert client.post(path + "/repair", json=body).json() == {"code": "quote_expired"}
+    assert user.get().get("credits.reserved") == 0
+    assert client.get(path).json()["status"] == "choosing"
+
+
+def test_replacing_running_import_releases_before_new_choice(reading, monkeypatch):
+    from src.backend.pdf_import import job
+
+    monkeypatch.setattr(job, "FAKE_SECONDS", 20)
+    client, store, user = reading
+    record = _create(client, b"%PDF-original")
+    path, body = _quote(client, record)
+    assert client.post(path + "/repair", json=body).json()["status"] == "repairing"
+    create = f"/sessions/{record['sessionId']}/pdf-imports"
+    files = {"file": ("other.pdf", b"%PDF-replacement")}
+    assert client.post(create, files=files).json() == {"code": "song_busy"}
+    other = client.post(create, files=files, data={"replace": "true"}).json()
+    assert other["status"] == "choosing"
+    assert store.session(record).get().get("activePdfImportId") == other["id"]
+    assert client.get(path).json()["status"] == "stopped"
+    assert user.get().get("credits.reserved") == 0

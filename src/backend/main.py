@@ -1452,8 +1452,7 @@ def create_app() -> FastAPI:
             # Firestore rejected the parsed score. Its error does not say which
             # field, and retrying the same file fails the same way.
             logger.exception(
-                "upload_commit_rejected session_id=%s user_id=%s score_id=%s "
-                "score_rejected",
+                "upload_commit_rejected session_id=%s user_id=%s score_id=%s",
                 session_id,
                 user_id,
                 score_id,

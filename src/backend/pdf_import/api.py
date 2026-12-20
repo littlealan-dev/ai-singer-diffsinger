@@ -144,10 +144,13 @@ def stage_pdf(source: BinaryIO, path: Path, max_bytes: int) -> tuple[int, str]:
 
 
 def availability(uid, email):
-    allow = {v.strip().casefold() for v in os.getenv("PDF_IMPORT_ALLOWLIST", "").split(",") if v.strip()}
+    allow = {v.strip() for v in os.getenv("PDF_IMPORT_ALLOWLIST", "").split(",") if v.strip()}
     enabled = os.getenv("PDF_IMPORT_ENABLED", "").strip().lower() in {"1", "true", "yes"}
     return PdfImportAvailability(
-        enabled=enabled and (not allow or uid.casefold() in allow or (email or "").casefold() in allow),
+        enabled=enabled
+        and (
+            not allow or uid in allow or (email or "").casefold() in {a.casefold() for a in allow if "@" in a}
+        ),
         maxBytes=int(os.getenv("PDF_MAX_BYTES", 20 * 1024 * 1024)),
         maxPages=int(os.getenv("PDF_MAX_PAGES", 40)),
     )
@@ -186,7 +189,7 @@ def _gate(facts, draft, path):
         return Validation()
 
 
-def _read(store, record, path, limits):
+def _read(record, path, limits):
     count, producer, refusal = _inspect(path, limits.maxPages)
     record["file"].update(pageCount=count)
     record["fermata"]["producer"] = producer
@@ -388,7 +391,7 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit)
                 sha256=digest,
                 path=prefix(record) + "source.pdf",
             )
-            assets = await asyncio.to_thread(_read, store, record, path, limits)
+            assets = await asyncio.to_thread(_read, record, path, limits)
         if (
             prior
             and prior["status"] == "choosing"
