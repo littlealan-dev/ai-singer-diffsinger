@@ -134,7 +134,7 @@ Resolve CHIMERA before applying premium policy to the remaining DiffSinger takes
 
 ## Pilot boundary and evidence
 
-Use German (`de`) and Ecclesiastical Latin (`la`) with one pure female body as the internal reference. Start from written notes with both vibrato depths zero. A user may explicitly request whole-octave range fitting. The Tenor fit template produced strong listening results with this anatomy. Selecting it does not change the body or imply that the singer covers a validated tenor range.
+Use German (`de`) and Ecclesiastical Latin (`la`) with one pure female body as the internal reference. Start from written notes with both vibrato depths zero. A user may explicitly request whole-octave range fitting. The female rehearsal profile uses Alto fitting (G3–D5) for its preferred vocal tone. The template guides octave selection and leaves the body and pronunciation settings unchanged.
 
 The [listening matrix](https://linear.app/sightsinger/document/sig-247-chimera-rehearsal-readiness-6fe2d42ed834) used short excerpts. At written pitch the female results were 80.5 for German and 83 for Latin. The higher Auto scores involved octave shifts. The test supports an internal rehearsal candidate. Full-length quality, limits by register, CPU cost and fluent review remain open. The [production manifest](../../env/voicebank_manifest.prod.json) at `33a7dca` enables DiffSinger for English, Spanish, Japanese, Thai and Mandarin. There is **no shared launch language** with the two proposed CHIMERA pilots. Use Spanish as an isolated mixed test after packaging a test reader and eligible profile. Keep the German and Latin pilot unchanged. A shared language needs independent approval for mixed use.
 

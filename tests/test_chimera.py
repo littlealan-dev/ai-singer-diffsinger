@@ -187,7 +187,7 @@ def test_plus_lyric_holds_the_syllable():
 
 
 @built
-def test_male_rehearsal_profile(singer, monkeypatch):
+def test_rehearsal_profiles(singer, monkeypatch):
     from src.api.voicebank import get_voicebank_info
 
     male = get_voicebank_info("chimera_male_rehearsal")
@@ -195,6 +195,8 @@ def test_male_rehearsal_profile(singer, monkeypatch):
     assert male["supported_gender_presentations"] == ["male"]
     assert male["languages"] == singer["languages"] == ["de", "la"]
     assert male["language_details"] == singer["language_details"]
+    assert singer["fit_template"] == "alto"
+    assert catalog.RANGES[singer["fit_template"]] == (55, 74)
     assert male["fit_template"] == "bass"
     assert catalog.RANGES[male["fit_template"]] == (40, 62)
     monkeypatch.setenv("CHIMERA_SING_ALL_ENABLED", "true")
@@ -227,27 +229,48 @@ def test_gated_discovery(singer, monkeypatch):
 
 @built
 @pytest.mark.parametrize(
-    "case,frames,sha",
+    "case,frames,template,shift,sha",
     [
         (
             VECTORS[0],
             459429,
+            "alto",
+            0,
+            "0ef99c46637640f802746fef0264b51df5ab8789df8daacdbbdc343303d8e34d",
+        ),
+        (
+            VECTORS[1],
+            528000,
+            "alto",
+            0,
+            "76bd4158111d8dae8425edf1ddc637cf56760486cf4ba9fdf98b30cabb1404be",
+        ),
+        (
+            VECTORS[0],
+            459429,
+            "tenor",
+            -12,
             "a5676e9eec2cd7f16fbd0d3e8bbacd224f0b88f98af9a13dac6af12205a7ca72",
         ),
         (
             VECTORS[1],
             528000,
+            "tenor",
+            -12,
             "120894e334e1b7264efb9503142e0682fac60c9c5f0cc61daf0c6e89af241b4a",
         ),
     ],
 )
-def test_reference_audio(case, frames, sha, singer):
+def test_reference_audio(case, frames, template, shift, sha, singer):
+    # Keep the original Tenor recordings as independent regression cases.
+    if template == "tenor":
+        singer = {**singer, "fit_template": template}
     score = song(case)
     request = args(case["language"])
     frozen = engine.resolve_settings(singer, request, duration=10)
     assert "plan" not in frozen and "projection" not in frozen
     result = asyncio.run(engine.render(score, {**request, "_chimera": frozen}))
-    assert result["shift_semitones"] == -12
+    assert result["shift_semitones"] == shift
     samples = result["waveform"].astype(np.float64)
     assert len(samples) == frames
     wav = io.BytesIO()

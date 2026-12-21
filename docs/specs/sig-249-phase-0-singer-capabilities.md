@@ -25,7 +25,7 @@ Use the existing version 1 `voicebanks[]` list in `env/voicebank_manifest.{dev,p
   },
   "voice_colors": [],
   "body": {"female": 1, "child": 0},
-  "fit_template": "tenor",
+  "fit_template": "alto",
   "synthesis_control_defaults": {"vibrato": 0}
 }
 ```
@@ -75,7 +75,7 @@ Send `engine_capabilities` once alongside the existing singer details. Keep the 
       "engine": "chimera",
       "languages": ["de", "la"],
       "body": {"female": 1, "child": 0},
-      "fit_template": "tenor",
+      "fit_template": "alto",
       "voice_colors": [],
       "synthesis_control_defaults": {"vibrato": 0}
     }

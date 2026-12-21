@@ -148,7 +148,7 @@ Report queued, prepare, render and encode progress through `update_job_progress`
 
 ## 7. Reproducible audio checks
 
-These two compact cases reproduce the listening audit without external scores. Every row is [MIDI, quarter-note duration, lyric text, syllabic position]. Begin at beat zero in measure 1 and accumulate durations. Both cases use a **pure female body** and explicit Tenor fit, which moves this material down 12 semitones. A separate written-pitch test must keep every note unchanged.
+These two compact cases reproduce the listening audit without external scores. Every row is [MIDI, quarter-note duration, lyric text, syllabic position]. Begin at beat zero in measure 1 and accumulate durations. Both cases use a **pure female body**. The current Alto template (G3–D5) keeps these excerpts at written pitch. The original Tenor template moves them down 12 semitones and remains a regression case. A separate written-pitch test must keep every note unchanged.
 
 ```json
 [
@@ -195,16 +195,18 @@ These two compact cases reproduce the listening audit without external scores. E
 **Reproduction procedure**
 
 1. Use the reader, pipeline helpers and `chimera_sing.wasm` from commit `00fc331084b9215268c7524f5e82c762d7da9db3`. The reference WASM SHA-256 is `a78a956ba169ec07c035db31c08e089a1d8ff79c437a891b4cae67cdd6b7d6ed`. Record new worker build digests separately.
-2. Convert beats to seconds by multiplying by 60 and dividing by BPM. Subtract adjacent absolute times for durations. Use the body `{"female":1,"child":0}`. Run `lyricsToSyllables` with the specified language. Mark punctuation from `breathAfter` and the final note as phrase ends. Use `fitOctave` with the Tenor range.
+2. Convert beats to seconds by multiplying by 60 and dividing by BPM. Subtract adjacent absolute times for durations. Use the body `{"female":1,"child":0}`. Run `lyricsToSyllables` with the specified language. Mark punctuation from `breathAfter` and the final note as phrase ends. Run `fitOctave` with the Alto range and repeat with the original Tenor range.
 3. Call `prepare` with 0.4 s lead, 0.6 s tail, 48 kHz, `vibrato: 0` and the singing source defaults. No preset calculation, overrides or extra gestures. Read up to 32,768 frames at a time. Require zero reader warnings, unknown IPA, no-sound symbols and ignored marks.
 4. For this comparison alone, run the evaluation helper `encodeWav(samples, 48000)` with its default normalization. Compare the entire WAV byte sequence against the hashes below. For a new encoder, compare dry PCM, plans and timing before encoding separately. Investigate differences before replacing a reference.
 
 | Case | Frames | Reference WAV SHA-256 |
 | --- | ---: | --- |
-| German · Ode an die Freude A | 459429 | `a5676e9eec2cd7f16fbd0d3e8bbacd224f0b88f98af9a13dac6af12205a7ca72` |
-| Ecclesiastical Latin · Adeste Fideles A | 528000 | `120894e334e1b7264efb9503142e0682fac60c9c5f0cc61daf0c6e89af241b4a` |
+| German · Ode an die Freude A · Alto | 459429 | `0ef99c46637640f802746fef0264b51df5ab8789df8daacdbbdc343303d8e34d` |
+| Ecclesiastical Latin · Adeste Fideles A · Alto | 528000 | `76bd4158111d8dae8425edf1ddc637cf56760486cf4ba9fdf98b30cabb1404be` |
+| German · Ode an die Freude A · Tenor | 459429 | `a5676e9eec2cd7f16fbd0d3e8bbacd224f0b88f98af9a13dac6af12205a7ca72` |
+| Ecclesiastical Latin · Adeste Fideles A · Tenor | 528000 | `120894e334e1b7264efb9503142e0682fac60c9c5f0cc61daf0c6e89af241b4a` |
 
-Both cases were reconstructed from the rows above during specification work. Direct controls reproduced the two archived WAVs byte for byte. This verifies the reference vectors. The new worker and product path still need implementation and testing.
+The reference hashes come from the SIG-247 listening audit. The worker tests compare normalized audio for each excerpt and fit template.
 
 ## 8. Acceptance and handoff
 

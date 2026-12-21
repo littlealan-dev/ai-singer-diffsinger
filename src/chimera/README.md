@@ -1,6 +1,6 @@
 # SightSinger CHIMERA internal pilot
 
-The development manifest enables two rehearsal singers. `chimera_female_rehearsal` uses the pure female body with optional Tenor fitting (C3–A4). `chimera_male_rehearsal` uses the pure male body with optional Bass fitting (E2–D4). Both sing at written pitch by default. The templates guide octave fitting only. Both profiles set held-vowel vibrato to 0 cents for practice, overriding the pinned CHIMERA [singing default of 35 cents](https://github.com/jamesondh/chimera-vocal-synth/blob/ee2eb0281ac72d1f1dda711ede810908f28b05dc/crates/chimera-cli/src/render.rs#L607). Background vibrato stays at its native default of 0 cents.
+The development manifest enables two rehearsal singers. `chimera_female_rehearsal` uses the pure female body with optional Alto fitting (G3–D5). `chimera_male_rehearsal` uses the pure male body with optional Bass fitting (E2–D4). Both sing at written pitch by default. The templates guide octave fitting only. Both profiles set held-vowel vibrato to 0 cents for practice, overriding the pinned CHIMERA [singing default of 35 cents](https://github.com/jamesondh/chimera-vocal-synth/blob/ee2eb0281ac72d1f1dda711ede810908f28b05dc/crates/chimera-cli/src/render.rs#L607). Background vibrato stays at its native default of 0 cents.
 
 German and Ecclesiastical Latin use the SIG-247 rule readers. Spanish is exercised through a temporary test manifest. The readers have not had native-speaker sign-off.
 
@@ -55,7 +55,7 @@ Set these variables before starting the API and catalog readers. Restart readers
 
 Single-part and Sing All quotes use the selected score duration and the singer’s rate. The API validates the singer, language, pitch policy and controls at quote and confirmation. Relative changes can reference an owned completed take on the same score version. The stored `chimeraPlan` field contains resolved settings and pricing metadata. The shared runner selects the verse before dispatch, which freezes the score and its digest. The CPU worker verifies that score, projects the selected line, then phonemizes, plans and renders in one Node/WASM invocation per attempt. A pronunciation failure fails that take and releases its reservation. The 400 ms pickup and 600 ms release stay in the file and are excluded from vocal billing. Each take settles at its reserved unit.
 
-Both fitted reference clips reproduced the expected normalized WAV hashes. The following single-run measurements used written pitch, one fresh Node process per operation and the runtime files in an empty temporary directory. CPU seconds are normalized to one minute of output including padding. RSS is the largest child process observed so far on the local Mac.
+The regression suite checks the German and Latin excerpts against the archived Alto and Tenor recordings. The following single-run measurements used written pitch, one fresh Node process per operation and the runtime files in an empty temporary directory. CPU seconds are normalized to one minute of output including padding. RSS is the largest child process observed so far on the local Mac.
 
 | Fixture | Frames | Plan | First block | Render wall | CPU s/min | Peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |

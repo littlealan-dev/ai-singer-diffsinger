@@ -34,7 +34,7 @@
         "female": 1,
         "child": 0
       },
-      "fit_template": "tenor",
+      "fit_template": "alto",
       "synthesis_control_defaults": {
         "vibrato": 0
       }
