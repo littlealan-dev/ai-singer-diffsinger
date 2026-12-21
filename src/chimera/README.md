@@ -1,6 +1,6 @@
 # SightSinger CHIMERA internal pilot
 
-The development manifest enables two rehearsal singers. `chimera_female_rehearsal` uses the pure female body with optional Alto fitting (G3–D5). `chimera_male_rehearsal` uses the pure male body with optional Bass fitting (E2–D4). Both sing at written pitch by default. The templates guide octave fitting only. Both profiles set held-vowel vibrato to 0 cents for practice, overriding the pinned CHIMERA [singing default of 35 cents](https://github.com/jamesondh/chimera-vocal-synth/blob/ee2eb0281ac72d1f1dda711ede810908f28b05dc/crates/chimera-cli/src/render.rs#L607). Background vibrato stays at its native default of 0 cents.
+The development manifest enables two rehearsal singers. `chimera_female_rehearsal` uses the pure female body with optional Alto fitting (G3–D5). `chimera_male_rehearsal` uses the pure male body with optional Bass fitting (E2–D4). Both sing at written pitch by default. The templates guide octave fitting only. Both profiles set held-vowel vibrato to 10 cents for practice, overriding the pinned CHIMERA [singing default of 35 cents](https://github.com/jamesondh/chimera-vocal-synth/blob/ee2eb0281ac72d1f1dda711ede810908f28b05dc/crates/chimera-cli/src/render.rs#L607). Background vibrato stays at its native default of 0 cents.
 
 German and Ecclesiastical Latin use the SIG-247 rule readers. Spanish is exercised through a temporary test manifest. The readers have not had native-speaker sign-off.
 

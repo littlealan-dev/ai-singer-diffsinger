@@ -36,7 +36,7 @@
       },
       "fit_template": "alto",
       "synthesis_control_defaults": {
-        "vibrato": 0
+        "vibrato": 10
       }
     },
     {
@@ -73,7 +73,7 @@
       },
       "fit_template": "bass",
       "synthesis_control_defaults": {
-        "vibrato": 0
+        "vibrato": 10
       }
     },
     {

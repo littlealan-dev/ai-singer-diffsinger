@@ -26,7 +26,7 @@ Use the existing version 1 `voicebanks[]` list in `env/voicebank_manifest.{dev,p
   "voice_colors": [],
   "body": {"female": 1, "child": 0},
   "fit_template": "alto",
-  "synthesis_control_defaults": {"vibrato": 0}
+  "synthesis_control_defaults": {"vibrato": 10}
 }
 ```
 
@@ -77,7 +77,7 @@ Send `engine_capabilities` once alongside the existing singer details. Keep the 
       "body": {"female": 1, "child": 0},
       "fit_template": "alto",
       "voice_colors": [],
-      "synthesis_control_defaults": {"vibrato": 0}
+      "synthesis_control_defaults": {"vibrato": 10}
     }
   ]
 }
@@ -105,7 +105,7 @@ Build DiffSinger definitions from the existing MCP schema and its defaults. Reta
 | `vibratoRate` | 6 | 3.5–7.5 Hz, Sing UI | Modulation rate when depth is present. |
 | `glide` | 0.06 s | 0.005–0.6 s, UI | Source pitch glide outside scored targets. |
 | `f0` | First note in Hz | 40–1100 Hz, Play UI | Generic source starts at 110 Hz. Derive from the score after fitting. |
-| `vibrato` | 35 cents, pilot 0 | 0–80 cents, Sing UI | Held-vowel target. Send zero explicitly for the pilot. |
+| `vibrato` | 35 cents, dev profiles 10 | 0–80 cents, Sing UI | Held-vowel target. Send zero explicitly for straight tone. |
 
 The five normalized domains are documented by the engine. The UI intervals are proposed input limits for an internal pilot. Neither source establishes quality throughout the interval. `f0` is score-owned during a song. The separate scored glide is 30 ms with a 30 ms floor. Report scored glide, bend, bend glide, free tongue-tip mode and direct breath gate as unavailable for direct edits until the wrapper implements their distinct semantics. Never substitute `glide` for scored glide. For “no vibrato”, resolve both depths to zero and leave drift alone unless separately requested.
 

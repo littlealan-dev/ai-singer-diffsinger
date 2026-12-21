@@ -125,7 +125,7 @@ def test_rates(monkeypatch, singer):
 def test_controls(singer):
     values, _ = catalog.resolve_controls(singer, {})
     assert (
-        values["pressure"] == 9 and values["vibrato"] == 0 and len(catalog.ARTIC) == 17
+        values["pressure"] == 9 and values["vibrato"] == 10 and len(catalog.ARTIC) == 17
     )
     for patch in [
         {"pressure": False},
@@ -210,7 +210,7 @@ def test_rehearsal_profiles(singer, monkeypatch):
         assert settings["pitch_policy"] == "written"
         assert settings["controls"] == {
             **native,
-            "vibrato": 0,
+            "vibrato": 10,
             "body": {"female": female, "child": 0},
         }
 
@@ -267,7 +267,10 @@ def test_reference_audio(case, frames, template, shift, sha, singer):
         singer = {**singer, "fit_template": template}
     score = song(case)
     request = args(case["language"])
+    # The archived Alto and Tenor recordings used straight tone.
+    request["chimera"]["controls"] = {"vibrato": 0}
     frozen = engine.resolve_settings(singer, request, duration=10)
+    assert frozen["controls"]["vibrato"] == 0
     assert "plan" not in frozen and "projection" not in frozen
     result = asyncio.run(engine.render(score, {**request, "_chimera": frozen}))
     assert result["shift_semitones"] == shift
