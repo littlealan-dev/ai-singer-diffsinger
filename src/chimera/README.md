@@ -1,6 +1,8 @@
 # SightSinger CHIMERA internal pilot
 
-The Phase 0 and 1 adapter supports one development singer, `chimera_female_rehearsal`. It uses a female body, written pitches by default, an optional Tenor octave fit, and both vibrato depths at zero. German and Ecclesiastical Latin use the SIG-247 rule readers. Spanish is exercised through a temporary test manifest. The readers have not had native-speaker sign-off.
+The development manifest enables two rehearsal singers. `chimera_female_rehearsal` uses the pure female body with optional Tenor fitting (C3–A4). `chimera_male_rehearsal` uses the pure male body with optional Bass fitting (E2–D4). Both sing at written pitch by default. The templates guide octave fitting only. Both profiles set held-vowel vibrato to 0 cents for practice, overriding the pinned CHIMERA [singing default of 35 cents](https://github.com/jamesondh/chimera-vocal-synth/blob/ee2eb0281ac72d1f1dda711ede810908f28b05dc/crates/chimera-cli/src/render.rs#L607). Background vibrato stays at its native default of 0 cents.
+
+German and Ecclesiastical Latin use the SIG-247 rule readers. Spanish is exercised through a temporary test manifest. The readers have not had native-speaker sign-off.
 
 The [SIG-247 evaluation](https://github.com/littlealan-dev/ai-singer-diffsinger/tree/00fc331084b9215268c7524f5e82c762d7da9db3/scripts/eval/sig247_chimera) supplied the SightSinger wrapper, JS reader and host conventions. Cargo pins the unmodified [CHIMERA engine](https://github.com/jamesondh/chimera-vocal-synth/tree/ee2eb0281ac72d1f1dda711ede810908f28b05dc) under the [MIT license](CHIMERA-LICENSE). The evaluation's named styles are excluded.
 

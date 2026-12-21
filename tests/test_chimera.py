@@ -187,6 +187,36 @@ def test_plus_lyric_holds_the_syllable():
 
 
 @built
+def test_male_rehearsal_profile(singer, monkeypatch):
+    from src.api.voicebank import get_voicebank_info
+
+    male = get_voicebank_info("chimera_male_rehearsal")
+    assert male["profile_gender"] == "male"
+    assert male["supported_gender_presentations"] == ["male"]
+    assert male["languages"] == singer["languages"] == ["de", "la"]
+    assert male["language_details"] == singer["language_details"]
+    assert male["fit_template"] == "bass"
+    assert catalog.RANGES[male["fit_template"]] == (40, 62)
+    monkeypatch.setenv("CHIMERA_SING_ALL_ENABLED", "true")
+    eligible = {v["id"] for v in choir.voices(get_enabled_manifest_voicebanks())}
+    assert {SINGER, male["id"]} <= eligible
+
+    native = {k: spec[0] for k, spec in catalog.SOURCE.items()}
+    assert native["vibrato"] == 35
+    for profile, female in ((male, 0), (singer, 1)):
+        settings = engine.resolve_settings(profile, {"language": "de"}, duration=1)
+        assert settings["pitch_policy"] == "written"
+        assert settings["controls"] == {
+            **native,
+            "vibrato": 0,
+            "body": {"female": female, "child": 0},
+        }
+
+    monkeypatch.setenv("APP_ENV", "prod")
+    assert not any(v.get("engine") == "chimera" for v in get_enabled_manifest_voicebanks())
+
+
+@built
 def test_gated_discovery(singer, monkeypatch):
     assert singer in get_enabled_manifest_voicebanks()
     assert not choir.voices([singer])

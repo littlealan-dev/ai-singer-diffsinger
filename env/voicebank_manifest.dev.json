@@ -40,6 +40,43 @@
       }
     },
     {
+      "id": "chimera_male_rehearsal",
+      "name": "CHIMERA Rehearsal · Male",
+      "engine": "chimera",
+      "enabled": true,
+      "profile_gender": "male",
+      "supported_gender_presentations": [
+        "male"
+      ],
+      "languages": [
+        "de",
+        "la"
+      ],
+      "language_details": {
+        "de": {
+          "label": "German",
+          "aliases": [
+            "Deutsch"
+          ]
+        },
+        "la": {
+          "label": "Ecclesiastical Latin",
+          "aliases": [
+            "Church Latin"
+          ]
+        }
+      },
+      "voice_colors": [],
+      "body": {
+        "female": 0,
+        "child": 0
+      },
+      "fit_template": "bass",
+      "synthesis_control_defaults": {
+        "vibrato": 0
+      }
+    },
+    {
       "id": "Keiro_Revenant_v170",
       "enabled": false,
       "storage_object": "assets/voicebanks/Keiro_Revenant_v170.tar.gz",
