@@ -9,7 +9,8 @@ website serves them and once where the backend package reads them; tests check b
 A room = pre-delay + a few early reflections + a dense tail. The tail is noise split into
 frequency bands, each fading at its own rate: in a real room the treble dies first.
 
-A version that has shipped never changes. To retune a room, add a new version.
+v1 was approved by ear on 2026-12-23 and is frozen: tests/test_reverb.py pins it. To retune a room,
+add a new version.
 """
 
 from __future__ import annotations

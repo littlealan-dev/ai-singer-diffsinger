@@ -144,6 +144,12 @@ def test_the_player_and_the_server_have_the_same_room_files():
             assert hashlib.sha256(path.read_bytes()).hexdigest() == entry["sha256"], (space, rate)
 
 
+def test_the_v1_rooms_are_the_approved_ones():
+    """Approved by ear on 2026-12-23. Saved Songs name v1, so a new sound is a new version."""
+    listed = hashlib.sha256((SERVER_ROOMS / "rooms.json").read_bytes()).hexdigest()
+    assert listed == "1f55aa80c2e5752981f3c3c07a052763462e6c8ccef8aa2c54c00e33c378a190"
+
+
 def test_the_generator_still_makes_these_rooms(tmp_path):
     manifest = write_rooms((tmp_path,))
     assert set(manifest["rooms"]) == set(ROOMS)
