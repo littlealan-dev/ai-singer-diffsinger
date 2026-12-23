@@ -82,7 +82,7 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 | Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
 | Cancel | deletes the import | asks first, and reminds the user to download the score so far (§5.2) |
 | Expires | 24 h after the drop | 7 days after the round ended |
-| Score actions (sing, Sing All…) | disabled while the import is open (D-U3) | the same, for up to 7 days; Cancel frees the Song |
+| Score actions (sing, Sing All…) | none: the studio acts as if the Song had no score (D-U3) | the same, for up to 7 days; Cancel brings the replaced score back |
 
 **While it runs:**
 - The progress bar reaches 95% once spend passes the cost fit (half the budget), and stays there until the end.
@@ -147,10 +147,10 @@ on the client.
 | `working` | `status = repairing` | progress, Stop | scan view |
 | `done` | `status = done` | "✓ Fixed · N cr" | the committed score |
 | `refused` | `status = refused`, or the `POST` failed | the reason (§6.4), and "Upload a MusicXML file instead" | back to before |
-| `ended` | `failed`, `stopped`, `cancelled` or `expired` | one line by status (§6.4). For `failed`, the chat model's message follows | back to before |
+| `ended` | `failed`, `stopped`, `cancelled` or `expired` | one line by status (§6.4) | back to before |
 
-From round 2, a stop or a crash doesn't end the import: it returns to `pages` as the round started, with `error` set
-after a crash.
+A crash never ends the import, in any round (D-U5): it returns to `pages` as the round started, with `error` set, and the
+chat model's message explains it. A stop returns to `pages` from round 2; in round 1 it ends the import.
 
 "Back to before" means whatever the score panel showed before the drop: the empty studio, or the Song's existing
 score.
@@ -193,10 +193,11 @@ score.
   2. otherwise → today's score preview, or the empty studio.
 - **The panel header** shows the import's text: "Opening your PDF…", "Choose the pages · {file}",
   "Converting your PDF…", or "Converted from PDF" (once done, until the next upload).
-- **Score actions while an import is open.** While an import is choosing or repairing, the actions that use the
-  Song's score are disabled, with the tooltip "Finish or cancel the PDF import first". This covers singing, Sing
-  All, the part picker and score edits from the chat (D-U3). The chat itself stays open. From round 2 this can last
-  up to 7 days; Cancel frees the Song.
+- **No existing score while an import is open** (D-U3). While an import is reading, choosing or repairing, the studio
+  acts as if the Song had no score: no player, part picker, Sing All or score edits. After Replace, the server keeps the
+  replaced score until the new one is committed, and the studio shows it again if the import is refused, stopped,
+  cancelled or expired. The chat stays open; the backend tells the chat model that a PDF import is open and gives it no
+  score, so it can't sing the replaced one (backend §8.8).
 
 ### 5.2 Chat card: `PdfImportCard`
 
@@ -237,7 +238,7 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
 ```
 
 - **The reason section** (from round 2) comes from `import.lastRound` (§6.2). Its lines are UI copy; the chat
-  model's message above the card explains in its own words. After a crash in round 2 or later, it shows the crash
+  model's message above the card explains in its own words. After a crash, in any round, it shows the crash
   line from §6.4 instead.
 - **Download the score so far** fetches `GET …/score-so-far.musicxml` and saves it as "{title} (not finished).musicxml".
 - **The price rule line** shows how the price is made: "{baseCredits} credits, plus 1 for every
@@ -455,7 +456,7 @@ export type PdfImport = {
   lastRound: PdfRoundSummary | null;           // from round 2: how the round before ended
   scoreSoFar: { round: number } | null;        // set once a round has fixed something (§5.3, §5.5)
   result: PdfResult | null;      // set when done
-  error: { code: PdfImportErrorCode } | null;   // set when refused or failed
+  error: { code: PdfImportErrorCode } | null;   // set when refused, or back in choosing after a crash
   followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
 };
 
@@ -566,8 +567,8 @@ export type PdfImportQuote = {
 | `import_not_found` | 404 | wrong user or id | the studio drops the card |
 | `import_expired` | 410 | the source is gone | the `expired` line |
 | `choosing`, round ≥ 2 | – | the budget ran out | the card's reason section (§5.2), after the chat model's message |
-| `choosing`, round ≥ 2, `error` `job_failed` | – | a later round crashed; nothing charged for it | in the reason section: "Something went wrong while fixing your score. Nothing was charged for this round." |
-| failed `job_failed`, `job_start_failed` | – | the repair crashed or didn't start; nothing charged | "Something went wrong while fixing your score. Nothing was charged." |
+| `choosing`, `error` `job_failed` or `job_start_failed` | – | the repair crashed or didn't start, in any round; nothing charged for it | in the reason section: "Something went wrong while fixing your score. Nothing was charged for this round." The chat model's message above explains it and suggests what to do (D-U5) |
+| status `failed` | – | not used by a crash any more (D-U5); kept for old records | "Something went wrong while fixing your score. Nothing was charged." |
 | status `stopped` | – | the user stopped round 1 | "Stopped. Nothing was charged." |
 | status `cancelled` | – | the user cancelled while choosing | "Cancelled." |
 | status `expired` | – | 24 h with no Fix It | "This PDF import has expired. Add the PDF again to continue." |
@@ -638,6 +639,8 @@ No file names and no titles are logged.
   working; Cancel in round 2 with the download reminder; Stop in round 2 → back to round 2's start;
 - every refusal code;
 - `quote_changed` re-quotes;
+- a crash in round 1: the card comes back with the crash line under the follow-up, and Fix It works again;
+- Replace: no player or part picker while the import is open, and the replaced score is back after Cancel;
 - a reload during `working` resumes the card and the panel;
 - `expired`.
 
@@ -661,12 +664,12 @@ inside the studio, and don't ship `/prototype/pdf-import.html`.
 
 | # | Question | Recommendation |
 |---|---|---|
-| D-U1 | The chat lines "Opening your PDF…" and "I've opened your PDF…": who writes them? | **UI copy, shown as the card's lead line**, so they are instant and free. The chat model writes only the end message. |
-| D-U2 | The price as pages change | **Ask the server each time** (debounced). Pricing logic lives in one place. |
-| D-U3 | Score actions while an import is open | **Disable them**, with a tooltip. Two scores in play is confusing, and the commit replaces the score anyway. |
-| D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Allowed** (backend D9). The table shows "2–3, 5", and the quote gets two bar ranges. |
-| D-U5 | After `failed`: offer "Try again" with the stored PDF? | **Not in v1.** The user adds the PDF again. Revisit if the daily report shows failures. |
-| D-U6 | Show the P2 warnings (lines and curves) anywhere? | **No.** The chat model may mention them in its follow-up; there is no list in the UI. |
+| D-U1 | The chat lines "Opening your PDF…" and "I've opened your PDF…": who writes them? | **Decided (Alan, 2026-12-23):** fixed UI copy, shown as the card's lead line: a drop has no chat message, so no model call. When a round ends, the chat model's message introduces the card instead. Corrections typed in the chat ("the lyrics in bar 12 are wrong") come after launch. |
+| D-U2 | The price as pages change | **Decided (Alan, 2026-12-23):** ask the server after each change (debounced). Pricing logic lives in one place. |
+| D-U3 | The Song's score while an import is open | **Decided (Alan, 2026-12-23):** there is no existing score. "New song or replace?" is asked first: a new Song has none, and after Replace the studio acts as if the Song had none (§5.1). The replaced score comes back only if the import ends without a new one, as after a failed Replace today. |
+| D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Decided (Alan, 2026-12-23):** allowed (backend D9). The table shows "2–3, 5", and the quote gets two bar ranges. |
+| D-U5 | The repair crashes in round 1: offer a retry with the stored PDF? | **Decided (Alan, 2026-12-23):** yes, and not as a bare "Try again": the error goes to the chat model, which explains it and suggests what to do, as for other errors. The card comes back in round 1 with nothing charged, and its Fix It is the retry. |
+| D-U6 | Show the P2 warnings (lines and curves) anywhere? | **Decided (Alan, 2026-12-23):** no. The chat model may mention them in its follow-up; there is no list in the UI. |
 | D-U7 | What round 1's page picker shows | **Decided (Alan, 2026-12-20): Fermata's draft, drawn by OSMD** in the app's page layout; the pages are OSMD's, and the user ticks those (Alan: "If there are 3 pages, then treat it as 3 separate pages. There is no requirement to keep the same page no. as the original"); the score so far from round 2, drawn the same way (§5.5). It shows the user the PDF was read, even where it still has mistakes. The draft MusicXML goes to the browser; accepted. The prototype draws Adam's Fermata draft this way. |
 | D-U9 | What the quote and the repair take, now that the user ticks OSMD's pages | **Decided (Alan, 2026-12-20): the ticked bars only.** No PDF page number in the API, the job or the price. The PDF stays the source: the agent gets all of it and transcribes the chosen bars, and the check compares the result with the PDF's bars lined up with them (backend §8.4, §9). The quote takes the ticked pages' bars (§5.2) and counts the circled bars inside them (backend §11). PDF pages without music aren't shown, so pdf.js and `GET …/source` are gone. |
 | D-U8 | Cancel from round 2 | **Decided (Alan, 2026-12-20):** a dialog over the page choice reminds the user to download the score so far, with Download, Cancel import and Keep it (§5.2). |

@@ -536,7 +536,7 @@ repair(import, quoteId, credits, title):
                      round 1: chosenBars = quote.barRanges; session.activePdfImportId
     insufficient balance → 402 insufficient_credits
     start_job_execution(PDF_IMPORT_JOB, {"PDF_IMPORT_ID": importId})       # §7.2
-        failure to start → release, status failed (job_start_failed)
+        failure to start → release, back to choosing with error job_start_failed (§8.8)
     return the record
 
 ```
@@ -621,7 +621,7 @@ submit(path, changes, doubts, remaining):
 | **ran out, partly fixed:** the run ended any other way (budget, wall cap, the agent stopped without a passing submit, or a passing submit still listed `remaining`); the last submit listed `changes`; the candidate passes P0 | **none:** the Song's score doesn't change (Alan, 2026-12-19); the candidate becomes the score so far | settle this round's quote | `choosing`, round + 1 (§8.10) | from the round payload | "Your score is partly fixed" |
 | **ran out, nothing fixed:** as above, but no `changes` were listed, the candidate fails P0, or there is no candidate | none; the score so far doesn't change | release | `choosing`, round + 1 (§8.10) | from the round payload, `charged: 0` | "Your score isn't fixed yet" |
 | stopped | none | release this round's | round 1: `stopped`; later: `choosing`, the same round | none (the user did it) | none |
-| the job crashed and its retry crashed too | none | release (the reservation TTL is the backstop) | round 1: `failed` (`job_failed`); later: `choosing`, the same round, with `error` set | from the failure payload | "We couldn't finish" |
+| the job crashed and its retry crashed too, or it didn't start | none | release (the reservation TTL is the backstop) | `choosing`, the same round, with `error` set (`job_failed` or `job_start_failed`), in every round (Alan, 2026-12-23, UI spec D-U5) | from the failure payload: the error code, that nothing was charged, and that Fix It on the card tries again. The chat model explains it and suggests what to do | "We couldn't finish" |
 
 - **When the budget runs out** (D4, decided by Alan on 2026-12-19), the import goes back to page choosing as the
   next round. The user sees the same screen, the same card with a reason section, and the same Fix It
@@ -655,6 +655,10 @@ submit(path, changes, doubts, remaining):
   So the UI's first terminal poll already holds the message (UI spec §6.3).
 - **The email** goes through Brevo, English only, reusing `sing_all_mail.py`'s sending code. The link opens the
   Song.
+
+- **While an import is open, the Song has no score** (Alan, 2026-12-23, UI spec D-U3). After Replace, the old score stays
+  stored until the commit, but a chat turn gets no score summary and no score tools, only a note that a PDF import is
+  open. Without this, "sing the soprano" would sing the score being replaced, and its job would make Fix It `song_busy`.
 
 ### 8.9 Expiry, cancel and stuck jobs
 
@@ -1121,7 +1125,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 |---|---|---|
 | **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.5 and the wall cap from measured p95; measure long scores with no circles (8–12 pages) and a long PDF with a small part chosen (D17), and refit §11's cost fit on the current prompt; test resuming a saved agent and measure its size (§8.10) | each item has its result; §11's values hold, or Alan has agreed new ones |
 | **B1. Read and quote** | C1 `fermata-reader` service (code, image, deploy script) and its client; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
-| **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); rounds: the endings when a round runs out, saving and resuming the agent, the score so far, the next round's circles (§8.8, §8.10); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
+| **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); rounds: the endings when a round runs out or crashes (B1 ends a round-1 crash as `failed`; change it to `choosing`), no score for the chat model while an import is open (§8.8), saving and resuming the agent, the score so far, the next round's circles (§8.8, §8.10); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
 | **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
 
 ## 17. Decisions for Alan
