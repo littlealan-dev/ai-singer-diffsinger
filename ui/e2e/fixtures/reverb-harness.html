@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Reverb output check</title></head>
+  <body>
+    <script type="module">
+      import { Gain, OfflineContext } from "tone";
+      import { ReverbOutput } from "../../src/player/reverb";
+
+      // Plays two clicks through the player's own output, faster than real time.
+      window.renderRoom = async ({ rate, seconds, clickAt, setting }) => {
+        const context = new OfflineContext(2, seconds, rate);
+        const mix = new Gain({ context });
+        const output = new Gain({ context });
+        output.toDestination();
+        const reverb = new ReverbOutput();
+        reverb.effects(mix, output, false);
+        reverb.set(setting);
+        const ready = await reverb.whenReady();
+        // One click on each side, so each side's room is heard by itself.
+        const buffer = context.createBuffer(2, clickAt + 1, rate);
+        buffer.getChannelData(0)[clickAt] = 1;
+        buffer.getChannelData(1)[clickAt] = 0.5;
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(mix.input);
+        source.start(0);
+        const rendered = await context.render(false);
+        const base64 = async (channel) => {
+          const blob = new Blob([rendered.getChannelData(channel)]);
+          const url = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.readAsDataURL(blob);
+          });
+          return url.slice(url.indexOf(",") + 1);
+        };
+        return { ready, left: await base64(0), right: await base64(1) };
+      };
+    </script>
+  </body>
+</html>

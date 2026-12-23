@@ -12,6 +12,7 @@ import {
 import { useAudioTracks } from "@waveform-playlist/browser/tone";
 import { useMidiTracks } from "@waveform-playlist/midi";
 import { createPortal } from "react-dom";
+import type { ReverbOutput } from "./reverb";
 import {
   dbToGain,
   instrumentalTrackForMidiTrack,
@@ -55,11 +56,15 @@ export type ScorePlayerEngineProps = {
   /** The row key of each instrumental MIDI track, in track order. */
   instrumentalMidiTrackKeys?: readonly string[];
   instrumentalBus: InstrumentalBusState;
+  /** The room at the end of the mix. The parent owns it and sets it. */
+  reverbOutput: ReverbOutput;
   playbackRequestId: number;
   onControlsChange: (controls: ScorePlayerPlaybackControls | null) => void;
   onEngineLoading: () => void;
   onEngineReady: (requestId: number) => void;
   onPlaybackStateChange: (isPlaying: boolean) => void;
+  /** As the playback state, but at the end of the score only once the room has rung out. */
+  onSoundingChange: (isSounding: boolean) => void;
   onPlaybackPositionChange: (seconds: number) => void;
   onTimelineDurationChange: (seconds: number) => void;
   onAdapterChange: (adapter: ToneAdapter | null) => void;
@@ -75,13 +80,15 @@ export const formatPlaybackTime = (seconds: number): string => {
 };
 
 export const ScorePlayerEngineBridge = ({
+  reverbOutput,
   onControlsChange,
   loading,
   onReady,
   onPlaybackStateChange,
+  onSoundingChange,
   onPlaybackPositionChange,
   onTimelineDurationChange,
-}: Pick<ScorePlayerEngineProps, "onControlsChange"> & {
+}: Pick<ScorePlayerEngineProps, "reverbOutput" | "onControlsChange" | "onSoundingChange"> & {
   loading: boolean;
   onReady: () => void;
   onPlaybackStateChange: (isPlaying: boolean) => void;
@@ -90,17 +97,46 @@ export const ScorePlayerEngineBridge = ({
 }) => {
   const controls = usePlaylistControls();
   const { duration, isReady } = usePlaylistData();
-  const { isPlaying, registerFrameCallback, unregisterFrameCallback } = usePlaybackAnimation();
+  const { isPlaying, currentTime, registerFrameCallback, unregisterFrameCallback } = usePlaybackAnimation();
   const liveControlsRef = useRef(controls);
   liveControlsRef.current = controls;
+  const liveRef = useRef({ duration, currentTime, onSoundingChange });
+  liveRef.current = { duration, currentTime, onSoundingChange };
+  // Set by Pause and Stop: playback that ends without them has reached the end of the score.
+  const interruptedRef = useRef(false);
+  // While the room rings out after the end of the score.
+  const ringOutRef = useRef<{ returnTo: number; end: () => void } | null>(null);
   const stableControlsRef = useRef<ScorePlayerPlaybackControls | null>(null);
   if (!stableControlsRef.current) {
     stableControlsRef.current = {
-      play: (startTime) => liveControlsRef.current.play(startTime),
-      pause: () => liveControlsRef.current.pause(),
-      stop: () => liveControlsRef.current.stop(),
-      seekTo: (time) => liveControlsRef.current.seekTo(time),
-      setCurrentTime: (time) => liveControlsRef.current.setCurrentTime(time),
+      play: (startTime) => {
+        const ringOut = ringOutRef.current;
+        // Unless the playhead was moved off the end meanwhile, Play starts where it would have
+        // gone back to.
+        const atEnd = ringOut !== null && liveRef.current.currentTime >= liveRef.current.duration;
+        const from = startTime ?? (atEnd ? ringOut.returnTo : undefined);
+        if (ringOut || startTime !== undefined) reverbOutput.clearTail();
+        interruptedRef.current = false;
+        return liveControlsRef.current.play(from);
+      },
+      pause: () => {
+        interruptedRef.current = true;
+        liveControlsRef.current.pause();
+      },
+      stop: () => {
+        interruptedRef.current = true;
+        reverbOutput.clearTail();
+        ringOutRef.current?.end();
+        liveControlsRef.current.stop();
+      },
+      seekTo: (time) => {
+        reverbOutput.clearTail();
+        liveControlsRef.current.seekTo(time);
+      },
+      setCurrentTime: (time) => {
+        reverbOutput.clearTail();
+        liveControlsRef.current.setCurrentTime(time);
+      },
       setMasterVolume: (volume) => liveControlsRef.current.setMasterVolume(volume),
     };
   }
@@ -123,6 +159,39 @@ export const ScorePlayerEngineBridge = ({
   useEffect(() => {
     onPlaybackStateChange(isPlaying);
   }, [isPlaying, onPlaybackStateChange]);
+  const hasPlayedRef = useRef(false);
+  useEffect(() => {
+    const live = liveRef.current;
+    if (isPlaying) {
+      hasPlayedRef.current = true;
+      live.onSoundingChange(true);
+      return;
+    }
+    if (!hasPlayedRef.current || interruptedRef.current || !reverbOutput.tailSeconds) {
+      live.onSoundingChange(false);
+      return;
+    }
+    // The provider has put the playhead back where playback started. Keep it at the end of
+    // the score until the room is silent.
+    const returnTo = live.currentTime;
+    liveControlsRef.current.setCurrentTime(live.duration);
+    let cancel = () => {};
+    const end = () => {
+      cancel();
+      ringOutRef.current = null;
+      liveRef.current.onSoundingChange(false);
+    };
+    ringOutRef.current = { returnTo, end };
+    cancel = reverbOutput.afterTail(() => {
+      const { currentTime: now, duration: endOfScore } = liveRef.current;
+      if (now >= endOfScore) liveControlsRef.current.setCurrentTime(returnTo);
+      end();
+    });
+    return () => {
+      cancel();
+      ringOutRef.current = null;
+    };
+  }, [isPlaying, reverbOutput]);
   useEffect(() => {
     if (!isPlaying) return;
     const callbackId = "sightsinger-score-active-measure";
@@ -135,8 +204,9 @@ export const ScorePlayerEngineBridge = ({
 export const ScorePlayerSeekBar = ({
   host,
   disabled,
+  reverbOutput,
   onPlaybackPositionChange,
-}: {
+}: Pick<ScorePlayerEngineProps, "reverbOutput"> & {
   host: HTMLDivElement | null;
   disabled: boolean;
   onPlaybackPositionChange: (seconds: number) => void;
@@ -190,6 +260,7 @@ export const ScorePlayerSeekBar = ({
         disabled={disabled || duration <= 0}
         onChange={(event) => {
           const seconds = Number(event.currentTarget.value);
+          reverbOutput.clearTail();
           controls.seekTo(seconds);
           updateDisplay(seconds);
           onPlaybackPositionChange(seconds);
@@ -319,11 +390,13 @@ export const ScorePlayerEngine = ({
   instrumentalTracks = [],
   instrumentalMidiTrackKeys = [],
   instrumentalBus,
+  reverbOutput,
   playbackRequestId,
   onControlsChange,
   onEngineLoading,
   onEngineReady,
   onPlaybackStateChange,
+  onSoundingChange,
   onPlaybackPositionChange,
   onTimelineDurationChange,
   onAdapterChange,
@@ -357,11 +430,14 @@ export const ScorePlayerEngine = ({
     // Match the provider's default factory.  In particular, a provider rebuild
     // after another vocal is added must create MIDI tracks with the already
     // loaded SoundFont, rather than silently falling back to PolySynth.
-    const adapter = createToneAdapter({ soundFontCache: soundFontCacheRef.current ?? undefined });
+    const adapter = createToneAdapter({
+      soundFontCache: soundFontCacheRef.current ?? undefined,
+      effects: reverbOutput.effects,
+    });
     adapterRef.current = adapter;
     callbacksRef.current.onAdapterChange(adapter);
     return adapter;
-  }, []);
+  }, [reverbOutput]);
   useEffect(() => () => {
     adapterRef.current = null;
     callbacksRef.current.onAdapterChange(null);
@@ -605,10 +681,12 @@ export const ScorePlayerEngine = ({
       onError={handleProviderError}
     >
       <ScorePlayerEngineBridge
+        reverbOutput={reverbOutput}
         onControlsChange={onControlsChange}
         loading={engineLoading}
         onReady={handleProviderReady}
         onPlaybackStateChange={onPlaybackStateChange}
+        onSoundingChange={onSoundingChange}
         onPlaybackPositionChange={onPlaybackPositionChange}
         onTimelineDurationChange={onTimelineDurationChange}
       />
@@ -622,6 +700,7 @@ export const ScorePlayerEngine = ({
       />
       <ScorePlayerSeekBar
         host={seekBarHost}
+        reverbOutput={reverbOutput}
         disabled={seekDisabled}
         onPlaybackPositionChange={onPlaybackPositionChange}
       />

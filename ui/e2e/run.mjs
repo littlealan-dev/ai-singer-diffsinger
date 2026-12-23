@@ -130,6 +130,7 @@ try {
     SING_ALL_EMAIL_API_URL: "http://127.0.0.1:9/v3/smtp/email",
     BREVO_WAITLIST_API_KEY: "e2e-not-a-key",
     SHARE_LINKS: "on",
+    BACKEND_REVERB_ENABLED: "true",
     SHARE_BASE_URL: `http://127.0.0.1:${uiPort}`,
   };
   const workerEnv = {

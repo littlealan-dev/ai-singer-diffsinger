@@ -22,6 +22,7 @@ import {
   ScorePlayerEngine,
   type ScorePlayerPlaybackControls,
 } from "../player/ScorePlayerEngine";
+import { ReverbOutput } from "../player/reverb";
 import {
   HorizontalScoreRenderer,
   HorizontalViewIcon,
@@ -173,6 +174,8 @@ function SharedSong({ data }: { data: SharePageData }) {
   const [engineError, setEngineError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [seekBarHost, setSeekBarHost] = useState<HTMLDivElement | null>(null);
+  // The owner's room, as saved with the Song. A room that can't be loaded plays dry.
+  const [reverbOutput] = useState(() => new ReverbOutput());
   const controlsRef = useRef<ScorePlayerPlaybackControls | null>(null);
   const assetsReadyRef = useRef(false);
   const playPendingRef = useRef(false);
@@ -369,6 +372,10 @@ function SharedSong({ data }: { data: SharePageData }) {
     controls?.setMasterVolume(volume);
   }, [controls, volume]);
 
+  useEffect(() => {
+    reverbOutput.set(data.player.reverb ?? null);
+  }, [reverbOutput, data.player.reverb]);
+
   const recordProgress = useCallback((seconds: number) => {
     const duration = timelineDuration.current;
     if (duration <= 0) return;
@@ -393,7 +400,6 @@ function SharedSong({ data }: { data: SharePageData }) {
     wasPlaying.current = isPlaying;
     setPlaying(isPlaying);
     if (isPlaying) setStarting(false);
-    silentSwitchPlayerState(isPlaying);
   }, [recordProgress]);
 
   const handlePosition = useCallback((seconds: number) => {
@@ -814,6 +820,7 @@ function SharedSong({ data }: { data: SharePageData }) {
         instrumentalTracks={instrumentalTracks}
         instrumentalMidiTrackKeys={instrumentalMidiTrackKeys}
         instrumentalBus={DEFAULT_INSTRUMENTAL_BUS}
+        reverbOutput={reverbOutput}
         playbackRequestId={0}
         onControlsChange={handleControlsChange}
         onEngineLoading={handleEngineLoading}
@@ -821,6 +828,7 @@ function SharedSong({ data }: { data: SharePageData }) {
         onPlaybackStateChange={handlePlaybackStateChange}
         onPlaybackPositionChange={handlePosition}
         onTimelineDurationChange={handleDuration}
+        onSoundingChange={silentSwitchPlayerState}
         onAdapterChange={noop}
         onError={setEngineError}
         seekBarHost={seekBarHost}

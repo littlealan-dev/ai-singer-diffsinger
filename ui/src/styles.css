@@ -850,6 +850,13 @@ body.legal-active #root {
   margin: 0;
 }
 
+/* The score bar follows the width of its own panel, which the chat beside it changes. */
+.score-header {
+  container: score-bar / inline-size;
+  position: relative;
+  z-index: 5;
+}
+
 .score-header .score-controls {
   width: 100%;
 }
@@ -870,10 +877,10 @@ body.legal-active #root {
 
 .score-controls {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content max-content max-content;
+  grid-template-columns: minmax(0, 1fr) repeat(4, max-content);
   grid-template-areas:
-    "subtitles zoom transport actions"
-    "subtitles seek seek seek";
+    "subtitles zoom transport reverb actions"
+    "subtitles seek seek seek seek";
   align-items: center;
   column-gap: 16px;
   row-gap: 8px;
@@ -912,6 +919,300 @@ body.legal-active #root {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* Reverb: the room and the knob, in the two rows the score bar already has. */
+.reverb-control {
+  grid-area: reverb;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: stretch;
+  box-sizing: border-box;
+  width: 156px;
+  height: 42px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.reverb-control.active,
+.reverb-control.open {
+  border-color: rgba(185, 151, 253, 0.5);
+  background: rgba(183, 125, 255, 0.09);
+}
+
+.reverb-room {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px 0 11px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reverb-room > span {
+  min-width: 0;
+}
+
+.reverb-room small,
+.reverb-room strong {
+  display: block;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.reverb-room small {
+  color: rgba(220, 210, 255, 0.75);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.reverb-room strong {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.reverb-room svg {
+  flex: 0 0 auto;
+  color: #cbb5ff;
+}
+
+.reverb-room:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.reverb-room:focus-visible {
+  outline: 2px solid #c4a8ff;
+  outline-offset: 1px;
+}
+
+.reverb-rooms {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 8px);
+  right: 0;
+  box-sizing: border-box;
+  width: 196px;
+  padding: 5px;
+  border: 1px solid rgba(185, 151, 253, 0.32);
+  border-radius: 14px;
+  background: #1b2030;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+}
+
+.reverb-rooms:focus {
+  outline: none;
+}
+
+.reverb-option {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 8px 0 5px;
+  border-radius: 9px;
+  color: #dcd9e8;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.reverb-option:hover,
+.reverb-option.pointed {
+  background: rgba(183, 125, 255, 0.14);
+  color: #fff;
+}
+
+.reverb-option.pointed {
+  outline: 2px solid #c4a8ff;
+  outline-offset: -2px;
+}
+
+.reverb-option[aria-selected="true"] {
+  color: #fff;
+  font-weight: 700;
+}
+
+.reverb-thumbnail {
+  display: block;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.reverb-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.reverb-check {
+  color: #cbb5ff;
+  visibility: hidden;
+}
+
+.reverb-option[aria-selected="true"] .reverb-check {
+  visibility: visible;
+}
+
+.reverb-knob {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.reverb-knob:active {
+  cursor: grabbing;
+}
+
+.reverb-knob.disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* The range input is what the keyboard and screen readers use; the pointer uses the dial. */
+.reverb-knob input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.reverb-knob svg {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.reverb-knob input:focus-visible + svg {
+  outline: 2px solid #c4a8ff;
+}
+
+.reverb-knob-face {
+  stroke: rgba(255, 255, 255, 0.18);
+}
+
+.reverb-knob-track,
+.reverb-knob-level,
+.reverb-knob-needle {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 2.4;
+}
+
+.reverb-knob-track {
+  stroke: rgba(255, 255, 255, 0.16);
+}
+
+.reverb-knob-level {
+  stroke: #b48cff;
+}
+
+.reverb-knob-needle {
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.reverb-amount {
+  position: absolute;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  pointer-events: none;
+}
+
+.reverb-amount.full {
+  font-size: 9px;
+}
+
+/* No room left in the top row: Reverb goes beside the seek bar. Its last column is as wide
+   as Reverb, so the seek bar takes the rest. */
+@container score-bar (max-width: 1001px) {
+  .score-controls:has(.reverb-control) {
+    grid-template-columns: minmax(0, 1fr) repeat(3, max-content) 156px;
+    grid-template-areas:
+      "subtitles zoom transport actions actions"
+      "subtitles seek seek seek reverb";
+  }
+
+  .reverb-control {
+    height: 38px;
+  }
+}
+
+/* Narrower still, the labels go on top, */
+@container score-bar (max-width: 760px) {
+  .score-controls:has(.reverb-control) {
+    grid-template-columns: minmax(max-content, 1fr) max-content max-content 156px;
+    grid-template-areas:
+      "subtitles subtitles subtitles subtitles"
+      "zoom transport actions actions"
+      "seek seek seek reverb";
+  }
+
+  .score-controls:has(.reverb-control) .score-subtitles {
+    flex-flow: row wrap;
+    gap: 4px 18px;
+  }
+
+  .score-controls:has(.reverb-control) .score-zoom-group {
+    justify-self: start;
+  }
+}
+
+/* and the actions go down beside Reverb. */
+@container score-bar (max-width: 670px) {
+  .score-controls:has(.reverb-control) {
+    grid-template-columns: max-content minmax(0, 1fr);
+    grid-template-areas:
+      "subtitles subtitles"
+      "zoom transport"
+      "actions reverb"
+      "seek seek";
+  }
+
+  .score-controls:has(.reverb-control) .score-player-transport,
+  .reverb-control {
+    justify-self: end;
+  }
+}
+
+.reverb-unavailable {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reverb-unavailable button {
+  padding: 3px 10px;
+  border: 1px solid rgba(254, 202, 202, 0.4);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .score-player-seek-host {
@@ -3181,6 +3482,99 @@ img.voice-picker-option-avatar {
     justify-self: start;
   }
 
+  /* With Reverb beside the playback buttons, zoom moves up beside the actions,
+     and the zip down beside the seek bar. */
+  .score-controls:has(.reverb-control) {
+    /* The zip is wider than the zoom and playback buttons above it, so it reaches into a
+       column of its own. */
+    grid-template-columns: max-content max-content minmax(0, 1fr);
+    grid-template-areas:
+      "subtitles subtitles subtitles"
+      "zoom actions actions"
+      "transport reverb reverb"
+      "zip zip seek";
+    column-gap: 6px;
+  }
+
+  .score-controls:has(.reverb-control) .score-zoom-group {
+    display: contents;
+  }
+
+  .score-controls:has(.reverb-control) .score-zoom-group > .selection-send {
+    grid-area: zip;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .score-controls:has(.reverb-control) .score-zoom-group:not(:has(.selection-send)) ~ .score-player-seek-host {
+    grid-column: 1 / -1;
+  }
+
+  .score-controls:has(.reverb-control) .zoom-controls {
+    gap: 3px;
+    padding: 5px;
+  }
+
+  .score-controls:has(.reverb-control) .zoom-button {
+    width: 26px;
+    height: 26px;
+  }
+
+  .score-controls:has(.reverb-control) .zoom-value {
+    min-width: 36px;
+    font-size: 12px;
+    text-align: center;
+  }
+
+  .score-controls:has(.reverb-control) .score-action-controls {
+    justify-self: end;
+    gap: 3px;
+  }
+
+  .score-controls:has(.reverb-control) .zoom-controls {
+    justify-self: start;
+  }
+
+  .score-controls:has(.reverb-control) .score-layout-option {
+    min-width: 32px;
+    padding: 0 5px;
+  }
+
+  .score-controls:has(.reverb-control) .score-player-seek {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    padding: 7px 6px;
+  }
+
+  .score-controls:has(.reverb-control) .score-player-seek-time {
+    min-width: 0;
+  }
+
+  .score-controls:has(.reverb-control) .score-action-controls .score-action-button {
+    width: 32px;
+    min-width: 32px;
+    padding: 0;
+  }
+
+  .score-controls:has(.reverb-control) .score-player-transport {
+    justify-self: start;
+    gap: 4px;
+  }
+
+  .score-controls:has(.reverb-control) .score-player-transport .score-action-button {
+    width: 36px;
+    min-width: 36px;
+    padding: 0;
+  }
+
+  .reverb-control {
+    height: 44px;
+  }
+
+  .reverb-option {
+    height: 44px;
+  }
+
   .feedback-radar {
     max-width: 300px;
     width: 100%;
@@ -3300,6 +3694,59 @@ img.voice-picker-option-avatar {
 
   .demo-app .header-actions .demo-action-icon {
     margin: 0;
+  }
+}
+
+@media (max-width: 370px) {
+  .score-panel:has(.reverb-control) {
+    padding: 12px;
+  }
+
+  .score-controls:has(.reverb-control) {
+    column-gap: 2px;
+  }
+
+  .reverb-control {
+    width: 148px;
+  }
+
+  .reverb-room {
+    padding: 0 3px 0 8px;
+  }
+
+  .score-controls:has(.reverb-control) .score-player-transport,
+  .score-controls:has(.reverb-control) .score-action-controls {
+    gap: 2px;
+  }
+
+  .score-controls:has(.reverb-control) .score-player-transport .score-action-button {
+    width: 32px;
+    min-width: 32px;
+  }
+
+  .score-controls:has(.reverb-control) .score-action-controls .score-action-button {
+    width: 29px;
+    min-width: 29px;
+  }
+
+  .score-controls:has(.reverb-control) .score-layout-toggle {
+    gap: 1px;
+    padding: 2px;
+  }
+
+  .score-controls:has(.reverb-control) .score-layout-option {
+    min-width: 28px;
+    padding: 0 3px;
+  }
+
+  .score-controls:has(.reverb-control) .zoom-controls {
+    gap: 1px;
+    padding: 5px 3px;
+  }
+
+  .score-controls:has(.reverb-control) .zoom-value {
+    min-width: 32px;
+    font-size: 11px;
   }
 }
 

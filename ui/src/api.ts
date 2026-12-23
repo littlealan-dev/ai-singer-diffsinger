@@ -1,4 +1,5 @@
 import { getAppCheckToken, getIdToken } from "./firebase";
+import type { ReverbSetting } from "./player/reverb";
 
 export type ScoreSummaryPart = {
   part_id?: string;
@@ -89,6 +90,8 @@ export type UploadResponse = {
   solfege_settings?: SolfegeSettings;
   /** The Song this upload made or updated. Absent on a backend without Songs. */
   song?: SongInfo;
+  /** The new score's room. Null or absent: this backend has no rooms. */
+  reverb?: ReverbSetting | null;
 };
 
 export type SongInfo = {
@@ -209,6 +212,8 @@ export type WorkspacePlayer = {
   vocals: WorkspaceVocal[];
   instruments: WorkspaceInstrument[];
   bus: WorkspaceBus;
+  /** The room the mix is heard in. Null or absent: this backend has no rooms. */
+  reverb?: ReverbSetting | null;
 };
 
 export type SongWorkspace = {
@@ -252,6 +257,7 @@ export type SharePlayer = {
   vocals: ShareVocal[];
   instruments: WorkspaceInstrument[];
   bus: WorkspaceBus;
+  reverb?: ReverbSetting | null;
   midi_url: string | null;
 };
 
@@ -271,6 +277,7 @@ export type PlayerMixRequest = {
   vocals: Array<{ key: string; muted: boolean; solo: boolean; volume?: number }>;
   instruments: WorkspaceInstrument[];
   bus: WorkspaceBus;
+  reverb?: ReverbSetting;
 };
 
 export type SolfegeSystem = "movable_do" | "fixed_do";
@@ -296,7 +303,10 @@ export type SolfegeSettingsResponse = {
   score_summary?: ScoreSummary | null;
 };
 
-export type ChatResponse =
+export type ChatResponse = {
+  /** The Song's room, when this turn changed it, also when the turn then failed. */
+  reverb?: ReverbSetting;
+} & (
   | {
       type: "chat_text";
       message: string;
@@ -337,7 +347,8 @@ export type ChatResponse =
       warning?: string;
       solfege_settings?: SolfegeSettings;
     }
-  | { type: "chat_error"; message: string; details?: unknown };
+  | { type: "chat_error"; message: string; details?: unknown }
+);
 
 export type ProgressResponse = {
   score_id?: string;
