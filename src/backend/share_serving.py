@@ -157,6 +157,7 @@ def add_share_routes(
             "vocals": player_payload["vocals"],
             "instruments": player_payload["instruments"],
             "bus": player_payload["bus"],
+            "reverb": player_payload["reverb"] if request.app.state.settings.reverb_enabled else None,
             "midi_url": f"{base}/midi?expand_repeats={str(player_payload['repeats']).lower()}"
             if midi_available else None,
         }

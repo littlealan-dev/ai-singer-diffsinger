@@ -243,6 +243,9 @@ class Settings:
     # browser renders the mix in real time with the instrumental tracks, which
     # the server mix never had. Its code stays, reachable only when enabled.
     export_mix_enabled: bool = False
+    # Rooms for the mix (Studio, Concert hall, Church, Cathedral). Off keeps each
+    # Song's saved choice, and everything plays and downloads dry.
+    reverb_enabled: bool = False
     # Line-preparation (preprocess) jobs. "inline" runs the job as a task in
     # the process that started it; "http" posts it to a worker URL (the local
     # stand-in for Cloud Tasks); "cloud_tasks" enqueues it on a Cloud Tasks
@@ -742,6 +745,7 @@ class Settings:
             backend_debug=backend_debug,
             export_mix_enabled=os.getenv("BACKEND_EXPORT_MIX_ENABLED", "").lower()
             in {"1", "true", "yes"},
+            reverb_enabled=_env_bool("BACKEND_REVERB_ENABLED", False),
             preprocess_dispatch_mode=preprocess_dispatch_mode,
             preprocess_worker_url=preprocess_worker_url,
             preprocess_worker_enabled=preprocess_worker_enabled,

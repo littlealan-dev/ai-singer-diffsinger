@@ -20,6 +20,7 @@ from src.api import voicebank_cache
 from src.backend import sing_all_store, songs
 from src.backend.audio_mix import _read_audio
 from src.backend.firebase_app import get_firestore_client
+from src.backend.reverb import DRY, ReverbSetting
 from src.backend.sing_all_mix import (
     FULL_INSTRUMENTS_DB, PART_DOMINANT_INSTRUMENTS_DB, Stem, TakeRef, _file_part_name,
     PlannedMix, TrackSound, balanced_mix, plan_mixes, render_instruments, write_mp3,
@@ -276,9 +277,9 @@ def _mix_level(kind: str) -> float:
 
 
 async def _write_mix(mix: PlannedMix, vocals: list[Stem], instruments: np.ndarray | None,
-                     rate: int, path: Path) -> dict:
+                     rate: int, path: Path, reverb: ReverbSetting = DRY) -> dict:
     audio, stats = await asyncio.to_thread(
-        balanced_mix, vocals, instruments, _mix_level(mix.kind), rate)
+        balanced_mix, vocals, instruments, _mix_level(mix.kind), rate, reverb)
     await asyncio.to_thread(write_mp3, audio, rate, path)
     return stats
 

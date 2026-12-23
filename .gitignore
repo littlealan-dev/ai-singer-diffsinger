@@ -25,6 +25,8 @@ downloaded_logs/
 
 # Media & Models
 *.wav
+!src/backend/reverb_rooms/**/*.wav
+!ui/public/reverb/**/*.wav
 *.mp3
 *.flac
 *.ogg

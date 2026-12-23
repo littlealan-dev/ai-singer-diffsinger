@@ -1988,6 +1988,37 @@ TOOLS: List[Tool] = [
         output_schema={"type": "object", "additionalProperties": True},
     ),
     Tool(
+        name="set_reverb",
+        description=(
+            "Set the room the player's whole mix is heard in, and how much of it. It only changes the "
+            "sound of the mix: nothing is sung again and no credits are used, so never prepare a quote "
+            "for it. Call it only when the user asks for reverb, for one of these rooms, or for more or "
+            "less of it; never choose a room from the kind of choir, score or style. Send only what the "
+            "user named. 'Turn reverb off' is space off with no amount. For 'a little more' or 'a "
+            "little less' send amount_change 10 or -10; for 'a lot' or 'much', 25 or -25. If the "
+            "result says a room is needed, ask the user which one."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "space": {
+                    "type": "string",
+                    "enum": ["off", "studio", "concert_hall", "church", "cathedral"],
+                },
+                "amount_percent": {
+                    "type": "integer", "minimum": 0, "maximum": 100,
+                    "description": "The exact amount the user named.",
+                },
+                "amount_change": {
+                    "type": "integer", "minimum": -100, "maximum": 100,
+                    "description": "Points more or less than now, when the user named no exact amount.",
+                },
+            },
+            "additionalProperties": False,
+        },
+        output_schema={"type": "object", "additionalProperties": True},
+    ),
+    Tool(
         name="app_help",
         description=(
             "Read how to do something with the app's on-screen controls, which only the user can "

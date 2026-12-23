@@ -16,7 +16,7 @@ from tests.test_backend_api import _create_session, _upload_score, client  # noq
 
 ROOT = Path(__file__).resolve().parents[1]
 TOPICS = [
-    "upload_score", "tracks_and_mixing", "download_mix", "score_view", "sing_a_part", "sing_all",
+    "upload_score", "tracks_and_mixing", "reverb", "download_mix", "score_view", "sing_a_part", "sing_all",
     "sing_all_download", "share", "song_info", "my_songs", "credits_and_plans", "credit_rates",
 ]
 

@@ -17,8 +17,9 @@ import secrets
 
 from firebase_admin import firestore
 
-from src.backend import songs
+from src.backend import reverb, songs
 from src.backend.firebase_app import get_firestore_client
+from src.backend.reverb import ReverbChange, ReverbSetting
 from src.backend.score_thumbnail import stored_version as stored_thumbnail_version
 from src.backend.storage_client import download_bytes, upload_bytes
 
@@ -645,13 +646,24 @@ class SessionStore(WorkspacePersistence):
             state = self._song_locked(session_id, user_id)
             if mix.score_id != state.score_id:
                 raise songs.SongScoreChangedError(session_id)
-            player = copy.deepcopy(state.player)
-            if not player or player.get("scoreId") != state.score_id:
-                player = songs.empty_player(state.user_id, state.score_id)
+            player = songs.player_for_score(copy.deepcopy(state.player), state.user_id, state.score_id)
             songs.apply_mix(player, mix)
             player["revision"] = int(player.get("revision") or 0) + 1
             state.player = self._stamped_player(player)
             return player["revision"]
+
+    async def change_reverb(self, session_id: str, user_id: str,
+                            change: ReverbChange) -> Optional[ReverbSetting]:
+        """Change the Song's room or amount. None, and nothing saved, when a room must be named."""
+        async with self._lock:
+            state = self._song_locked(session_id, user_id)
+            player = songs.player_for_score(copy.deepcopy(state.player), state.user_id, state.score_id)
+            setting = reverb.changed(reverb.from_stored(player.get("reverb")), change)
+            if setting is not None and player.get("reverb") != setting.stored():
+                player["reverb"] = setting.stored()
+                player["revision"] = int(player.get("revision") or 0) + 1
+                state.player = self._stamped_player(player)
+            return setting
 
     async def rename_song(self, session_id: str, user_id: str, title: str) -> Dict[str, Any]:
         return await self.update_song(session_id, user_id, title=title)
@@ -1317,13 +1329,35 @@ class FirestoreSessionStore(WorkspacePersistence):
                 if mix.score_id != data.get("scoreId"):
                     raise songs.SongScoreChangedError(session_id)
                 current = player_ref.get(transaction=txn)
-                player = (current.to_dict() or {}) if current.exists else None
-                if not player or player.get("scoreId") != data.get("scoreId"):
-                    player = songs.empty_player(data.get("userId"), data.get("scoreId"))
+                player = songs.player_for_score(
+                    current.to_dict() if current.exists else None, data.get("userId"), data.get("scoreId"))
                 songs.apply_mix(player, mix)
                 player["revision"] = int(player.get("revision") or 0) + 1
                 txn.set(player_ref, self._stamped_player(player))
                 return player["revision"]
+
+            return commit(self._client.transaction())
+
+        return await self._run_session_io(session_id, run)
+
+    async def change_reverb(self, session_id: str, user_id: str,
+                            change: ReverbChange) -> Optional[ReverbSetting]:
+        """Change the Song's room or amount. None, and nothing saved, when a room must be named."""
+        def run() -> Optional[ReverbSetting]:
+            session_ref, player_ref = self._doc_ref(session_id), self._player_ref(session_id)
+
+            @firestore.transactional
+            def commit(txn) -> Optional[ReverbSetting]:
+                data = self._owned_song(session_ref.get(transaction=txn), session_id, user_id)
+                current = player_ref.get(transaction=txn)
+                player = songs.player_for_score(
+                    current.to_dict() if current.exists else None, data.get("userId"), data.get("scoreId"))
+                setting = reverb.changed(reverb.from_stored(player.get("reverb")), change)
+                if setting is not None and player.get("reverb") != setting.stored():
+                    player["reverb"] = setting.stored()
+                    player["revision"] = int(player.get("revision") or 0) + 1
+                    txn.set(player_ref, self._stamped_player(player))
+                return setting
 
             return commit(self._client.transaction())
 
