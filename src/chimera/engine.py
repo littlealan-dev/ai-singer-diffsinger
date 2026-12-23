@@ -166,6 +166,7 @@ def release_manifest():
     files = (
         WASM,
         ROOT / "worker.mjs",
+        ROOT / "cmudict.txt.gz",
         ROOT / "lyrics.mjs",
         ROOT / "engine.py",
         ROOT / "catalog.py",

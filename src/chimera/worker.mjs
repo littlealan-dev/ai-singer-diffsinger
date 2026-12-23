@@ -1,5 +1,6 @@
 // Thin, one-shot host for the pinned Rust/WASM wrapper.
 import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import { gunzipSync } from "node:zlib";
 import { lyricsToSyllables } from "./lyrics.mjs";
 export async function createSinger(wasmBytes) {
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
@@ -30,10 +31,16 @@ async function main() {
   const { projection, controls, limit } = JSON.parse(readFileSync(0, "utf8"));
   const { body, vibrato, articHold, articOffsets, ...source } = controls;
   const { notes, language } = projection;
+  if (language === "en") {
+    const dict = gunzipSync(readFileSync(new URL("./cmudict.txt.gz", import.meta.url)));
+    if (api.call("loadDict", { text: dict.toString("utf8") }) !== true) {
+      throw Error("Could not load the English pronunciation dictionary");
+    }
+  }
   const { syls, warnings } = lyricsToSyllables(notes, language, api, body);
   if (warnings.length) throw Error(warnings.slice(0, 3).join(" / "));
   const song = {
-    sampleRate: 48000, body, vibrato, source, articHold, articOffsets, tail: 0.6,
+    sampleRate: 48000, language, body, vibrato, source, articHold, articOffsets, tail: 0.6,
     notes: notes.map(({ t, dur, midi }, i) => {
       const syl = syls[i];
       if (!syl || !syl.nucleus) throw Error("Missing lyric nucleus");

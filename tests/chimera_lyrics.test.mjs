@@ -48,3 +48,43 @@ test("the planner keeps the original R slot even when a short note squeezes it",
     }
   }
 });
+
+const en = (words, dur = 0.5) => {
+  const notes = line(words, dur);
+  const { syls, warnings } = lyricsToSyllables(notes, "en", api);
+  assert.deepEqual(warnings, []);
+  return notes.map(({ t, dur, midi }, i) => ({ t, dur, midi, syl: syls[i] }));
+};
+
+function prepare(song) {
+  const plan = api.call("prepare", { song });
+  assert.equal(plan.error, undefined);
+  return plan;
+}
+
+test("English final T follows two different word boundaries and a held vowel", () => {
+  const notes = en(["cut", null, "now", "hot", "soup"]);
+  const original = prepare({ notes });
+  const updated = prepare({ notes, language: "en" });
+  assert.equal(updated.gestures, original.gestures + 2);
+  assert.deepEqual({ ...updated, gestures: original.gestures }, original);
+  assert.deepEqual(prepare({ notes, language: "en" }), updated);
+  assert.deepEqual(prepare({ notes, language: "de" }), original);
+});
+
+test("keep breaks, clusters, other releases and explicit controls intact", () => {
+  const rest = en(["cut", "now"]);
+  rest[1].t += 0.25;
+  const internal = en(["cut", "now"]);
+  internal[0].syl.wordEnd = false;
+  for (const notes of [rest, internal, en(["cut,", "now"]), en(["cut", null, "a"]),
+                       en(["lost", "now"]), en(["cut", "tea"]), en(["hot"])]) {
+    assert.deepEqual(prepare({ notes, language: "en" }), prepare({ notes }));
+  }
+  const notes = en(["cut", "now"]);
+  for (const control of [{articHold: {velum: 0}}, {articOffsets: {velum: 0.01}},
+                         {gestures: [{t0: 0.5, t1: 0.7, rampIn: 0.02, rampOut: 0.02,
+                                      strength: 1, targets: {closure: 0.1}}]}]) {
+    assert.deepEqual(prepare({ notes, ...control, language: "en" }), prepare({ notes, ...control }));
+  }
+});

@@ -13,9 +13,14 @@
       ],
       "languages": [
         "de",
-        "la"
+        "la",
+        "en"
       ],
       "language_details": {
+        "en": {
+          "label": "English",
+          "aliases": []
+        },
         "de": {
           "label": "German",
           "aliases": [
@@ -50,9 +55,14 @@
       ],
       "languages": [
         "de",
-        "la"
+        "la",
+        "en"
       ],
       "language_details": {
+        "en": {
+          "label": "English",
+          "aliases": []
+        },
         "de": {
           "label": "German",
           "aliases": [

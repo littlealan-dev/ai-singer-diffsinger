@@ -194,7 +194,7 @@ def test_rehearsal_profiles(singer, monkeypatch):
     male = get_voicebank_info("chimera_male_rehearsal")
     assert male["profile_gender"] == "male"
     assert male["supported_gender_presentations"] == ["male"]
-    assert male["languages"] == singer["languages"] == ["de", "la"]
+    assert male["languages"] == singer["languages"] == ["de", "la", "en"]
     assert male["language_details"] == singer["language_details"]
     assert singer["fit_template"] == "alto"
     assert catalog.RANGES[singer["fit_template"]] == (55, 74)
@@ -220,11 +220,56 @@ def test_rehearsal_profiles(singer, monkeypatch):
 
 
 @built
-def test_german_final_r():
+def test_chimera_pronunciation():
     subprocess.run(
         ["node", "--test", str(Path(__file__).with_name("chimera_lyrics.test.mjs"))],
         check=True,
     )
+
+
+@built
+@pytest.mark.parametrize("voice_id", [SINGER, "chimera_male_rehearsal"])
+def test_english_worker_uses_adaptive_wrapper(singer, voice_id):
+    profile = get_manifest_voicebank_metadata(voice_id)
+    request = {**args("en"), "voicebank": voice_id}
+    case = {
+        "bpm": 110,
+        "notes": [
+            (64, 1, "Cut", "single"),
+            (65, 0.25, "+", None),
+            (62, 1, "now", "single"),
+            (62, 1, "hot", "single"),
+            (60, 1, "soup", "single"),
+        ],
+    }
+    frozen = engine.resolve_settings(profile, request, duration=3)
+    assert "cmudict.txt.gz" in engine.release_manifest()["artifacts"]
+    score = song(case)
+    score["parts"][0]["notes"][1]["lyric_is_extended"] = True
+    result = asyncio.run(engine.render(score, {**request, "_chimera": frozen}))
+    samples = result["waveform"]
+    assert np.isfinite(samples).all()
+    assert 0.01 < np.max(np.abs(samples)) < 1
+    assert result["billable_seconds"] == pytest.approx(4.25 * 60 / 110, abs=1 / 48000)
+
+
+@built
+def test_english_demo_soprano_lyric_extends_zing(singer):
+    from src.api.score import parse_score
+
+    score = parse_score(Path("ui/public/demo-scores/amazing-grace.xml"), verse_number=1)
+    request = {**args("en"), "part_id": score["parts"][0]["part_id"]}
+    projection = engine.project(score, request, "alto", "written", 300)
+    lyrics = [n["lyric"] for n in projection["notes"]]
+    assert [lyric["text"] if lyric else None for lyric in lyrics[:6]] == [
+        "A",
+        None,
+        "ma",
+        "zing",
+        None,
+        None,
+    ]
+    assert lyrics[3]["syllabic"] == "end"
 
 
 @built

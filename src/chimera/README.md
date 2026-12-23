@@ -2,6 +2,10 @@
 
 The development manifest enables two rehearsal singers. `chimera_female_rehearsal` uses the pure female body with optional Alto fitting (G3–D5). `chimera_male_rehearsal` uses the pure male body with optional Bass fitting (E2–D4). Both sing at written pitch by default. The templates guide octave fitting only. Both profiles set held-vowel vibrato to 10 cents for practice, overriding the pinned CHIMERA [singing default of 35 cents](https://github.com/jamesondh/chimera-vocal-synth/blob/ee2eb0281ac72d1f1dda711ede810908f28b05dc/crates/chimera-cli/src/render.rs#L607). Background vibrato stays at its native default of 0 cents.
 
+Both development singers offer English, German and Ecclesiastical Latin. English loads the pinned CHIMERA distribution’s CMUdict (see [its license](CMUDICT-LICENSE.txt)) in the CPU worker. Dictionary changes participate in the release digest.
+
+For English only, the [Rust wrapper](wrapper/src/final_t.rs) coordinates a single word-final /t/ after a vowel before /n/ or /s/. Once CHIMERA has fitted the phrase to the notes, a local preview uses its articulator dynamics and the singer’s airway geometry to estimate how long the oral passage remains open. The wrapper reinforces vocal-fold closure during that interval. Before N it can delay the existing velum gesture to preserve a brief oral and nasal seal. The adjustment tapers on short notes and leaves the IPA and segment timings intact. Explicit velum edits and direct gesture automation take precedence. This estimate omits full acoustic simulation and preceding contact forces. Changing the CHIMERA pin requires rechecking gesture labels, control rate and timing against audio. Rebuild the WASM before restarting local readers and workers.
+
 German and Ecclesiastical Latin use the SIG-247 rule readers. Spanish is exercised through a temporary test manifest. The readers have not had native-speaker sign-off.
 
 The [SIG-247 evaluation](https://github.com/littlealan-dev/ai-singer-diffsinger/tree/00fc331084b9215268c7524f5e82c762d7da9db3/scripts/eval/sig247_chimera) supplied the SightSinger wrapper, JS reader and host conventions. Cargo pins the unmodified [CHIMERA engine](https://github.com/jamesondh/chimera-vocal-synth/tree/ee2eb0281ac72d1f1dda711ede810908f28b05dc) under the [MIT license](CHIMERA-LICENSE). The evaluation's named styles are excluded.
@@ -13,6 +17,7 @@ Use the project Python environment, Node 25.2.1, Rust 1.100.1, the wasm32-unknow
 ```sh
 rustup target add wasm32-unknown-unknown
 sh src/chimera/build.sh
+cargo test --release --locked --manifest-path src/chimera/wrapper/Cargo.toml
 APP_ENV=test LLM_PROVIDER=none KEEP_TEST_OUTPUT=0 python -m pytest -q tests/test_chimera.py tests/test_chimera_api.py
 python scripts/test_chimera_local.py
 ```

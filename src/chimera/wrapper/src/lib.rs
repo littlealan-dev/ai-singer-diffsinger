@@ -30,6 +30,8 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+mod final_t;
+
 const BLOCK: usize = 128;
 /// a phrase is scheduled this long before its first gesture is due (s)
 const SCHEDULE_AHEAD: f64 = 1.5;
@@ -52,6 +54,8 @@ struct EventIn {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SongIn {
+    #[serde(default)]
+    language: String,
     #[serde(default = "default_fs")]
     sample_rate: f64,
     #[serde(default)]
@@ -208,6 +212,20 @@ fn prepare(st: &mut State, req: &Value) -> Res {
             return Err("offset exceeds the resting range".into());
         }
     }
+    let style = if !holds.is_empty() || !offsets.is_empty() {
+        let mut t = Targets::default();
+        for (k, off) in &offsets {
+            t.set(ControlKey::Artic(*k), clamp_artic(*k, NEUTRAL.get(*k) + off));
+        }
+        for (k, v) in &holds {
+            t.set(ControlKey::Artic(*k), clamp_artic(*k, *v));
+        }
+        Some(Gesture::new(0.0, f64::INFINITY, 0.05, 0.2, 1.0, t).label("style"))
+    } else { None };
+    // The worker owns these English transitions. Respect direct gesture
+    // automation and explicit velum controls from other wrapper callers.
+    let adapt_t = song.language == "en" && song.gestures.is_empty()
+        && !song.artic_hold.contains_key("velum") && !song.artic_offsets.contains_key("velum");
     let mut matched = vec![false; offsets.len()];
     let mut count = 0usize;
     let mut earliest = f64::INFINITY;
@@ -243,8 +261,6 @@ fn prepare(st: &mut State, req: &Value) -> Res {
         if gestures.len() + 1 > 16_384 {
             return Err("phrase exceeds gesture capacity".into());
         }
-        count += gestures.len();
-        if count > 200_000 { return Err("gesture budget exceeded".into()); }
         for gesture in &gestures {
             for (i, (key, delta)) in offsets.iter().enumerate() {
                 if let Some(value) = gesture.targets.get(ControlKey::Artic(*key)) {
@@ -256,6 +272,14 @@ fn prepare(st: &mut State, req: &Value) -> Res {
             }
         }
         gestures.iter_mut().for_each(&shift);
+        if adapt_t {
+            final_t::adapt(g, &plan.segments, &mut gestures, &mut voice, style);
+            if gestures.len() + 1 > 16_384 {
+                return Err("phrase exceeds gesture capacity".into());
+            }
+        }
+        count += gestures.len();
+        if count > 200_000 { return Err("gesture budget exceeded".into()); }
         let first = gestures.iter().map(|x| x.t0 - x.ramp_in).fold(f64::INFINITY, f64::min);
         earliest = earliest.min(first);
         for s in &plan.segments {
@@ -274,15 +298,9 @@ fn prepare(st: &mut State, req: &Value) -> Res {
     // plus whatever the host adds
     let mut extra: Vec<Gesture> = song.gestures.clone();
     extra.iter_mut().for_each(&shift);
-    if !holds.is_empty() || !offsets.is_empty() {
-        let mut t = Targets::default();
-        for (k, off) in &offsets {
-            t.set(ControlKey::Artic(*k), clamp_artic(*k, NEUTRAL.get(*k) + off));
-        }
-        for (k, v) in &holds {
-            t.set(ControlKey::Artic(*k), clamp_artic(*k, *v));
-        }
-        extra.push(Gesture::new(0.0, end + song.tail, 0.05, 0.2, 1.0, t).label("style"));
+    if let Some(mut g) = style {
+        g.t1 = end + song.tail;
+        extra.push(g);
     }
     if !extra.is_empty() {
         phrases.push(Phrase { at: 0.0, gestures: extra });
@@ -317,7 +335,7 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
             }
             Ok(Value::Object(fields))
         }
-        "version" => Ok(json!({ "wrapper": env!("CARGO_PKG_VERSION"), "engineRev": "ee2eb0281ac72d1f1dda711ede810908f28b05dc" })),
+        "version" => Ok(json!({ "englishFinalT": 1, "wrapper": env!("CARGO_PKG_VERSION"), "engineRev": "ee2eb0281ac72d1f1dda711ede810908f28b05dc" })),
         "loadDict" => {
             st.g2p.load_dict(&arg::<String>(req, "text")?);
             Ok(json!(true))

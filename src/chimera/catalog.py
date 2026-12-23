@@ -122,6 +122,8 @@ def _compatible(wasm, modified_ns):
             env={"PATH": os.environ.get("PATH", "")},
         )
         info = json.loads(result.stdout)
+        if info.get("englishFinalT") != 1:
+            return False
         return info["engineRev"] == PIN and info["articulators"] == {
             key: {k: spec[k] for k in ("min", "max", "neutral")}
             for key, spec in ARTIC.items()
@@ -315,7 +317,7 @@ def validate_profile(p):
     if (
         not isinstance(p.get("languages"), list)
         or not p["languages"]
-        or not set(p["languages"]) <= {"de", "la", "es"}
+        or not set(p["languages"]) <= {"de", "la", "es", "en"}
     ):
         raise ValueError("Missing CHIMERA reader")
     if len(set(p["languages"])) != len(p["languages"]) or set(
