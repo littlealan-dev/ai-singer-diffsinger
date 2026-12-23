@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
@@ -97,6 +97,10 @@ import {
 import { ScorePlayerEngine, withoutKeysOutside, type ScorePlayerPlaybackControls } from "./player/ScorePlayerEngine";
 import { playThroughSilentSwitch, silentSwitchPlayerState } from "./player/silentSwitch";
 import CreditsHeader from "./components/CreditsHeader";
+import PdfImportCard from "./components/pdfImport/PdfImportCard";
+import PdfImportPanel from "./components/pdfImport/PdfImportPanel";
+import { errorCode } from "./components/pdfImport/copy";
+import { isPdf, usePdfImport } from "./components/pdfImport/usePdfImport";
 import SingAllCard, { SingAllDownloadButton, type SongZipButtonState } from "./components/SingAllCard";
 import { noticeInBackground } from "./tabNotice";
 import {
@@ -104,6 +108,7 @@ import {
 } from "./analytics";
 import { UserMenu } from "./components/UserMenu";
 import SongsDrawer from "./components/SongsDrawer";
+import { progressPollDelayMs } from "./progressPolling";
 import NewSongOrReplaceModal from "./components/NewSongOrReplaceModal";
 import ShareSongModal, { shareBlockedReason, type ShareState } from "./share/ShareSongModal";
 import SongInfoPanel from "./components/SongInfoPanel";
@@ -215,31 +220,12 @@ const PLAYBACK_TOKEN_REFRESH_MARGIN_MS = 5_000;
 const BILLABLE_SERVER_EXPORT_MIX_ENABLED = false;
 const SYNTHESIS_STREAM_LIVENESS_TIMEOUT_MS = 35_000;
 const SYNTHESIS_STREAM_ERROR_POLL_ATTEMPTS = 3;
-const PROGRESS_POLL_INTERVAL_MS = 1200;
 // A job that is still running is polled less and less often, up to this.
-const PROGRESS_POLL_MAX_INTERVAL_MS = 5_000;
 // How long failed progress polls are retried before polling gives up. The
 // instance running a job can be replaced mid-job; the replacement takes about
 // 25 s to start, and the job record it serves then holds the outcome.
 const PROGRESS_POLL_FAILURE_RETRY_MS = 60_000;
-const PROGRESS_POLL_MAX_BACKOFF_MS = 10_000;
 
-// Polls of a running job back off: 1.2 s, 2.4 s, 4.8 s, then every 5 s. A
-// failed poll restarts that and retries on its own schedule, so every client
-// polling a lost instance does not keep hitting a service that is short of
-// capacity: 1.2 s, 2.4 s, 4.8 s, 9.6 s, then 10 s.
-function progressPollDelayMs(successfulPolls: number, consecutiveFailures: number): number {
-  if (consecutiveFailures === 0) {
-    return Math.min(
-      PROGRESS_POLL_INTERVAL_MS * 2 ** Math.max(0, successfulPolls - 1),
-      PROGRESS_POLL_MAX_INTERVAL_MS
-    );
-  }
-  return Math.min(
-    PROGRESS_POLL_INTERVAL_MS * 2 ** (consecutiveFailures - 1),
-    PROGRESS_POLL_MAX_BACKOFF_MS
-  );
-}
 const SYNTHESIS_STREAM_RECONNECTING_MESSAGE =
   "Connection lost. Reconnecting to check your take";
 const SYNTHESIS_STATUS_UNCONFIRMED_MESSAGE =
@@ -264,6 +250,9 @@ type Message = {
   singAll?: SingAllOpen;
   // The Sing All job this bubble's card follows: set at "Sing it", or from the history.
   singAllJobId?: string;
+  // The PDF import this bubble stands for, and its round: its card is shown once per round.
+  pdfImportId?: string;
+  pdfImportRound?: number;
 };
 
 type AttemptMessage = {
@@ -1888,6 +1877,13 @@ function rebuildChat(messages: WorkspaceMessage[], jobs: WorkspaceJob[]): Rebuil
       if (singAllShown.has(message.singAllJobId)) return;
       singAllShown.add(message.singAllJobId);
       rebuilt.push({ id: message.id, role: message.role, content: "", singAllJobId: message.singAllJobId });
+      return;
+    }
+    if (message.pdfImportId) {
+      rebuilt.push({
+        id: message.id, role: "assistant", content: "",
+        pdfImportId: message.pdfImportId, pdfImportRound: message.pdfImportRound ?? 1,
+      });
       return;
     }
     rebuilt.push({ id: message.id, role: message.role, content: message.content });
@@ -3812,6 +3808,46 @@ export default function MainApp() {
     };
   }, [sendPendingMix]);
 
+  const pdfImport = usePdfImport({
+    signedIn: isAuthenticated,
+    billingKey: `${billing.activePlanKey}:${available}`,
+    // The import ended or started its next round: the Song's score, chat and title come from the server.
+    onSongChanged: (songId) => {
+      if (shownSongIdRef.current === songId) openSong(songId, { inPlace: true });
+    },
+  });
+  const pdfReading = pdfImport.reading !== null && pdfImport.reading.error === null;
+  // The Song has no score to sing or play from until the import ends.
+  const pdfImportOpen = pdfReading || pdfImport.open;
+  // Which bubble shows each round's card: the round's first entry, or its last after a crash, so
+  // that the chat model's explanation introduces it. "Added …" goes at the import's first entry.
+  const pdfImportEntries = useMemo(() => {
+    const first = new Map<string, string>();
+    const cards = new Map<string, string>();
+    for (const message of messages) {
+      if (!message.pdfImportId) continue;
+      if (!first.has(message.pdfImportId)) first.set(message.pdfImportId, message.id);
+      const round = `${message.pdfImportId}:${message.pdfImportRound}`;
+      const record = pdfImport.records[message.pdfImportId];
+      const crashed = record?.status === "choosing" && record.error && record.round === message.pdfImportRound;
+      if (crashed || !cards.has(round)) cards.set(round, message.id);
+    }
+    return { added: new Set(first.values()), cards: new Set(cards.values()) };
+  }, [messages, pdfImport.records]);
+  const scoreFromPdf = Object.values(pdfImport.records).some(
+    (record) => record.result && record.result.scoreId === activeScoreIdRef.current,
+  );
+  const loadPdfImport = pdfImport.load;
+  useEffect(() => {
+    messages.forEach((message) => message.pdfImportId && loadPdfImport(message.pdfImportId));
+  }, [messages, loadPdfImport]);
+  // The card grows when its price arrives; keep its Fix It in view.
+  const pdfQuoted = pdfImport.quote !== null;
+  useEffect(() => {
+    if (pdfQuoted) requestChatAutoScroll();
+  }, [pdfQuoted]);
+  const addPdfTopUp = () => openPaywall("insufficient_credits");
+
   // Empties the page of the Song it shows. Nothing is stopped on the server:
   // work that is running keeps running, and only this page stops following it.
   const clearWorkspace = () => {
@@ -3858,26 +3894,43 @@ export default function MainApp() {
     setCurrentSong(null);
   };
 
-  const openSong = (songId: string) => {
-    clearWorkspace();
+  // `inPlace` reloads the Song already on screen (its PDF import moved on): what is shown stays
+  // until the server's answer replaces it.
+  const openSong = (songId: string, { inPlace = false }: { inPlace?: boolean } = {}) => {
     shownSongIdRef.current = songId;
-    setSessionId(null);
-    setSongLoadState("loading");
-    const generation = workspaceGenerationRef.current;
+    if (!inPlace) {
+      clearWorkspace();
+      setSessionId(null);
+      setSongLoadState("loading");
+    }
+    let generation = workspaceGenerationRef.current;
     void (async () => {
       let workspace: SongWorkspace;
       try {
         workspace = await fetchWorkspace(songId);
       } catch (err) {
         if (workspaceGenerationRef.current !== generation) return;
+        if (inPlace) {
+          pdfImport.clearReading();
+          setError(err instanceof Error ? err.message : "Couldn't load this song.");
+          return;
+        }
         const missing =
           err instanceof ApiError && (err.status === 404 || err.code === "song_not_found");
         setSongLoadState(missing ? "unavailable" : "failed");
         return;
       }
       if (workspaceGenerationRef.current !== generation) return;
+      if (inPlace) {
+        clearWorkspace();
+        generation = workspaceGenerationRef.current;
+      }
 
-      const summary = workspace.score.score_summary ?? null;
+      // While a PDF import is open the Song has no score: after a Replace, the old one comes back
+      // only if the import ends without a new one.
+      const openImportId = workspace.song.activePdfImportId ?? null;
+      pdfImport.follow(openImportId);
+      const summary = openImportId ? null : workspace.score.score_summary ?? null;
       const rebuilt = rebuildChat(workspace.messages, workspace.jobs);
       // An older take's bubble keeps its audio, but must not push itself into
       // the player when its audio link is refreshed: the player holds the
@@ -3902,7 +3955,7 @@ export default function MainApp() {
       setScoreSummary(summary);
       setPerformanceMidi(summary?.performance_midi ?? null);
       setMessages(rebuilt.messages);
-      setMultiTrackAudioTracks(workspace.player.vocals.map(workspaceVocalTrack));
+      setMultiTrackAudioTracks(openImportId ? [] : workspace.player.vocals.map(workspaceVocalTrack));
       setExpandRepeats(workspace.player.repeats && summary?.repeat_expansion_available !== false);
       setInstrumentalBus({
         muted: workspace.player.bus.muted,
@@ -3927,6 +3980,8 @@ export default function MainApp() {
       }
       setSongLoadState("idle");
       requestChatAutoScroll();
+      // A Song whose only score was a refused or cancelled PDF has nothing to fetch.
+      if (openImportId || (!workspace.score.score_id && !summary)) return;
 
       try {
         const data = await fetchScoreXml(workspace.session_id);
@@ -3952,6 +4007,7 @@ export default function MainApp() {
     // Back on the start screen: the session effect makes a fresh session.
     shownSongIdRef.current = null;
     clearWorkspace();
+    pdfImport.follow(null);
     setSongLoadState("idle");
     setSessionId(null);
   }, [isAuthenticated, routeSongId, user?.uid]);
@@ -5392,6 +5448,9 @@ export default function MainApp() {
       setActiveProgress(null);
       setStatus(null);
       setChatTurnBusy(false);
+      const replacedImport = pdfImport.active?.id;
+      pdfImport.follow(null);
+      if (replacedImport) pdfImport.load(replacedImport);
       const summary = uploadResponse.score_summary ?? null;
       if (uploadResponse.solfege_settings) {
         setSolfegeSystem(uploadResponse.solfege_settings.system);
@@ -5469,12 +5528,49 @@ export default function MainApp() {
     });
   };
 
+  // Reads a PDF into the session on screen, then shows the Song as the server has it: the import
+  // is in its history, and it is open for choosing pages unless the PDF was refused.
+  const startPdfImport = async (file: File, options: { replace?: boolean } = {}) => {
+    if (creditsLocked) {
+      openPaywall("upload_blocked");
+      return;
+    }
+    setUploading(true);
+    setError(null);
+    handleMultiTrackStop();
+    requestChatAutoScroll();
+    const sessionEpoch = sessionEpochRef.current;
+    try {
+      const activeSessionId = sessionId ?? await ensureSession();
+      const record = await pdfImport.read(activeSessionId, file, Boolean(options.replace));
+      if (!record || sessionEpochRef.current !== sessionEpoch) return;
+      openSong(record.sessionId, { inPlace: true });
+      navigate(`/app/song/${record.sessionId}`, { replace: true });
+    } catch (err) {
+      if (sessionEpochRef.current !== sessionEpoch) return;
+      if (errorCode(err) === "credits_locked") openPaywall("upload_blocked");
+      // The chat shows every other reason, under "Added …".
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  // "New song" for a PDF: it is read on the start screen, once that has its fresh session.
+  const [pdfForNewSong, setPdfForNewSong] = useState<File | null>(null);
+  useEffect(() => {
+    if (!pdfForNewSong || routeSongId || currentSong || songLoadState !== "idle" || !sessionId) return;
+    setPdfForNewSong(null);
+    void startPdfImport(pdfForNewSong);
+  }, [pdfForNewSong, routeSongId, currentSong, songLoadState, sessionId]);
+
   // Every way of adding a score comes through here. With no Song open the
   // score starts one. With a Song open the user chooses: new Song, or replace.
   const requestUpload = (file: File, demoSongId: string | null = null) => {
-    if (songLoadState !== "idle") return;
+    if (songLoadState !== "idle" || pdfReading) return;
+    const asPdf = pdfImport.limits.enabled && isPdf(file);
     if (!currentSong) {
-      void handleUpload(file, demoSongId);
+      if (asPdf) void startPdfImport(file);
+      else void handleUpload(file, demoSongId);
       return;
     }
     if (awaitingReply || uploading) return;
@@ -5493,6 +5589,11 @@ export default function MainApp() {
   // still running, and the score goes into a Song of its own.
   const startNewSongWith = async (file: File, demoSongId: string | null) => {
     setPendingUpload(null);
+    if (pdfImport.limits.enabled && isPdf(file)) {
+      setPdfForNewSong(file);
+      navigate("/app");
+      return;
+    }
     setUploading(true);
     setError(null);
     const sessionEpoch = sessionEpochRef.current;
@@ -5517,7 +5618,8 @@ export default function MainApp() {
 
   const replaceScoreWith = (file: File, demoSongId: string | null) => {
     setPendingUpload(null);
-    void handleUpload(file, demoSongId, { replace: true });
+    if (pdfImport.limits.enabled && isPdf(file)) void startPdfImport(file, { replace: true });
+    else void handleUpload(file, demoSongId, { replace: true });
   };
 
   // Replace was refused because the job was already finishing. Offer the
@@ -5609,6 +5711,8 @@ export default function MainApp() {
     setJobKindPending(false);
     setStatus("Thinking...");
     setError(null);
+    // The chat moves on: "I couldn't read this PDF" must not stay below the new messages.
+    if (pdfImport.reading?.error) pdfImport.clearReading();
     appendMessage({
       id: crypto.randomUUID(),
       role: "user",
@@ -6103,9 +6207,9 @@ export default function MainApp() {
             </button>
           </div>
           <div className="chat-stream" ref={chatStreamRef} onScroll={handleChatScroll} data-testid="chat-stream">
-            {messages.length === 0 && (
+            {messages.length === 0 && !pdfImport.reading && (
               <div className="empty-state">
-                <p>Drop a MusicXML file here to begin.</p>
+                <p>{pdfImport.limits.enabled ? "Drop a PDF or MusicXML file here to begin." : "Drop a MusicXML file here to begin."}</p>
                 <p className="demo-song-links">
                   or try a demo song:{" "}
                   {DEMO_SONGS.map((song, index) => (
@@ -6125,7 +6229,30 @@ export default function MainApp() {
                 </p>
               </div>
             )}
-            {messages.map((msg, index) => (
+            {messages.map((msg, index) => msg.pdfImportId ? (
+              <Fragment key={msg.id}>
+                {pdfImportEntries.added.has(msg.id) && pdfImport.records[msg.pdfImportId] ? (
+                  <div className="chat-message-group">
+                    <div className="chat-bubble user reveal">
+                      <p>Added {pdfImport.records[msg.pdfImportId].file.name}</p>
+                    </div>
+                  </div>
+                ) : null}
+                {pdfImportEntries.cards.has(msg.id) && pdfImport.records[msg.pdfImportId] ? (
+                  <div className="chat-message-group">
+                    <div className="chat-bubble assistant sing-all-inline-bubble reveal">
+                      <PdfImportCard
+                        record={pdfImport.records[msg.pdfImportId]}
+                        round={msg.pdfImportRound ?? 1}
+                        controls={pdfImport}
+                        onTopUp={addPdfTopUp}
+                        onAddScore={() => scoreFileInputRef.current?.click()}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </Fragment>
+            ) : (
               <div className="chat-message-group" key={msg.id}>
               <div
                 className={clsx(
@@ -6308,6 +6435,27 @@ export default function MainApp() {
               )}
               </div>
             ))}
+            {pdfImport.reading ? (
+              <>
+                <div className="chat-message-group">
+                  <div className="chat-bubble user reveal"><p>Added {pdfImport.reading.fileName}</p></div>
+                </div>
+                <div className="chat-message-group">
+                  <div className="chat-bubble assistant reveal">
+                    {pdfImport.reading.error ? (
+                      <>
+                        <p>{pdfImport.reading.error}</p>
+                        <button type="button" className="sing-all-link" onClick={() => scoreFileInputRef.current?.click()}>
+                          Upload a MusicXML file instead
+                        </button>
+                      </>
+                    ) : (
+                      <p role="status">Opening your PDF in the score panel…</p>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : null}
             {status && (
               <div className={clsx("chat-bubble", "assistant", "thinking-bubble")}>
                 <div className="thinking-dots" aria-label="Processing">
@@ -6319,7 +6467,7 @@ export default function MainApp() {
             )}
             {isDragging && (
               <div className="drop-overlay">
-                <p>Release to upload your MusicXML file.</p>
+                <p>{pdfImport.limits.enabled ? "Release to add your PDF or MusicXML file." : "Release to upload your MusicXML file."}</p>
               </div>
             )}
           </div>
@@ -6330,7 +6478,7 @@ export default function MainApp() {
                 className="starting-conversation-button sing-all-trigger"
                 data-testid="sing-all-button"
                 data-tour="sing-all"
-                disabled={creditsLocked || browserMixBounceActive || chatTurnInProgress || singAllRunningHere}
+                disabled={creditsLocked || browserMixBounceActive || chatTurnInProgress || singAllRunningHere || pdfImportOpen}
                 title={singAllRunningHere ? "A Sing All is running" : undefined}
                 onClick={() => void sendMessage(SING_ALL_PROMPT)}
               >
@@ -6342,7 +6490,7 @@ export default function MainApp() {
                   key={suggestion}
                   type="button"
                   className="starting-conversation-button"
-                  disabled={creditsLocked || browserMixBounceActive || singAllRunningHere}
+                  disabled={creditsLocked || browserMixBounceActive || singAllRunningHere || pdfImportOpen}
                   title={singAllRunningHere ? "A Sing All is running" : undefined}
                   onClick={() => {
                     setInput(suggestion);
@@ -6432,8 +6580,8 @@ export default function MainApp() {
                         <Upload size={14} />
                       </span>
                       <span className="voice-picker-option-copy">
-                        <span className="voice-picker-option-name">Upload MusicXML…</span>
-                        <span className="voice-picker-option-meta">.musicxml, .xml or .mxl</span>
+                        <span className="voice-picker-option-name">{pdfImport.limits.enabled ? "Add a score…" : "Upload MusicXML…"}</span>
+                        <span className="voice-picker-option-meta">{pdfImport.limits.enabled ? "PDF, " : ""}.musicxml, .xml or .mxl</span>
                       </span>
                     </button>
                     <div className="score-picker-heading">Demo songs</div>
@@ -6480,7 +6628,7 @@ export default function MainApp() {
                   type="file"
                   hidden
                   data-testid="score-upload-input"
-                  accept=".musicxml,.xml,.mxl"
+                  accept={pdfImport.limits.enabled ? ".musicxml,.xml,.mxl,.pdf" : ".musicxml,.xml,.mxl"}
                   disabled={uploading || creditsLocked || browserMixBounceActive || uploadBlocked}
                   onChange={(event) => {
                     const file = event.target.files?.[0];
@@ -6718,18 +6866,19 @@ export default function MainApp() {
           />
 
           <section
-            className={clsx("score-panel", isDragging && "drag-active")}
+            className={clsx("score-panel", isDragging && "drag-active", pdfImportOpen && "pdf-import-open")}
             aria-label="Score preview"
             data-testid="score-preview"
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
           >
+          {pdfImportOpen ? <PdfImportPanel controls={pdfImport} onTopUp={addPdfTopUp} /> : null}
           <div className="score-header">
               <div className="score-controls">
                 <div className="score-subtitles">
                   <span className="chat-subtitle">
-                    Latest upload only {audioUrl ? "· Audio ready" : ""}
+                    {scoreFromPdf ? "Converted from PDF" : "Latest upload only"} {audioUrl ? "· Audio ready" : ""}
                 </span>
                 {estimatedDurationLabel && (
                   <span className="score-estimate" title={estimatedDurationTitle}>
@@ -7050,7 +7199,7 @@ export default function MainApp() {
               ) : !score ? (
                 <div className="score-placeholder">
                   <div className="score-placeholder-content">
-                    <p>Upload a MusicXML file to render the score here.</p>
+                    <p>{pdfImport.limits.enabled ? "Add a PDF or a MusicXML file to see the score here." : "Upload a MusicXML file to render the score here."}</p>
                     <p className="demo-song-offer-label">No score handy? Try a demo song:</p>
                     <div className="demo-song-cards">
                       {DEMO_SONGS.map((song) => (
@@ -7082,7 +7231,7 @@ export default function MainApp() {
           </div>
           {isDragging && (
             <div className="drop-overlay">
-              <p>Release to upload your MusicXML file.</p>
+              <p>{pdfImport.limits.enabled ? "Release to add your PDF or MusicXML file." : "Release to upload your MusicXML file."}</p>
             </div>
           )}
         </section>

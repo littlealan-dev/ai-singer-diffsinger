@@ -1,4 +1,4 @@
-// SIG-246 prototype: draw a MusicXML file with OSMD as the app lays out a score's pages (UI spec §5.5), and keep
+// SIG-246: draw a MusicXML file with OSMD as the app lays out a score's pages (UI spec §5.5), and keep
 // each page. A4 pages, at the zoom the share page fits to the score (fitPageZoom: the largest zoom at which a
 // typical line holds 3 bars). The bars per line, the lines per page and the number of pages are OSMD's, not the
 // PDF's (Alan, 2026-12-20): the page picker shows these pages, however many there are.
@@ -15,6 +15,7 @@ export type SheetRect = Rect & { sheet: number }; // the A4 page it sits on, fro
 // 6 px down, in those coordinates. firstBar, lastBar: the bars on this page, in score order from 1.
 export type Sheet = {
   svg: string; width: number; height: number; padX: number; padY: number; firstBar: number; lastBar: number;
+  firstLabel: string; lastLabel: string; // the same bars' printed numbers
 };
 
 export type ScoreDrawing = {
@@ -59,6 +60,7 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
   const systemOf: Record<number, number> = {};
   const systems: unknown[] = [];
   const barRange = musicPages.map(() => [Infinity, 0]);
+  const labels: Record<number, string> = {};
   let top = Infinity;
   let left = Infinity;
   let right = 0;
@@ -66,6 +68,7 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
     row.forEach((gm: any, s: number) => { // eslint-disable-line @typescript-eslint/no-explicit-any
       if (!gm?.PositionAndShape || !gm.parentSourceMeasure) return;
       const bar = gm.parentSourceMeasure.measureListIndex + 1;
+      labels[bar] = String(gm.parentSourceMeasure.getPrintedMeasureNumber?.() ?? bar);
       const pos = gm.PositionAndShape.AbsolutePosition; // within its own page
       const size = gm.PositionAndShape.Size;
       const sheet = Math.max(0, musicPages.indexOf(gm.ParentMusicSystem?.Parent));
@@ -95,7 +98,10 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
     svgEl.removeAttribute("style");
     const perPx = width / pxWidth;
     const [firstBar, lastBar] = barRange[k] ?? [0, 0];
-    return { svg: svgEl.outerHTML, width, height, padX: 8 * perPx, padY: 6 * perPx, firstBar, lastBar };
+    return {
+      svg: svgEl.outerHTML, width, height, padX: 8 * perPx, padY: 6 * perPx, firstBar, lastBar,
+      firstLabel: labels[firstBar] ?? "", lastLabel: labels[lastBar] ?? "",
+    };
   });
   const titleArea = Number.isFinite(top)
     ? { sheet: 0, x: left, y: 8, w: right - left, h: Math.max(20, top - 3 * unit - 8) }
@@ -104,11 +110,19 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
 }
 
 // One rect per system the circle's bars sit on, padded 8 px left and right, 6 px above and below (UI spec §5.4),
-// in % of its page. A circle with no bar goes round the title area.
+// in % of its page. A circle with no bar goes round the title area; one with a bar and no staff marks a missing bar,
+// at that bar's end (backend §11).
 export function circleRects(d: ScoreDrawing, bars: number[], staves: number[]): SheetRect[] {
   const px: SheetRect[] = [];
   if (!bars.length) {
     if (d.titleArea) px.push(d.titleArea);
+  } else if (!staves.length) {
+    const all = Object.keys(d.cells).filter((key) => key.startsWith(`${bars[0]}:`)).map((key) => d.cells[key]);
+    if (all.length) {
+      const box = all.reduce<Rect>(union, all[0]);
+      const w = Math.min(20, box.w);
+      px.push({ ...box, sheet: all[0].sheet, x: box.x + box.w - w / 2, w });
+    }
   } else {
     const bySystem = new Map<number, SheetRect>();
     for (const b of bars) {

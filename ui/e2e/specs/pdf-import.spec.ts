@@ -1,0 +1,625 @@
+import { expect, test, type Page } from "@playwright/test";
+
+import { signInAsE2EUser } from "../auth";
+import { chooseReplace } from "../support";
+
+// PDF import (docs/specs/sig-246-pdf-import-ui-spec.md §8) on a mocked backend that answers as §6 says. OSMD draws
+// the real pages, so the bars each page holds are read off the page, never assumed.
+
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const SONG = "song-1";
+const IMPORT = "import-1";
+const BARS = 90;
+
+/** A voice (one staff) and a piano (two staves), `bars` bars long. */
+function scoreXml(bars: number): string {
+  const note = (step: string, octave: number, staff = 0) =>
+    `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>1</duration><type>quarter</type>${staff ? `<staff>${staff}</staff>` : ""}</note>`;
+  const part = (id: string, staves: number) =>
+    `<part id="${id}">${Array.from({ length: bars }, (_, i) => {
+      const attributes = i ? "" : `<attributes><divisions>1</divisions><key><fifths>0</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time>${
+        staves === 2
+          ? '<staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef>'
+          : "<clef><sign>G</sign><line>2</line></clef>"}</attributes>`;
+      const upper = ["C", "E", "G", "E"].map((s) => note(s, 5, staves === 2 ? 1 : 0)).join("");
+      const lower = staves === 2 ? `<backup><duration>4</duration></backup>${["C", "G", "C", "G"].map((s) => note(s, 3, 2)).join("")}` : "";
+      return `<measure number="${i + 1}">${attributes}${upper}${lower}</measure>`;
+    }).join("")}</part>`;
+  return `<?xml version="1.0" encoding="UTF-8"?><score-partwise version="3.1"><work><work-title>Test Hymn</work-title></work>
+<part-list><score-part id="P1"><part-name>Voice</part-name></score-part><score-part id="P2"><part-name>Piano</part-name></score-part></part-list>
+${part("P1", 1)}${part("P2", 2)}</score-partwise>`;
+}
+
+const VOICE = { partId: "P1", partName: "Voice", staff: 1, staffCount: 1 };
+const RIGHT = { partId: "P2", partName: "Piano", staff: 1, staffCount: 2 };
+const LEFT = { partId: "P2", partName: "Piano", staff: 2, staffCount: 2 };
+const circle = (id: string, kind: string, barIndexes: number[], staves: Json[], more: Json = {}): Json => ({
+  id, kind, bar: barIndexes.length ? String(barIndexes[0]) : null, bars: barIndexes.map(String), barIndexes, staves, ...more,
+});
+// Round 1: 2 bars × 3 staves + 1 + 1 + 1 on page 1's bars, 1 in the last bar, and 1 with no bar.
+const QUESTIONS = [
+  circle("0", "part", [2, 3], [VOICE, RIGHT, LEFT]),
+  circle("1", "rest-or-longer", [5], [VOICE]),
+  circle("2", "ink", [6], [RIGHT]),
+  circle("3", "other", [7], [LEFT]),
+  // Inside the first circle: it adds no circled bar, and its own note must still open.
+  circle("6", "other", [2], [RIGHT]),
+  circle("4", "check", [BARS], [VOICE], { need: "fix", category: "lyrics" }),
+  circle("5", "check", [], [], { need: "fix", category: "words" }),
+];
+
+function counted(questions: Json[], ranges: [number, number][]) {
+  const cells = new Set<string>();
+  let noBar = 0;
+  for (const q of questions) {
+    if (!q.barIndexes.length) noBar += 1;
+    for (const bar of q.barIndexes) {
+      if (ranges.some(([a, b]) => bar >= a && bar <= b)) q.staves.forEach((s: Json) => cells.add(`${bar}:${s.partId}:${s.staff}`));
+    }
+  }
+  return cells.size + noBar;
+}
+
+async function mockBackend(page: Page, { existingScore = false, balance = 120 } = {}) {
+  const backend = {
+    record: null as Json | null,
+    history: [] as Json[],
+    scored: existingScore,
+    balance,
+    quotes: [] as Json[],
+    repairs: [] as Json[],
+    creates: [] as string[],
+    createAnswer: null as { status: number; body: Json } | null,
+    repairAnswer: null as { status: number; body: Json } | null,
+    price: 25,
+    draftReads: 0,
+    soFarReads: 0,
+    hold: null as Promise<void> | null,
+    entry(action: string, round: number) {
+      backend.history.push({
+        id: `entry-${backend.history.length}`, role: "assistant", content: `pdf_import_${action}`,
+        timestamp: "2026-12-23T10:00:00Z", pdfImportId: IMPORT, pdfImportRound: round,
+      });
+    },
+    says(content: string) {
+      backend.history.push({ id: `said-${backend.history.length}`, role: "assistant", content, timestamp: "2026-12-23T10:00:00Z" });
+    },
+    choosing(more: Json = {}): Json {
+      return {
+        id: IMPORT, sessionId: SONG, status: "choosing", createdAt: "2026-12-23T10:00:00Z", updatedAt: "2026-12-23T10:00:00Z",
+        expiresAt: "2026-12-24T10:00:00Z", round: 1, file: { name: "hymn.pdf", bytes: 1000, pageCount: 4 }, chosenBars: null,
+        questions: QUESTIONS, draft: { title: "Test Hymn", composer: "A. Composer", lyricist: null,
+          parts: [{ partId: "P1", name: "Voice", staves: 1 }, { partId: "P2", name: "Piano", staves: 2 }] },
+        repair: null, lastRound: null, scoreSoFar: null, result: null, error: null, followUp: null, ...more,
+      };
+    },
+    /** The job ends the round: finished, out of budget, or crashed. */
+    finish() {
+      backend.record = { ...backend.record, status: "done", result: { scoreId: "score-pdf", bars: BARS, parts: ["Voice", "Piano"], rounds: backend.record!.round, charged: backend.record!.repair.credits } };
+      backend.scored = true;
+      backend.entry("done", backend.record!.round);
+      backend.says("Your score is ready. Which part would you like me to sing first?");
+    },
+  };
+  await page.route("**/soundfonts/FluidR3_GM.sf2", (route) => route.fulfill({ status: 404 }));
+  await page.route("https://fonts.googleapis.com/**", (route) => route.fulfill({ contentType: "text/css", body: "" }));
+  await page.route("http://127.0.0.1:8000/**", async (route) => {
+    const request = route.request();
+    const at = new URL(request.url()).pathname;
+    const method = request.method();
+    const json = (body: unknown, status = 200) => route.fulfill({ status, json: body });
+    const xml = (body: string) => route.fulfill({ contentType: "application/xml", body });
+    if (method === "OPTIONS") return route.fulfill({ status: 204 });
+    if (at === "/credits") return json({ balance, reserved: 0, available: balance, is_expired: false, overdrafted: false });
+    if (at === "/readyz") return json({ ready: true, status: "ready" });
+    if (at === "/maintenance/status") return json({ enabled: false, allowed: true });
+    if (at === "/api/voicebanks") return json({ voicebanks: [{ id: "voice-a", name: "Voice A" }] });
+    if (at === "/songs") return json({ songs: [] });
+    if (at === "/sessions" && method === "POST") return json({ session_id: SONG });
+    if (at === "/sing-all/active") return json({ job: null });
+    if (at === "/pdf-imports/availability") return json({ enabled: true, maxBytes: 20 * 1024 * 1024, maxPages: 40 });
+    if (at.endsWith("/pdf-imports") && method === "POST") {
+      backend.creates.push(request.postDataBuffer()?.toString("latin1") ?? "");
+      if (backend.hold) await backend.hold;
+      if (backend.createAnswer) return json(backend.createAnswer.body, backend.createAnswer.status);
+      backend.record ??= backend.choosing();
+      backend.entry("created", 1);
+      return json(backend.record, 201);
+    }
+    if (at === `/pdf-imports/${IMPORT}/quote`) {
+      const body = request.postDataJSON();
+      backend.quotes.push(body);
+      const later = backend.record!.round > 1;
+      const ranges = later ? backend.record!.chosenBars : body.barRanges;
+      const circledBars = later ? 4 : counted(backend.record!.questions, ranges);
+      const baseCredits = later ? 15 : backend.price;
+      return json({
+        quoteId: `quote-${backend.quotes.length}`, barRanges: ranges,
+        bars: ranges.reduce((n: number, [a, b]: number[]) => n + b - a + 1, 0),
+        circledBars, ...(later ? { fixBars: 1, checkSpots: 3 } : {}), credits: baseCredits + Math.ceil(circledBars / 3),
+        rule: { baseCredits, circledBarsPerCredit: 3, rateVersion: "test" }, balance: backend.balance, etaSeconds: 600,
+        expiresAt: "2026-12-23T10:30:00Z",
+      });
+    }
+    if (at === `/pdf-imports/${IMPORT}/repair`) {
+      const body = request.postDataJSON();
+      backend.repairs.push(body);
+      if (backend.repairAnswer) {
+        const answer = backend.repairAnswer;
+        backend.repairAnswer = null;
+        return json(answer.body, answer.status);
+      }
+      const chosenBars = backend.record!.chosenBars ?? backend.quotes[backend.quotes.length - 1].barRanges;
+      backend.record = { ...backend.record, status: "repairing", error: null, chosenBars, repair: {
+        attempt: backend.record!.round, barRanges: chosenBars, title: body.title, credits: body.credits, stage: "working",
+        fraction: 0.4, etaSeconds: 300, startedAt: "2026-12-23T10:05:00Z", stopRequested: false } };
+      backend.entry("repair_started", backend.record!.round);
+      return json(backend.record);
+    }
+    if (at === `/pdf-imports/${IMPORT}/stop`) {
+      backend.record = backend.record!.round > 1
+        ? { ...backend.record, status: "choosing" }
+        : { ...backend.record, status: "stopped" };
+      backend.entry("stopped", backend.record!.round);
+      return json(backend.record);
+    }
+    if (at === `/pdf-imports/${IMPORT}/draft.musicxml`) { backend.draftReads += 1; return xml(scoreXml(BARS)); }
+    if (at === `/pdf-imports/${IMPORT}/score-so-far.musicxml`) { backend.soFarReads += 1; return xml(scoreXml(20)); }
+    if (at === `/pdf-imports/${IMPORT}`) {
+      if (method === "DELETE") {
+        backend.record = { ...backend.record, status: "cancelled" };
+        backend.entry("cancelled", backend.record!.round);
+      }
+      return backend.record ? json(backend.record) : json({ code: "import_not_found" }, 404);
+    }
+    if (at === `/songs/${SONG}/workspace`) {
+      const open = ["choosing", "repairing"].includes(backend.record?.status);
+      return json({
+        session_id: SONG,
+        song: { id: SONG, title: "Test Hymn", title_edited: false, created_at: "2026-01-01T00:00:00Z", ...(open ? { activePdfImportId: IMPORT } : {}) },
+        score: {
+          score_id: backend.scored ? (backend.record?.status === "done" ? "score-pdf" : "score-old") : null,
+          current_score: { version: 1 },
+          score_summary: backend.scored ? { duration_seconds: 30, available_verses: ["1"], performance_midi: null,
+            parts: [{ part_id: "P1", part_index: 0, part_name: "Voice", has_lyrics: true }] } : null,
+          solfege_settings: { system: "movable_do", mode: "major", revision: 1 },
+        },
+        messages: backend.history, jobs: [],
+        player: { score_id: null, revision: 0, repeats: false, vocals: [], instruments: [], bus: { muted: false, solo: false, level_db: 0 } },
+      });
+    }
+    if (at.endsWith("/score")) return xml(scoreXml(4));
+    if (at.endsWith("/synthesis-estimate")) return route.fulfill({ status: 503, json: {} });
+    if (at.endsWith("/solfege-settings")) return json({ system: "movable_do", mode: "major", revision: 1 });
+    return json({});
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = ".announcement-overlay { display: none !important; }";
+      document.head.append(style);
+    });
+  });
+  return backend;
+}
+
+async function start(page: Page, testId: string, options: Parameters<typeof mockBackend>[1] = {}) {
+  const backend = await mockBackend(page, options);
+  await signInAsE2EUser(page, `pdf-${testId}`);
+  const decline = page.getByRole("button", { name: "Decline" });
+  await decline.waitFor({ state: "visible", timeout: 5_000 }).catch(() => undefined);
+  if (await decline.isVisible()) await decline.click();
+  await expect(page.getByText("Drop a PDF or MusicXML file here to begin.")).toBeVisible();
+  return backend;
+}
+
+const addPdf = (page: Page) => page.getByTestId("score-upload-input")
+  .setInputFiles({ name: "hymn.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 test") });
+const card = (page: Page) => page.getByTestId("pdf-import-card");
+const panel = (page: Page) => page.getByTestId("pdf-import-panel");
+const pages = (page: Page) => page.getByTestId("pdf-page");
+const chat = (page: Page) => page.getByTestId("chat-stream");
+const fixIt = (page: Page) => card(page).getByRole("button", { name: /^Fix It · \d+ cr$/ });
+const cell = (page: Page, name: string) => card(page).getByRole("row", { name: new RegExp(`^${name} `) }).getByRole("cell").last();
+
+/** Each page's bars, as its thumbnail says. */
+async function pageBars(page: Page): Promise<[number, number][]> {
+  const labels = await pages(page).locator(".pdf-page-meta").allTextContents();
+  return labels.map((label) => {
+    const [a, b] = label.match(/\d+/g)!.map(Number);
+    return [a, b ?? a];
+  });
+}
+
+test("a PDF opens as OSMD's pages, all ticked, and the price follows the ticks", async ({ page }) => {
+  const backend = await start(page, "ticks");
+  let release = () => undefined as void;
+  backend.hold = new Promise<void>((resolve) => { release = resolve; });
+  await addPdf(page);
+  await expect(chat(page)).toContainText("Added hymn.pdf");
+  await expect(chat(page)).toContainText("Opening your PDF in the score panel…");
+  await expect(panel(page).locator(".pdf-skeleton")).toHaveCount(3);
+  release();
+  await expect(fixIt(page)).toBeEnabled();
+  await expect(page).toHaveURL(new RegExp(`/app/song/${SONG}$`));
+  await expect(chat(page)).toContainText("I've opened your PDF in the score panel. Tick the pages you want as a score; they're all ticked to start.");
+  await expect(panel(page)).toContainText("Choose the pages · hymn.pdf");
+
+  const bars = await pageBars(page);
+  expect(bars.length).toBeGreaterThan(2);
+  expect(bars[0][0]).toBe(1);
+  expect(bars[bars.length - 1][1]).toBe(BARS);
+  bars.slice(1).forEach(([first], i) => expect(first).toBe(bars[i][1] + 1));
+  expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
+  await expect(cell(page, "Bars")).toHaveText(String(BARS));
+  await expect(cell(page, "Circled bars")).toHaveText("11");
+  await expect(cell(page, "Fix total")).toHaveText("29 cr");
+  await expect(card(page)).toContainText("25 credits, plus 1 for every 3 circled bars.");
+  await expect(card(page)).toContainText("You have 120 cr · 91 left after");
+  await expect(pages(page).first()).toContainText("10 bars to check");
+  await expect(pages(page).last()).toContainText("1 bar to check");
+  await expect(page.locator(".score-header")).toBeHidden();
+  await expect(page.getByTestId("sing-all-button")).toBeDisabled();
+
+  // Page 2 unticked: two ranges. Page 1 unticked too: its circle with no bar still counts.
+  await panel(page).getByRole("checkbox", { name: "Page 2", exact: true }).uncheck({ force: true });
+  await expect.poll(() => backend.quotes.length).toBe(2);
+  expect(backend.quotes[1]).toEqual({ barRanges: [bars[0], [bars[2][0], BARS]] });
+  await expect(cell(page, "Pages")).toHaveText(bars.length > 3 ? `1, 3–${bars.length}` : "1, 3");
+  await panel(page).getByRole("checkbox", { name: "Page 1", exact: true }).uncheck({ force: true });
+  await expect(cell(page, "Circled bars")).toHaveText("2");
+  await expect(panel(page)).toContainText("2 circled bars to check on the ticked pages");
+  await expect(fixIt(page)).toHaveText("Fix It · 26 cr");
+  await panel(page).getByRole("button", { name: "Select none" }).click();
+  await expect(card(page).getByRole("button", { name: "Fix It" })).toBeDisabled();
+  await expect(cell(page, "Pages")).toHaveText("none");
+  const quoted = backend.quotes.length;
+  await panel(page).getByRole("button", { name: "Select all" }).click();
+  await expect(fixIt(page)).toHaveText("Fix It · 29 cr");
+  expect(backend.quotes.length).toBe(quoted + 1);
+});
+
+test("the viewer puts each circle on its bars, with the note for its kind", async ({ page }) => {
+  await start(page, "viewer");
+  await addPdf(page);
+  await panel(page).getByRole("button", { name: "Open page 1" }).click();
+  const viewer = page.getByRole("dialog", { name: "Page 1", exact: true });
+  await expect(viewer.getByRole("heading")).toContainText("Page 1 of ");
+  const notes: [string, string][] = [
+    ["Bars 2–3: which voice is this?", "This line shows only some of the singers' staves"],
+    ["Bar 2, Piano, upper staff: rhythm doesn't add up", "As first read, the notes in this bar"],
+    ["Bar 5, Voice: bar not filled", "The notes here don't fill the whole bar."],
+    ["Bar 6, Piano, upper staff: something not read", "Something printed here"],
+    ["Bar 7, Piano, lower staff: rhythm doesn't add up", "As first read, the notes in this bar"],
+    ["The whole score: still to fix", "A check against your PDF found that some words on the page aren't in the score"],
+  ];
+  for (const [title, text] of notes) {
+    const spot = viewer.getByRole("button", { name: title }).first();
+    await spot.scrollIntoViewIfNeeded();
+    // The top edge: a smaller circle may sit on the middle of a bigger one.
+    await spot.click({ position: { x: (await spot.boundingBox())!.width / 2, y: 4 } });
+    const note = viewer.getByRole("dialog", { name: title });
+    await expect(note).toContainText(text);
+    await expect(note.getByRole("button", { name: "Close" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(spot).toBeFocused();
+    await page.mouse.move(0, 0);
+    await expect(note).toHaveCount(0);
+  }
+  // The voice's staff is above the piano's, and bar 5's circle sits left of bar 7's when they share a line.
+  const at = async (name: string) => (await viewer.getByRole("button", { name }).first().boundingBox())!;
+  const upper = await at("Bar 6, Piano, upper staff");
+  const lower = await at("Bar 7, Piano, lower staff");
+  expect(lower.y).toBeGreaterThan(upper.y);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("dialog", { name: "Page 2", exact: true })).toContainText("Nothing on this page looked doubtful.");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".pdf-viewer")).toHaveCount(0);
+});
+
+for (const width of [980, 640, 375]) {
+  test(`at ${width} px the viewer has its own Fix It`, async ({ page }) => {
+    const backend = await start(page, `fix-${width}`);
+    await page.setViewportSize({ width, height: 800 });
+    await addPdf(page);
+    await panel(page).getByRole("button", { name: "Open page 1" }).click();
+    const viewer = page.locator(".pdf-viewer");
+    await viewer.getByRole("button", { name: "Bar 5, Voice: bar not filled" }).first().click();
+    const note = viewer.getByRole("dialog");
+    await expect(note).toHaveClass(width <= 640 ? /drawer/ : /floating/);
+    await expect.poll(async () => {
+      const box = (await note.boundingBox())!;
+      const across = box.x >= 0 && box.x + box.width <= width;
+      // The drawer sits on the window; the floating note scrolls with its page.
+      return across && (width > 640 || (box.y >= 0 && Math.floor(box.y + box.height) <= 800));
+    }).toBe(true);
+    await note.getByRole("button", { name: "Close" }).click();
+    await expect(note).toHaveCount(0);
+    await viewer.getByRole("button", { name: "Fix It · 29 cr" }).click();
+    await expect.poll(() => backend.repairs).toEqual([{ quoteId: "quote-1", credits: 29, title: "Test Hymn" }]);
+    await expect(panel(page)).toContainText("Converting your PDF…");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
+test("Fix It to done: progress, a reload, then the score and the chat model's message once", async ({ page }) => {
+  const backend = await start(page, "done");
+  await addPdf(page);
+  await card(page).getByLabel("Song title").fill("My Hymn");
+  await fixIt(page).click();
+  await expect(card(page)).toContainText("My Hymn");
+  await expect(card(page)).toContainText(`checking all ${BARS} bars, starting with the 11 circled bars. About 5 min left.`);
+  await expect(card(page).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
+  expect(backend.repairs[0].title).toBe("My Hymn");
+  await page.reload();
+  await expect(card(page)).toContainText("Fixing your score");
+  await expect(panel(page)).toContainText("Converting your PDF…");
+  backend.finish();
+  await expect(chat(page)).toContainText("Fixed · 29 cr");
+  await expect(chat(page).getByText("Your score is ready.")).toHaveCount(1);
+  await expect(chat(page).getByText("Added hymn.pdf")).toHaveCount(1);
+  await expect(panel(page)).toHaveCount(0);
+  await expect(page.getByTestId("score-preview")).toContainText("Converted from PDF");
+  await expect(page.getByTestId("sing-all-button")).toBeEnabled();
+});
+
+test("Stop asks first; nothing is charged and the studio is empty again", async ({ page }) => {
+  await start(page, "stop");
+  await addPdf(page);
+  await fixIt(page).click();
+  await card(page).getByRole("button", { name: "Stop" }).click();
+  await expect(card(page)).toContainText("Stop fixing? Nothing will be charged.");
+  await card(page).getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
+  await expect(chat(page)).toContainText("Stopped. Nothing was charged.");
+  await expect(panel(page)).toHaveCount(0);
+});
+
+test("out of budget: round 2 shows the score so far, the spots left and the lower price", async ({ page }) => {
+  const backend = await start(page, "round2");
+  await addPdf(page);
+  await fixIt(page).click();
+  await expect(panel(page)).toContainText("Converting your PDF…");
+  const lastRound = { round: 1, fixed: true, charged: 29, chargedSoFar: 29, itemsLeft: 3 };
+  backend.says("I ran out of budget before I could finish your score.");
+  backend.record = backend.choosing({
+    round: 2, chosenBars: [[1, 20]], scoreSoFar: { round: 1 }, lastRound,
+    questions: [
+      circle("a", "agent", [], [], { need: "check", what: "The final check of every bar.", why: "The budget ran out." }),
+      circle("b", "agent", [3, 4], [RIGHT], { need: "check", what: "The piano's slurs.", why: "Not reached." }),
+      circle("c", "check", [2], [LEFT], { need: "fix", category: "notes" }),
+    ],
+  });
+  backend.entry("round_ended", 2);
+  await expect(card(page)).toContainText("Not finished yet");
+  await expect(card(page)).toContainText("Round 1 fixed part of the score · 29 cr charged");
+  await expect(card(page)).toContainText("3 spots are left. I've circled them on the pages.");
+  await expect(chat(page)).toContainText("Round 1 · partly fixed · 29 cr");
+  await expect(cell(page, "Bars to fix")).toHaveText("1");
+  await expect(cell(page, "Spots to check")).toHaveText("3");
+  await expect(fixIt(page)).toHaveText("Fix It · 17 cr");
+  await expect(card(page)).toContainText("15 credits, plus 1 for every 3 bars to fix or spots to check.");
+  expect(backend.quotes[backend.quotes.length - 1]).toEqual({});
+  expect(backend.soFarReads).toBe(1);
+  await expect(panel(page).getByRole("checkbox").first()).toBeDisabled();
+  await expect(panel(page).getByRole("button", { name: "Select all" })).toHaveCount(0);
+  await expect(pages(page).first()).toContainText("3 spots left");
+
+  await panel(page).getByRole("button", { name: "Open page 1" }).click();
+  await page.getByRole("button", { name: "Bars 3–4, Piano, upper staff: not checked yet" }).first().click();
+  const note = page.getByRole("dialog", { name: "Bars 3–4, Piano, upper staff: not checked yet" });
+  await expect(note).toContainText("The piano's slurs.");
+  await expect(note).toContainText("Not reached.");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+
+  const downloading = page.waitForEvent("download");
+  await card(page).getByRole("button", { name: "Download the score so far" }).click();
+  expect((await downloading).suggestedFilename()).toBe("Test Hymn (not finished).musicxml");
+
+  await fixIt(page).click();
+  await card(page).getByRole("button", { name: "Stop" }).click();
+  await expect(card(page)).toContainText("Stop this round? Nothing will be charged for it");
+  await card(page).getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
+  await expect(fixIt(page)).toHaveText("Fix It · 17 cr");
+
+  await card(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Cancel this PDF import?" });
+  await expect(dialog).toContainText("Download it first if you want to keep it.");
+  await dialog.getByRole("button", { name: "Keep it" }).click();
+  await expect(dialog).toHaveCount(0);
+  await card(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  await dialog.getByRole("button", { name: "Cancel import" }).click();
+  await expect(chat(page)).toContainText("Cancelled.");
+});
+
+test("round 2 after nothing was fixed: the draft again, with the chosen pages locked", async ({ page }) => {
+  const backend = await start(page, "nothing-fixed");
+  await addPdf(page);
+  await expect(fixIt(page)).toBeEnabled();
+  const [first] = await pageBars(page);
+  await panel(page).getByRole("button", { name: "Select none" }).click();
+  await panel(page).getByRole("checkbox", { name: "Page 1", exact: true }).check({ force: true });
+  await fixIt(page).click();
+  await expect(panel(page)).toContainText("Converting your PDF…");
+  backend.record = backend.choosing({
+    round: 2, chosenBars: [first], lastRound: { round: 1, fixed: false, charged: 0, chargedSoFar: 0, itemsLeft: 6 },
+  });
+  backend.entry("round_ended", 2);
+  await expect(card(page)).toContainText("Round 1 fixed nothing, so nothing was charged.");
+  await expect(chat(page)).toContainText("Round 1 · nothing fixed · not charged");
+  await expect(card(page).getByRole("button", { name: "Download the score so far" })).toHaveCount(0);
+  await expect(cell(page, "Pages")).toHaveText("1");
+  expect(backend.soFarReads).toBe(0);
+});
+
+test("a crash in round 1: the chat model explains, and the card under it tries again", async ({ page }) => {
+  const backend = await start(page, "crash");
+  await addPdf(page);
+  await fixIt(page).click();
+  await expect(panel(page)).toContainText("Converting your PDF…");
+  backend.says("The fixing stopped unexpectedly, and you weren't charged. Press Fix It to try again.");
+  backend.record = backend.choosing({ error: { code: "job_failed" }, chosenBars: null });
+  backend.entry("failed", 1);
+  await expect(card(page)).toContainText("Something went wrong while fixing your score. Nothing was charged for this round.");
+  await expect(card(page)).toHaveCount(1);
+  const said = await chat(page).getByText("The fixing stopped unexpectedly").boundingBox();
+  expect((await card(page).boundingBox())!.y).toBeGreaterThan(said!.y);
+  await fixIt(page).click();
+  await expect(card(page)).toContainText("Fixing your score");
+  expect(backend.repairs).toHaveLength(2);
+});
+
+test("Replace: the old score is out of play while the import is open, and back after Cancel", async ({ page }) => {
+  const backend = await start(page, "replace", { existingScore: true });
+  await page.goto(`/app/song/${SONG}`);
+  await expect(page.getByTestId("sing-all-button")).toBeEnabled();
+  await addPdf(page);
+  await chooseReplace(page);
+  await expect(fixIt(page)).toBeEnabled();
+  expect(backend.creates[0]).toContain('name="replace"');
+  await expect(page.locator(".score-header")).toBeHidden();
+  await expect(page.getByTestId("sing-all-button")).toBeDisabled();
+  await card(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(chat(page)).toContainText("Cancelled.");
+  await expect(page.locator(".score-header")).toBeVisible();
+  await expect(page.getByTestId("score-preview").locator("svg").first()).toBeVisible();
+  await expect(page.getByTestId("sing-all-button")).toBeEnabled();
+});
+
+test("New song from an open Song reads the PDF into a Song of its own", async ({ page }) => {
+  const backend = await start(page, "new-song", { existingScore: true });
+  await page.goto(`/app/song/${SONG}`);
+  await expect(page.getByTestId("sing-all-button")).toBeEnabled();
+  await addPdf(page);
+  await page.getByRole("dialog", { name: "New song or replace?" }).getByRole("button", { name: /^New song/ }).click();
+  await expect(fixIt(page)).toBeEnabled();
+  expect(backend.creates).toHaveLength(1);
+  expect(backend.creates[0]).not.toContain('name="replace"');
+});
+
+test("too few credits: Top up opens the paywall", async ({ page }) => {
+  await start(page, "topup", { balance: 10 });
+  await addPdf(page);
+  await expect(card(page)).toContainText("You have 10 cr · 29 needed");
+  await card(page).getByRole("button", { name: "Top up" }).click();
+  await expect(page.locator(".billing-modal-overlay")).toBeVisible();
+});
+
+test("a changed quote is read again, and never charged silently", async ({ page }) => {
+  const backend = await start(page, "requote");
+  await addPdf(page);
+  await expect(fixIt(page)).toHaveText("Fix It · 29 cr");
+  backend.price = 30;
+  backend.repairAnswer = { status: 409, body: { code: "quote_changed" } };
+  await fixIt(page).click();
+  await expect(fixIt(page)).toHaveText("Fix It · 34 cr");
+  await expect(card(page)).toHaveCount(1);
+  expect(backend.repairs).toHaveLength(1);
+});
+
+const REFUSED: Record<string, string> = {
+  pdf_scanned: "This PDF is a scan or a photo.",
+  pdf_unreadable: "I couldn't read the music in this PDF.",
+  pdf_encrypted: "This PDF is password-protected.",
+  pdf_too_many_pages: "This PDF has more than 40 pages.",
+};
+test("a refused PDF says why, and offers MusicXML", async ({ page }) => {
+  const backend = await start(page, "refused");
+  for (const [code, text] of Object.entries(REFUSED)) {
+    backend.history = [];
+    backend.record = backend.choosing({ status: "refused", draft: null, questions: [], error: { code } });
+    await page.goto("/app");
+    await addPdf(page);
+    await expect(chat(page)).toContainText(text);
+    await expect(chat(page).getByRole("button", { name: "Upload a MusicXML file instead" })).toBeVisible();
+    await expect(panel(page)).toHaveCount(0);
+  }
+});
+
+const REJECTED: [number, string, string][] = [
+  [400, "not_pdf", "That file isn't a PDF."],
+  [413, "pdf_too_large", "This PDF is over 20 MB."],
+  [409, "song_busy", "Something is still running in this song."],
+  [503, "reader_unavailable", "I couldn't open PDFs just now."],
+];
+test("a PDF that can't be read says why under it", async ({ page }) => {
+  const backend = await start(page, "rejected");
+  for (const [status, code, text] of REJECTED) {
+    backend.createAnswer = { status, body: { code } };
+    await addPdf(page);
+    await expect(chat(page)).toContainText(text);
+    await expect(panel(page)).toHaveCount(0);
+  }
+  // A chat message moves on from it.
+  await page.getByTestId("chat-input").fill("hello");
+  await page.getByTestId("send-message").click();
+  await expect(chat(page)).not.toContainText("I couldn't open PDFs just now.");
+});
+
+test("an expired import says so when the tab is looked at again", async ({ page }) => {
+  const backend = await start(page, "expired");
+  await addPdf(page);
+  await expect(fixIt(page)).toBeEnabled();
+  backend.record = { ...backend.record, status: "expired" };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(chat(page)).toContainText("This PDF import has expired. Add the PDF again to continue.");
+  await expect(panel(page)).toHaveCount(0);
+});
+
+const CATEGORIES: Record<string, string> = {
+  bars: "the bars here don't match the page: one is missing, extra, or the wrong length.",
+  lyrics: "the words sung here don't match the page.",
+  words: "some words on the page aren't in the score (a title, a credit or a direction).",
+  signs: "a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
+  notes: "the notes here aren't where the page prints them.",
+  stems: "the stems or beams here don't match the page.",
+};
+test("each kind of difference the final check finds has its own note", async ({ page }) => {
+  const backend = await start(page, "categories");
+  backend.record = backend.choosing({
+    questions: Object.keys(CATEGORIES).map((category, i) => circle(category, "check", [i + 1], [VOICE], { need: "fix", category })),
+  });
+  await addPdf(page);
+  await panel(page).getByRole("button", { name: "Open page 1" }).click();
+  const viewer = page.locator(".pdf-viewer");
+  for (const [i, text] of Object.values(CATEGORIES).entries()) {
+    const name = `Bar ${i + 1}, Voice: still to fix`;
+    await viewer.getByRole("button", { name }).first().click();
+    await expect(viewer.getByRole("dialog", { name })).toContainText(`A check against your PDF found that ${text}`);
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("a Fix It the server refuses keeps the card, and says what to do", async ({ page }) => {
+  const backend = await start(page, "fix-refused");
+  await addPdf(page);
+  await card(page).getByLabel("Song title").fill(" ");
+  await fixIt(page).click();
+  await expect(card(page)).toContainText("Give the score a title.");
+  expect(backend.repairs).toHaveLength(0);
+  await card(page).getByLabel("Song title").fill("My Hymn");
+
+  backend.repairAnswer = { status: 409, body: { code: "repair_active" } };
+  await fixIt(page).click();
+  await expect(card(page)).toContainText("You already have a score being fixed. You can fix this one when it's done.");
+
+  // An old quote is asked for again; a balance that fell turns the button into Top up.
+  let quoted = backend.quotes.length;
+  backend.repairAnswer = { status: 409, body: { code: "quote_expired" } };
+  await fixIt(page).click();
+  await expect.poll(() => backend.quotes.length).toBe(quoted + 1);
+  await expect(fixIt(page)).toBeEnabled();
+  quoted = backend.quotes.length;
+  backend.balance = 5;
+  backend.repairAnswer = { status: 402, body: { code: "insufficient_credits" } };
+  await fixIt(page).click();
+  await expect(card(page).getByRole("button", { name: "Top up" })).toBeVisible();
+  expect(backend.quotes.length).toBe(quoted + 1);
+
+  // The PDF is gone: the import's own state says so.
+  backend.balance = 120;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  backend.record = { ...backend.record, status: "expired" };
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(chat(page)).toContainText("This PDF import has expired. Add the PDF again to continue.");
+});

@@ -179,15 +179,10 @@ score.
   - the existing "this replaces the current score" confirmation, when the Song already has a score;
   - the size: over `maxBytes` → the `pdf_too_large` copy (§6.4).
 - **Song without a session yet.** As with upload, `ensureSession()` runs first.
-- **Shared score loading.** When an import reaches `done`, the studio loads the score exactly as after an upload:
-  - set the Song;
-  - fetch the score XML and summary;
-  - reset the instrument, mix and audio state;
-  - navigate to `/app/song/{id}` if the Song is new.
-
-  Today this sits inline in `handleUpload` (lines about 5355–5410). Move it into one function,
-  `applyCommittedScore(sessionId, response)`, called by both upload and import. The import calls it with the
-  `GET /sessions/{id}/score` result. This removes the copy instead of making a second one.
+- **One way to change state: reload the Song.** Whenever an import starts, ends or changes round, the studio opens the
+  Song again from the server, in place (`openSong(songId, { inPlace: true })`). The score, the chat, the follow-up
+  message and the title then all come from the workspace, as after a page reload. There is no second path that builds
+  the same state from an import's reply. A new Song also navigates to `/app/song/{id}`.
 - **The score panel's content** is a choice made in one place:
   1. an import in `reading`, `pages` or `working` → `PdfImportPanel`;
   2. otherwise → today's score preview, or the empty studio.
@@ -585,8 +580,8 @@ chat model, through `followUp`.
     shows the user bubble once, at the first entry, and the card at each round's first entry, in place of their
     text.
 - **The follow-up message.** It is a normal assistant `WorkspaceMessage`, with no `pdfImportId`. It is also returned
-  as `PdfImport.followUp`, so the polling tab shows it at once. The UI adds it to the chat once (by `id`); a reload
-  finds it in the history.
+  as `PdfImport.followUp`. The UI doesn't read that field: it reloads the Song when the round ends (§5.1), and finds the
+  message in the history, once.
 - **`GET /sessions/{id}/score`** and the score summary don't change. A finished import is read with them, as after
   an upload.
 
@@ -595,9 +590,9 @@ chat model, through `followUp`.
 - **Only while `repairing`.** Use the studio's existing back-off, `progressPollDelayMs` (1.2 s, 2.4 s, 4.8 s, then
   every 5 s, with its failure retry). It moves into a shared helper, because this is its second user.
 - **Stop** at the first reply that isn't `repairing`. The next Fix It starts polling again.
-- **On `done`:** call `applyCommittedScore` (§5.1), then add `followUp`.
-- **On `choosing` after `repairing`** (the next round): add `followUp`, show the new round's card, and load the pages
-  again, since the score so far may have changed.
+- **On `done`, or any other end:** reload the Song (§5.1). The score and the follow-up message come with it.
+- **On `choosing` after `repairing`** (the next round, or a crash in round 1): reload the Song, show the card again, and load the
+  pages again, since the score so far may have changed.
 - **While `choosing`:** no polling. The UI refetches on window focus, so a Fix It in another tab shows up.
 
 ## 7. Analytics (the UI's existing `analytics.ts`)
@@ -652,7 +647,7 @@ No file names and no titles are logged.
 
 | Phase | Tasks | Needs |
 |---|---|---|
-| U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, OSMD drawing of the draft's pages; `applyCommittedScore` and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
+| U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, OSMD drawing of the draft's pages; reloading the Song in place and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
 | U2 | Wire to dev: the availability check, create, quote, repair with the fake repair, stop, cancel, the workspace restore | backend B1 |
 | U3 | Real repair on dev: progress, the `followUp`, the email link opening the Song; rounds: the reason section, the score so far's pages, the agent's notes, Download and the Cancel reminder | backend B2 |
 | U4 | Launch behind the flag; the copy into the message catalog | backend B3 |
