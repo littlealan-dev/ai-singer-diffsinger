@@ -76,16 +76,16 @@ fn reinforce(
     if attack <= 0.0 || tip.ramp_in <= 0.0 || delay <= 0.0 {
         return None;
     }
-    // Scale by the fraction of T still open. If N starts venting before
-    // contact, increase support progressively over one velum time constant.
-    // Keep the ramp budget even when the next gesture completely overlaps T.
-    let exposure = delay / duration;
-    let leak = if nasal {
-        ((contact.oral - contact.nasal) / velum_tau()).clamp(0.0, 1.0)
+    // Before N, scale support by the open fraction of T and early nasal venting.
+    // Before S, even a short opening can hiss. Keep full closure while the
+    // fitted timing and predicted tongue contact bound the gesture.
+    let amount = if nasal {
+        let exposure = delay / duration;
+        let leak = ((contact.oral - contact.nasal) / velum_tau()).clamp(0.0, 1.0);
+        (exposure + (1.0 - exposure) * leak) * (delay.min(attack) / tip.ramp_in)
     } else {
-        0.0
+        1.0
     };
-    let amount = (exposure + (1.0 - exposure) * leak) * (delay.min(attack) / tip.ramp_in);
     let release = tip.ramp_out.min(duration * 0.5);
     let end = contact.oral.min(stop.t1 - release);
     Some(
@@ -258,6 +258,7 @@ mod tests {
         for body in [BodyMix::MALE, BodyMix::FEMALE, BodyMix::CHILD, BodyMix::new(0.35, 0.25)] {
             for onset in ["n", "s"] {
                 let mut amounts = vec![];
+                let mut durations = vec![];
                 for bpm in [
                     60., 80., 90., 100., 108., 110., 112., 114., 115., 116., 120., 130., 150., 180.,
                 ] {
@@ -269,13 +270,19 @@ mod tests {
                     let amount = g.targets.get(ControlKey::CLOSURE).unwrap();
                     assert!(amount > 0.0 && amount <= 1.0);
                     amounts.push(amount);
+                    durations.push(g.end() - (g.t0 - g.ramp_in));
                     if onset == "n" {
                         let v = gs.iter().find(|g| g.label_str() == "velum").unwrap();
                         assert!(v.t0 <= v.t1);
                     }
                 }
-                assert!((amounts[4] - amounts[5]).abs() < 0.15);
-                assert!(amounts.last().unwrap() < &amounts[0]);
+                if onset == "s" {
+                    assert!(amounts.iter().all(|&amount| amount == 1.0));
+                    assert!(durations.last().unwrap() < &durations[0]);
+                } else {
+                    assert!((amounts[4] - amounts[5]).abs() < 0.15);
+                    assert!(amounts.last().unwrap() < &amounts[0]);
+                }
             }
         }
     }
