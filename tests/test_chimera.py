@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import io
 import json
+import subprocess
 import wave
 from pathlib import Path
 from types import SimpleNamespace
@@ -216,6 +217,14 @@ def test_rehearsal_profiles(singer, monkeypatch):
 
     monkeypatch.setenv("APP_ENV", "prod")
     assert not any(v.get("engine") == "chimera" for v in get_enabled_manifest_voicebanks())
+
+
+@built
+def test_german_final_r():
+    subprocess.run(
+        ["node", "--test", str(Path(__file__).with_name("chimera_lyrics.test.mjs"))],
+        check=True,
+    )
 
 
 @built

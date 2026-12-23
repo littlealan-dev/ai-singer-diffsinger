@@ -17,6 +17,7 @@ use chimera::anatomy::human::{ArticKey, BodyMix, NEUTRAL};
 use chimera::control::articulators::ARTIC_SPECS;
 use chimera::control::score::{ControlKey, Gesture, Targets};
 use chimera::phonetics::english::EnglishG2P;
+use chimera::phonetics::inventory::phoneme;
 use chimera::phonetics::mandarin::MandarinLexicon;
 use chimera::phonetics::planner::{expand, is_vowel};
 use chimera::phonetics::sing::{SongOptions, SungNote, midi_to_hz, plan_song};
@@ -344,6 +345,13 @@ fn dispatch(st: &mut State, req: &Value) -> Res {
                 lyrics_in(&text, &st.g2p, &st.zh, lang)
             };
             serde_json::to_value(syls).map_err(|e| e.to_string())
+        }
+        "sungCodaDuration" => {
+            let body: BodyMix = arg::<Option<BodyMix>>(req, "body")?.unwrap_or_default();
+            let ipa: String = arg(req, "ipa")?;
+            let phone = phoneme(&ipa, body).ok_or_else(|| format!("unknown consonant {ipa}"))?;
+            // Match the pinned plan_song coda scale before its short-note fitting pass.
+            Ok(json!(phone.dur * 0.8))
         }
         "ipaSyllable" => {
             let body: BodyMix = arg::<Option<BodyMix>>(req, "body")?.unwrap_or_default();

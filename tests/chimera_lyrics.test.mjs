@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { lyricsToSyllables } from "../src/chimera/lyrics.mjs";
+import { createSinger } from "../src/chimera/worker.mjs";
+
+const wasm = new URL("../src/chimera/wrapper/target/wasm32-unknown-unknown/release/chimera_sing.wasm", import.meta.url);
+const api = await createSinger(readFileSync(wasm));
+
+function line(words, dur = 0.5) {
+  return words.map((text, i) => ({
+    t: 0.4 + i * dur, dur, midi: 65, lyric: text ? { text, syllabic: "single" } : null,
+  }));
+}
+
+test("German word-final R after long i opens into a vowel before a consonant", () => {
+  const notes = line(["Wir", "sind", "mir", "zu", "dir", "sei", "ihr", "seid", "vier", "Mann"]);
+  const { words, warnings } = lyricsToSyllables(notes, "de", api);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(words.filter((_, i) => i % 2 === 0).map(w => w.ipa), ["viɐ", "miɐ", "diɐ", "ʔiɐ", "fiɐ"]);
+});
+
+test("leave breaks, held notes, vowel onsets and other R contexts alone", () => {
+  const notes = line(["Wir", "sind", "wir,", "sind", "wir", null, "sind", "wir", "am", "Tor", "wird", "frei", "mir"]);
+  notes[0].dur -= 0.1;
+  const { syls } = lyricsToSyllables(notes, "de", api);
+  for (const i of [0, 2, 4, 7, 9, 10, 12]) assert.equal(syls[i].coda[0].ipa, "ʁ");
+  assert.equal(syls[11].onset[1].ipa, "ʁ");
+  const ipa = lyricsToSyllables(line(["viʁ", "da"]), "ipa", api);
+  assert.equal(ipa.syls[0].coda[0].ipa, "ʁ");
+});
+
+test("the planner keeps the original R slot even when a short note squeezes it", () => {
+  for (const female of [0, 1]) {
+    const body = { female, child: 0 };
+    for (const dur of [0.5, 0.12]) {
+      const notes = line(["Wir", "sind"], dur);
+      const { syls } = lyricsToSyllables(notes, "de", api, body);
+      const song = { body, notes: notes.map((n, i) => ({ ...n, syl: syls[i] })) };
+      const trial = api.call("prepare", { song });
+      syls[0].coda = [{ ipa: "ʁ" }];
+      const original = api.call("prepare", { song });
+      assert.equal(trial.segments[2].ipa, "ɐ");
+      assert.equal(original.segments[2].ipa, "ʁ");
+      const timing = plan => plan.segments.map(({ t0, t1 }) => [t0, t1]);
+      assert.deepEqual(timing(trial), timing(original));
+      assert.equal(trial.samples, original.samples);
+    }
+  }
+});

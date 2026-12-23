@@ -30,14 +30,13 @@ async function main() {
   const { projection, controls, limit } = JSON.parse(readFileSync(0, "utf8"));
   const { body, vibrato, articHold, articOffsets, ...source } = controls;
   const { notes, language } = projection;
-  const { syls, warnings, breathAfter } = lyricsToSyllables(notes, language, api, body);
+  const { syls, warnings } = lyricsToSyllables(notes, language, api, body);
   if (warnings.length) throw Error(warnings.slice(0, 3).join(" / "));
   const song = {
     sampleRate: 48000, body, vibrato, source, articHold, articOffsets, tail: 0.6,
     notes: notes.map(({ t, dur, midi }, i) => {
       const syl = syls[i];
       if (!syl || !syl.nucleus) throw Error("Missing lyric nucleus");
-      syl.phraseEnd = !notes[i+1] || notes[i+1].t > t+dur+0.001 || breathAfter.has(i);
       return { t: t+0.4, dur, midi, syl };
     }),
   };
@@ -55,5 +54,7 @@ async function main() {
   }
   return { render_frames: plan.samples };
 }
-try { process.stdout.write(JSON.stringify(await main())); }
-catch (error) { process.stdout.write(JSON.stringify({error:String(error.message).slice(0,400)})); }
+if (import.meta.main) {
+  try { process.stdout.write(JSON.stringify(await main())); }
+  catch (error) { process.stdout.write(JSON.stringify({error:String(error.message).slice(0,400)})); }
+}

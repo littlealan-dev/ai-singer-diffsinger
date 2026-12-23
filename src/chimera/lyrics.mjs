@@ -114,6 +114,22 @@ const DE_LONG_MONO_SHORT = new Set(["das", "des", "es", "mit", "im", "in", "ist"
 const DE_LONG_WORDS = new Set(["hoch", "nach", "buch", "tuch"]);
 const DE_PREFIX = /^(be|ge|er|ver|zer|ent|emp|miss)/;
 const DE_VOWEL = { a: ["a", "a"], e: ["e", "ɛ"], i: ["i", "ɪ"], o: ["o", "ɔ"], u: ["u", "ʊ"], ä: ["ɛ", "ɛ"], ö: ["ø", "œ"], ü: ["y", "y"], y: ["y", "y"] }; // [long, short]; ʏ has no sound in the engine yet → y
+
+// In "wir betreten", release the long [i] into unstressed [ɐ] on the same note.
+// Keep the R's timing budget so the native planner can still squeeze short notes.
+function vocalizeGermanFinalR(syls, api, body) {
+  let duration;
+  for (let i = 0; i + 1 < syls.length; i++) {
+    const s = syls[i], next = syls[i + 1];
+    if (!s.wordEnd || s.phraseEnd || s.nucleus.ipa !== "i") continue;
+    if (s.coda.length !== 1 || s.coda[0].ipa !== "ʁ") continue;
+    if (next.melisma || !next.onset.length || next.onset[0].ipa === "ʔ") continue;
+    duration ??= api.call("sungCodaDuration", { ipa: "ʁ", body });
+    if (!Number.isFinite(duration) || duration <= 0) throw Error("Missing sung R duration in CHIMERA wrapper");
+    s.coda[0] = seg("ɐ", { dur: duration });
+  }
+}
+
 function g2pGerman(word, pieceStarts) {
   const w = word;
   const out = [];
@@ -1159,7 +1175,12 @@ export function lyricsToSyllables(notes, lang, api, body) {
     });
     report.push({ measure: w.measure, text: jyutping ? `${label} (${jyutping})` : label, ws }); // IPA written at the end: French liaison moves consonants between words
   }
-  for (let i = 0; i < syls.length; i++) if (!syls[i]) syls[i] = ah();
+  // Resolve breaks before applying pronunciation rules that span two words.
+  notes.forEach(({ t, dur }, i) => {
+    syls[i] ??= ah();
+    syls[i].phraseEnd = !notes[i + 1] || notes[i + 1].t > t + dur + 0.001 || breathAfter.has(i);
+  });
+  if (lang === "de") vocalizeGermanFinalR(syls, api, body);
   const cons = (x) => x.ipa + (x.aspirated ? "ʰ" : "");
   const ipaOf = (s) => (s.melisma ? "~" : [...s.onset.map(cons), s.nucleus.ipa + (s.nucleus.nasalized ? "\u0303" : ""), ...s.coda.map(cons)].join(""));
   const wordIpa = report.map(({ measure, text, ws }) => ({ measure, text, ipa: ws.map(ipaOf).join(".") }));
