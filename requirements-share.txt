@@ -8,3 +8,5 @@ Pillow>=11.0.0
 # 6.5.0 dropped the Leipzig.css that score_thumbnail.py reads its fonts from.
 verovio==6.4.1
 resvg-py>=0.5.0,<0.6
+fonttools>=4.61.0
+brotli>=1.2.0
