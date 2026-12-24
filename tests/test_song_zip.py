@@ -14,6 +14,7 @@ import soundfile
 from google.cloud import firestore
 
 from src.backend import credits, main, sing_all_package as package, song_zip, songs
+from src.backend.reverb import ReverbSetting
 from src.backend.sing_all_mix import FULL_INSTRUMENTS_DB, Stem, balanced_mix
 
 
@@ -27,7 +28,9 @@ class Workspace:
             id=self.sid, user_id=self.uid, song=lambda: {"title": "Practice"},
             title="Practice", song_info={}, score_id="score", current_score_version=3,
             files={}, score_summary={})
-        self.player = {"scoreId": "score", "vocals": [], "repeats": False}
+        # Dry, as these tests reuse a Sing All's own mixes; test_song_zip_reverb.py has the rooms.
+        self.player = {"scoreId": "score", "vocals": [], "repeats": False,
+                       "reverb": ReverbSetting(space="off").stored()}
         self.jobs = {}
         self.dispatched = []
         self.settings = SimpleNamespace(

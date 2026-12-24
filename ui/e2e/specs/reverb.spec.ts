@@ -271,8 +271,7 @@ async function openSong(page: Page, song: string) {
 }
 
 test("one setting for each Song: rooms, the amount, Off and 0% come back after a reload", async ({ page }, info) => {
-  const backend = await mockBackend(page, { one: null, two: { ...OFF } });
-  backend.settings().one = { ...OFF }; // As the backend reads a Song from before rooms.
+  const backend = await mockBackend(page, { one: { ...OFF }, two: { ...OFF } });
   await signInAsE2EUser(page, info.testId);
   await openSong(page, "one");
 
@@ -314,6 +313,44 @@ test("one setting for each Song: rooms, the amount, Off and 0% come back after a
   await expect(trigger(page)).toContainText("Off");
   expect(backend.settings().two).toEqual(OFF);
   expect(backend.jobRequests()).toEqual([]);
+});
+
+test("whoever finished the tour before rooms sees one tip on the Reverb control, once", async ({ page }, info) => {
+  await mockBackend(page, { one: { ...OFF, space: "studio" } });
+  await page.addInitScript(() => {
+    for (const tour of ["sightsinger.feature-tour-done", "sightsinger.sing-all-tour-done"]) {
+      if (!localStorage.getItem(tour)) localStorage.setItem(tour, "true");
+    }
+  });
+  // Before the latest release announcement, which the tour would wait for.
+  await page.clock.setFixedTime(new Date("2026-08-01T12:00:00Z"));
+  await signInAsE2EUser(page, info.testId, { featureTour: true });
+  await page.waitForTimeout(500);
+  const tip = page.getByTestId("feature-tour");
+  await expect(tip).toHaveCount(0); // No score, so no Reverb control yet.
+
+  await openSong(page, "one");
+  await expect(tip.locator(".feature-tour-title")).toHaveText("Reverb");
+  await expect(tip.locator(".feature-tour-body")).toContainText("Songs start in Studio at 30%.");
+  await expect(control(page)).toHaveClass(/feature-tour-target/);
+  await expect(trigger(page)).toContainText("Studio");
+  await expect(amount(page)).toHaveValue("30");
+  // The tip stays right under the control, also when the toolbar above it changes height.
+  const gap = async () => {
+    const [target, bubble] = [await control(page).boundingBox(), await tip.boundingBox()];
+    return Math.round(bubble!.y - target!.y - target!.height);
+  };
+  await expect.poll(gap).toBe(12);
+  await page.addStyleTag({ content: ".score-header { padding-bottom: 40px; }" });
+  await expect.poll(gap).toBe(12);
+  await page.screenshot({ path: info.outputPath("reverb-tip.png") });
+  await tip.getByRole("button", { name: "Done" }).click();
+  await expect(tip).toHaveCount(0);
+
+  await openSong(page, "one");
+  await expect(control(page)).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(tip).toHaveCount(0);
 });
 
 test("a backend without rooms shows no Reverb control and saves no room", async ({ page }, info) => {

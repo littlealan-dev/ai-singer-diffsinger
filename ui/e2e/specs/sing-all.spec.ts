@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { firebaseIdToken, signInAsE2EUser } from "../auth";
+import { ALL_TIPS_SEEN, firebaseIdToken, signInAsE2EUser } from "../auth";
 
 // The Sing All card, on a mocked backend that answers as the API contracts in
 // docs/specs/sing-all-core-step3-spec.md and sing-all-mixes-step4-spec.md say: the chat
@@ -348,7 +348,8 @@ test("the contextual Sing All tips appear on the card and the finished score too
   await zip.scrollIntoViewIfNeeded();
   await expect(tour.locator(".feature-tour-title")).toHaveText("Download zip");
   await expect(zip).toHaveClass(/feature-tour-target/);
-  await tour.getByRole("button", { name: "Done" }).click();
+  // The Reverb tip is still to come, and this backend has no rooms, so nothing follows.
+  await tour.getByRole("button", { name: "Next" }).click();
   await expect(tour).toHaveCount(0);
 });
 
@@ -868,10 +869,10 @@ test("signed out, the job link signs in first and then opens the Song", async ({
   const backend = await mockBackend(page);
   historyWithJobThenChat(backend);
   backend.setJob(endedJob(), { active: false });
-  await page.addInitScript(() => {
+  await page.addInitScript((seen) => {
     localStorage.setItem("sightsinger.feature-tour-done", "true");
-    localStorage.setItem("sightsinger.sing-all-tour-done", "true");
-  });
+    localStorage.setItem("sightsinger.sing-all-tour-done", seen);
+  }, ALL_TIPS_SEEN);
   await page.goto("/jobs/job-1");
   await expect(page.getByText("Sign in to open this song.")).toBeVisible();
   await page.evaluate(async () => {

@@ -11,6 +11,7 @@ import pytest
 from src.backend import app_help, orchestrator as orchestrator_module, synthesis_pricing
 from src.backend.llm_prompt import ToolCall, build_prompt_bundle
 from src.backend.orchestrator import DEFAULT_LLM_TOOL_ALLOWLIST, TOOL_RESULT_PREFIX
+from src.backend.reverb import DEFAULT_REVERB
 from src.mcp.tools import list_tools
 from tests.test_backend_api import _create_session, _upload_score, client  # noqa: F401 - pytest fixture
 
@@ -44,6 +45,11 @@ def test_the_help_names_only_controls_that_exist_in_the_ui():
     assert 'accept=".musicxml,.xml,.mxl"' in ui
     assert "BROWSER_MIX_BOUNCE_MAX_DURATION_SECONDS = 5 * 60" in ui
     assert 'BROWSER_MIX_RECORDING_MIME_TYPE = "audio/wav"' in ui
+
+
+def test_the_reverb_help_states_the_default_the_app_uses():
+    name = {"studio": "Studio"}[DEFAULT_REVERB.space]
+    assert f'"{name}" at {DEFAULT_REVERB.amount_percent}%' in app_help.APP_HELP["reverb"]
 
 
 def test_credit_rates_come_from_the_pricing_code(monkeypatch):

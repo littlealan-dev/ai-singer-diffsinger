@@ -1,5 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
+/** What the browser stores once every tip of the Sing All tour has been seen. */
+export const ALL_TIPS_SEEN = JSON.stringify([
+  "my-songs", "share-song", "sing-all", "sing-all-customise", "sing-all-action", "sing-all-zip", "reverb",
+]);
+
 export async function signInAsE2EUser(
   page: Page,
   testId: string,
@@ -7,10 +12,10 @@ export async function signInAsE2EUser(
 ): Promise<void> {
   if (!featureTour) {
     // The one-time feature tour covers controls that other tests click.
-    await page.addInitScript(() => {
+    await page.addInitScript((seen) => {
       localStorage.setItem("sightsinger.feature-tour-done", "true");
-      localStorage.setItem("sightsinger.sing-all-tour-done", "true");
-    });
+      localStorage.setItem("sightsinger.sing-all-tour-done", seen);
+    }, ALL_TIPS_SEEN);
   }
   const uid = `e2e-${testId.replace(/[^a-z0-9-]/gi, "-")}`;
   const email = `${uid}@example.test`;

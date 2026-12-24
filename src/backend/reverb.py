@@ -33,6 +33,8 @@ class ReverbSetting(BaseModel):
 
 
 DRY = ReverbSetting()
+# The app's default: a Song has this until its owner chooses something else, Off included.
+DEFAULT_REVERB = ReverbSetting(space="studio")
 
 
 class ReverbChange(BaseModel):
@@ -48,20 +50,20 @@ class ReverbChange(BaseModel):
 
 
 def from_stored(value: Any) -> ReverbSetting:
-    """A saved setting. A Song from before rooms, or a value no longer supported, is Off."""
+    """A saved setting, or the default for a Song with none or with one no longer supported."""
     if not isinstance(value, dict):
-        return ReverbSetting()
+        return DEFAULT_REVERB
     try:
         return ReverbSetting(space=value.get("space"), amount_percent=value.get("amountPercent"),
                              preset_version=value.get("presetVersion"))
     except ValidationError:
-        return ReverbSetting()
+        return DEFAULT_REVERB
 
 
 def of_player(player: Optional[Dict[str, Any]], score_id: Optional[str]) -> ReverbSetting:
     """The setting for the open score; another score's setting does not carry over."""
     if not player or player.get("scoreId") != score_id:
-        return ReverbSetting()
+        return DEFAULT_REVERB
     return from_stored(player.get("reverb"))
 
 

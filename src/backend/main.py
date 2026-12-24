@@ -78,7 +78,7 @@ from src.backend.share_serving import (
     song_thumbnail_version as _song_thumbnail_version,
     stream_storage_audio as _stream_storage_audio,
 )
-from src.backend.reverb import DRY, ReverbSetting, of_player
+from src.backend.reverb import DEFAULT_REVERB, DRY, ReverbSetting, of_player
 from src.backend.reverb_audio import ROOM_UNAVAILABLE, RoomUnavailableError, require_room
 from src.backend.score_thumbnail import load_thumbnail
 from src.backend.sing_all import (
@@ -1456,7 +1456,7 @@ def create_app() -> FastAPI:
             # successful synthesis request, not while parsing an upload.
             "performance_midi": None,
             "solfege_settings": _default_solfege_settings_response(),
-            "reverb": DRY.model_dump() if settings.reverb_enabled else None,
+            "reverb": DEFAULT_REVERB.model_dump() if settings.reverb_enabled else None,
             "song": _upload_song_block(await _get_session_or_404(sessions, session_id, user_id)),
         }
 
