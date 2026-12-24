@@ -1902,6 +1902,7 @@ def test_synthesis_lease_heartbeat_records_user_stop_without_cancelling_worker(c
 @pytest.mark.parametrize("stop_wins", [True, False])
 def test_export_mix_stop_point_controls_upload_and_settlement(client, monkeypatch, tmp_path, stop_wins):
     from src.backend.main import _run_export_mix_job
+    from src.backend.reverb import DRY
 
     test_client, app = client
     session_id = _create_session(test_client)
@@ -1919,7 +1920,8 @@ def test_export_mix_stop_point_controls_upload_and_settlement(client, monkeypatc
     async def source_path(**kwargs):
         return tmp_path / "source.wav"
 
-    def render(_sources, output_path, *, progress_callback):
+    def render(_sources, output_path, *, progress_callback, reverb):
+        assert reverb == DRY
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(b"synthetic wav")
         return {"duration_seconds": 1.0}
@@ -1954,6 +1956,7 @@ def test_export_mix_stop_point_controls_upload_and_settlement(client, monkeypatc
         job_store=app.state.job_store, session_id=session_id, user_id="test-user",
         job_id=job_id,
         tracks=[ExportMixTrackRequest(job_id="synthetic-source", part_id="P1")],
+        reverb=DRY,
         billable_duration_seconds=1.0,
     ))
     job = app.state.job_store.get_job(job_id)

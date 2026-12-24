@@ -15,6 +15,7 @@ env/prod.env
 
 # Media & Models (keep assets folder, but ignore large standalone files elsewhere)
 *.wav
+!src/backend/reverb_rooms/**/*.wav
 *.mp3
 *.flac
 *.ogg

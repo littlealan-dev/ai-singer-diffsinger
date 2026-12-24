@@ -78,6 +78,8 @@ from src.backend.share_serving import (
     song_thumbnail_version as _song_thumbnail_version,
     stream_storage_audio as _stream_storage_audio,
 )
+from src.backend.reverb import DRY, ReverbSetting, of_player
+from src.backend.reverb_audio import ROOM_UNAVAILABLE, RoomUnavailableError, require_room
 from src.backend.score_thumbnail import load_thumbnail
 from src.backend.sing_all import (
     ACTIVE_JOB_STATUSES, ENDED_ITEM_STATUSES, available_balance_from_user, build_items, choices_hash, mark_voice_ranges,
@@ -932,6 +934,8 @@ def create_app() -> FastAPI:
                 "audio_url": signed["audio_url"],
                 "progress_url": _job_progress_url(session_id, job_id),
             })
+        if not request.app.state.settings.reverb_enabled:
+            player_payload["reverb"] = None
         return player_payload, tracks
 
     @app.get("/songs/{session_id}/player")
@@ -1027,7 +1031,7 @@ def create_app() -> FastAPI:
             return JSONResponse(status_code=status, content=quote)
         code = quote.get("code")
         if code:
-            message_key = ("song_zip.not_enough_credits" if code == "not_enough_credits"
+            message_key = (f"song_zip.{code}" if code in {"not_enough_credits", "room_unavailable"}
                            else "song_zip.reservation_failed")
             return _song_error(409, code, message_key)
         code = quote["blocked"]
@@ -1452,6 +1456,7 @@ def create_app() -> FastAPI:
             # successful synthesis request, not while parsing an upload.
             "performance_midi": None,
             "solfege_settings": _default_solfege_settings_response(),
+            "reverb": DRY.model_dump() if settings.reverb_enabled else None,
             "song": _upload_song_block(await _get_session_or_404(sessions, session_id, user_id)),
         }
 
@@ -2274,7 +2279,12 @@ def create_app() -> FastAPI:
         job_store: JobStore = request.app.state.job_store
         user_id, user_email = await _get_user_context_or_401(request)
         await _get_session_or_404(sessions, session_id, user_id)
-        if _is_noop_single_track_export(payload.tracks):
+        # The room as saved now; a later change is for the next export.
+        reverb = DRY
+        if settings.reverb_enabled:
+            state = await sessions.get_session(session_id, user_id)
+            reverb = of_player(await sessions.get_player(session_id, user_id), state.score_id)
+        if _is_noop_single_track_export(payload.tracks) and not reverb.active:
             raise HTTPException(
                 status_code=409,
                 detail={
@@ -2283,6 +2293,13 @@ def create_app() -> FastAPI:
                 },
             )
         selected_tracks = _select_export_mix_tracks(payload.tracks)
+        try:
+            await asyncio.to_thread(require_room, reverb)
+        except RoomUnavailableError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail={"code": ROOM_UNAVAILABLE, "message": backend_message("export_mix.room_unavailable")},
+            ) from exc
         job_id = uuid.uuid4().hex
         billing_context = await _build_export_mix_billing_context(
             settings=settings,
@@ -2367,6 +2384,7 @@ def create_app() -> FastAPI:
                     "format": payload.format,
                     "trackCount": len(selected_tracks),
                     "tracks": billing_context["source_tracks"],
+                    **({"reverb": reverb.stored()} if reverb.active else {}),
                 },
             )
         except Exception as exc:
@@ -2387,6 +2405,7 @@ def create_app() -> FastAPI:
                 user_id=user_id,
                 job_id=job_id,
                 tracks=selected_tracks,
+                reverb=reverb,
                 billable_duration_seconds=billing_context["billable_duration_seconds"],
                 source_tracks=billing_context["source_tracks"],
             )
@@ -3071,6 +3090,7 @@ async def _run_export_mix_job(
     user_id: str,
     job_id: str,
     tracks: list[ExportMixTrackRequest],
+    reverb: ReverbSetting,
     billable_duration_seconds: float,
     source_tracks: list[dict[str, Any]] | None = None,
 ) -> None:
@@ -3176,6 +3196,7 @@ async def _run_export_mix_job(
             render_mix_to_wav,
             sources,
             output_path,
+            reverb=reverb,
             progress_callback=_report_render_progress,
         )
         if not await asyncio.to_thread(job_store.pass_stop_point, job_id):

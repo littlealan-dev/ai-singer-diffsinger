@@ -9,6 +9,15 @@ and a volume slider, so one part can be made louder or softer than another. Inst
 have a sound selector to change the instrument, and the "Instrumental Level" slider sets all
 instruments together. Each sung take has a download button for its own audio.
 
+## reverb
+"Reverb" in the score player, after the Stop button, puts the whole mix in a room: "Studio",
+"Concert hall", "Church" or "Cathedral". "Off" is the dry sound. The knob beside it sets how much of the room is
+heard, from 0 to 100%: turn the ring, drag up or down, or use the arrow keys. It works on everything
+that plays together, not on one part. The song keeps its room and amount, and the Share page plays
+with it. "Download mix (real-time)" and the mixes in "Download zip" have the room; single tracks stay
+dry. Changing the room is free and nothing is sung again, but the zip has to make its mixes again for
+a new room or amount, at the usual credits. You can also ask in the chat, for example for church at 40%.
+
 ## download_mix
 "Download mix (real-time)" in the score player saves what the player plays, with the current Mute,
 Solo and volume settings, as one WAV file. It plays the song through in real time, so keep the tab

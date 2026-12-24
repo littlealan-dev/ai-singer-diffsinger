@@ -28,6 +28,8 @@ from src.backend.firebase_app import get_firestore_client
 from src.backend.instrumental_midi_files import (
     INSTRUMENTAL_MIDI_STORAGE_PATH_KEYS, instrumental_midi_storage_prefix,
 )
+from src.backend.reverb import DRY, ReverbSetting, from_stored, of_player
+from src.backend.reverb_audio import ROOM_UNAVAILABLE, RoomUnavailableError, require_room
 from src.backend.sing_all import ACTIVE_JOB_STATUSES
 from src.backend.sing_all_mix import PlannedMix, Stem, TakeRef, TrackSound, plan_mixes
 from src.backend.synthesis_pricing import MIX_CREDITS_PER_FILE
@@ -214,6 +216,8 @@ def _plan(db, state, orchestrator, manifest: dict, sources: dict[str, package.Pa
             "source_job_ids": ids, "midi_sha256": manifest["midi_sha256"],
             "sounds": manifest["sounds"], "soundfont": manifest["soundfont"],
             "instruments_db": package._mix_level(plan.kind),
+            # A dry mix has no such entry, so it keeps the identity it had before rooms.
+            **({"reverb": manifest["reverb"]} if "reverb" in manifest else {}),
         }).encode())
         identities.append((plan, ids, identity))
     index = _mix_index(db, state.id)
@@ -224,7 +228,8 @@ def _plan(db, state, orchestrator, manifest: dict, sources: dict[str, package.Pa
     for plan, ids, identity in identities:
         path = (existing.get(identity) or {}).get("path")
         if path != f"{base}/mixes/{identity}.mp3":
-            path = _legacy_path(plan, ids, legacy, orchestrator)
+            # A Sing All package's own mixes are all dry.
+            path = None if "reverb" in manifest else _legacy_path(plan, ids, legacy, orchestrator)
         result.append(Mix(plan, ids, identity, path))
     return result
 
@@ -245,8 +250,8 @@ def _source_tracks(tracks: list[tuple[dict, dict]], mode: str) -> dict[tuple[str
             if mode == "both" or (track.get("mode") or "lyrics") == mode}
 
 
-async def _build_inputs(db, state, repeats: bool, source_tracks: dict, recipe_job: dict, parents: list[dict],
-                        orchestrator) -> Build:
+async def _build_inputs(db, state, repeats: bool, reverb: ReverbSetting, source_tracks: dict, recipe_job: dict,
+                        parents: list[dict], orchestrator) -> Build:
     modes = {mode for mode, _ in source_tracks}
     recipe = {"mode": "both" if modes == {"lyrics", "solfege"} else next(iter(modes)),
               "mixes": "all"}
@@ -271,6 +276,8 @@ async def _build_inputs(db, state, repeats: bool, source_tracks: dict, recipe_jo
         "soundfont": Path(orchestrator._settings.sing_all_soundfont_path).name,
         "readme_sha256": _hash(readme),
     }
+    if reverb.active:
+        manifest["reverb"] = reverb.stored()
     legacy = [job for job in parents if _package_state(job) == "done"
               and job.get("finalScoreVersion") == state.current_score_version
               and job.get("scoreId") == state.score_id
@@ -305,8 +312,10 @@ async def _prepare(session_id: str, uid: str, orchestrator) -> tuple[str | None,
     source_tracks = _source_tracks(eligible, "both")
     if not source_tracks:
         return "no_takes", None
+    # With rooms turned off the saved choice stays, and every mix is the dry one.
+    reverb = of_player(player, state.score_id) if orchestrator._settings.reverb_enabled else DRY
     return None, await _build_inputs(
-        db, state, bool(player.get("repeats")), source_tracks, recipe_job, parents, orchestrator)
+        db, state, bool(player.get("repeats")), reverb, source_tracks, recipe_job, parents, orchestrator)
 
 
 def _summary(blocked: str | None, export_id: str | None, build: Build | None,
@@ -465,7 +474,8 @@ def _shortcut(build: Build, orchestrator) -> tuple[str, list[dict]] | None:
     if sorted(parent_ids) != sorted(build.takes) or build.mixes_to_make:
         return None
     manifest = json.loads(build.manifest)
-    if (bool(choices.get("repeats")) != manifest["repeats"]
+    if ("reverb" in manifest
+            or bool(choices.get("repeats")) != manifest["repeats"]
             or recipe.get("scoreId") != manifest["score_id"]
             or recipe.get("finalScoreVersion") != build.score_version):
         return None
@@ -501,6 +511,11 @@ async def start_or_join(session_id: str, uid: str, manifest_hash: str, credits: 
         return 409, current
     if current["state"] in {"ready", "building"}:
         return 200, current
+    if build.mixes_to_make:
+        try:
+            await asyncio.to_thread(require_room, _frozen_reverb(json.loads(build.manifest)))
+        except RoomUnavailableError:
+            return 409, {"code": ROOM_UNAVAILABLE}
     db = get_firestore_client()
     export_id = current["export_id"]
     ref = _export_ref(db, export_id)
@@ -603,6 +618,11 @@ async def _upload(path: Path, key: str, content_type: str, settings) -> None:
         await asyncio.to_thread(copy)
 
 
+def _frozen_reverb(manifest: dict) -> ReverbSetting:
+    """The room the user confirmed with the quote, whatever the player says by now."""
+    return from_stored(manifest.get("reverb"))
+
+
 async def _worker_inputs(db, record: dict, orchestrator) -> tuple[Build, dict]:
     uid, sid = record["uid"], record["sessionId"]
     manifest = json.loads(record["manifest"])
@@ -629,7 +649,8 @@ async def _worker_inputs(db, record: dict, orchestrator) -> tuple[Build, dict]:
     recipe_job = next((job for job in parents if _package_state(job) == "done"), None)
     if not recipe_job:
         raise ValueError("no_package")
-    build = await _build_inputs(db, state, manifest["repeats"], tracks, recipe_job, parents, orchestrator)
+    build = await _build_inputs(db, state, manifest["repeats"], _frozen_reverb(manifest), tracks,
+                                recipe_job, parents, orchestrator)
     if build.hash != record["manifestHash"] or build.mixes_to_make > record["mixesToMake"]:
         raise ValueError("quote_changed")
     return build, jobs
@@ -669,6 +690,7 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
     outputs = []
     try:
         build, jobs = await _worker_inputs(db, record, orchestrator)
+        reverb = _frozen_reverb(json.loads(build.manifest))
         uid, sid = record["uid"], record["sessionId"]
         base = _exports_dir(orchestrator, sid, uid)
         with tempfile.TemporaryDirectory(prefix="song-zip-") as temporary:
@@ -710,7 +732,7 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
                         audio, source_rate = vocals[source_id]
                         data = await asyncio.to_thread(package._resample, audio, source_rate, rate)
                         selected.append(Stem(build.takes[source_id].name, data))
-                    await package._write_mix(mix.plan, selected, accompaniment[rate], rate, path)
+                    await package._write_mix(mix.plan, selected, accompaniment[rate], rate, path, reverb)
                 if not await heartbeat():
                     return
                 mix_files.append((mix.plan, path))
@@ -732,7 +754,8 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
                                 {"state": "ready", "zipPath": zip_key, "files": files, "mixes": outputs},
                                 indexes)
     except Exception as exc:
-        known_errors = {"missing_wav", "missing_midi", "song_not_found", "no_package", "quote_changed"}
+        known_errors = {"missing_wav", "missing_midi", "song_not_found", "no_package", "quote_changed",
+                        ROOM_UNAVAILABLE}
         error = str(exc) if isinstance(exc, ValueError) and str(exc) in known_errors else "build_failed"
         _LOGGER.warning("Song ZIP build failed (%s, %s).", error, type(exc).__name__)
         await asyncio.to_thread(_finish, db, ref, record, {"state": "failed", "error": error})

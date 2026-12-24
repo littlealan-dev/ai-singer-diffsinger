@@ -12,6 +12,9 @@ import mido
 import numpy as np
 import pyloudnorm as pyln
 
+from src.backend.reverb import DRY, ReverbSetting
+from src.backend.reverb_audio import apply_room
+
 
 VOCAL_REF_LUFS = -23.0
 FULL_INSTRUMENTS_DB = -6.0
@@ -110,9 +113,9 @@ def _peak_db(audio: np.ndarray) -> float:
 
 def balanced_mix(
     vocals: list[Stem], instruments: np.ndarray | None,
-    instruments_db: float, sample_rate: int,
+    instruments_db: float, sample_rate: int, reverb: ReverbSetting = DRY,
 ) -> tuple[np.ndarray, dict]:
-    """Balance stems, bring the mix toward the target, and limit its peaks."""
+    """Balance stems, add the room, bring the mix toward the target, and limit its peaks."""
     if sample_rate <= 0:
         raise ValueError("sample_rate must be positive.")
     vocal_data = [_stereo(stem.audio) for stem in vocals]
@@ -152,6 +155,7 @@ def balanced_mix(
         if gain_db is not None:
             mix += padded * np.float32(10 ** (gain_db / 20))
 
+    mix = apply_room(mix, sample_rate, reverb)
     measured_mix = lufs(mix, sample_rate)
     limiting_db = 0.0
     if measured_mix is not None:

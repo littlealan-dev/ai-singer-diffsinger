@@ -850,6 +850,11 @@ body.legal-active #root {
   margin: 0;
 }
 
+/* The score bar follows the width of its own panel, which the chat beside it changes. */
+.score-header {
+  container: score-bar / inline-size;
+}
+
 .score-header .score-controls {
   width: 100%;
 }
@@ -882,6 +887,7 @@ body.legal-active #root {
 
 .score-subtitles {
   grid-area: subtitles;
+  flex: 0 0 100%;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -916,11 +922,38 @@ body.legal-active #root {
 
 .score-player-seek-host {
   grid-area: seek;
+  flex: 0 0 100%;
   min-width: 0;
 }
 
 .score-player-seek-host:empty {
   display: none;
+}
+
+/* Where the button groups don't fit in one row, they wrap: the labels go on top and the seek
+   bar at the bottom. With Download Zip that happens sooner. */
+@container score-bar (max-width: 760px) {
+  .score-controls:has(.score-zoom-group > .selection-send) {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .score-controls:has(.score-zoom-group > .selection-send) .score-subtitles {
+    flex-flow: row wrap;
+    gap: 4px 18px;
+  }
+}
+
+@container score-bar (max-width: 600px) {
+  .score-controls {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .score-controls .score-subtitles {
+    flex-flow: row wrap;
+    gap: 4px 18px;
+  }
 }
 
 .score-player-seek {
@@ -3165,22 +3198,6 @@ img.voice-picker-option-avatar {
 }
 
 @media (max-width: 600px) {
-  /* A phone is too narrow for the labels and three button groups in one row:
-     the labels go on top, then zoom and transport, then the actions. */
-  .score-controls {
-    grid-template-columns: max-content minmax(0, 1fr);
-    grid-template-areas:
-      "subtitles subtitles"
-      "zoom transport"
-      "actions actions"
-      "seek seek";
-  }
-
-  .score-controls .score-player-transport,
-  .score-controls .score-action-controls {
-    justify-self: start;
-  }
-
   .feedback-radar {
     max-width: 300px;
     width: 100%;
@@ -3339,6 +3356,7 @@ img.voice-picker-option-avatar {
 }
 
 .score-tracks-panel {
+  container: score-tracks / inline-size;
   flex: 1;
   min-height: 0;
   padding: 10px 12px;
@@ -3366,8 +3384,10 @@ img.voice-picker-option-avatar {
 
 .score-tracks-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 8px 3px;
   padding: 2px 4px 6px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
@@ -3379,6 +3399,7 @@ img.voice-picker-option-avatar {
 }
 
 .score-tracks-header-title {
+  margin-right: auto;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -3881,6 +3902,283 @@ img.voice-picker-option-avatar {
     flex: 0 0 auto;
     max-height: 200px;
   }
+}
+
+/* Reverb: the room and the knob, in the header of Tracks & Stems. A row of its own below the
+   title, or beside it where the panel is wide enough. */
+.reverb-control {
+  position: relative;
+  order: 1;
+  flex: 1 0 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: stretch;
+  box-sizing: border-box;
+  height: 40px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.reverb-control.active,
+.reverb-control.open {
+  border-color: rgba(185, 151, 253, 0.5);
+  background: rgba(183, 125, 255, 0.09);
+}
+
+.reverb-room {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px 0 11px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.reverb-room > span {
+  min-width: 0;
+}
+
+.reverb-room small,
+.reverb-room strong {
+  display: block;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.reverb-room small {
+  color: rgba(220, 210, 255, 0.75);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.reverb-room strong {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.reverb-room svg {
+  flex: 0 0 auto;
+  color: #cbb5ff;
+}
+
+.reverb-room:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.reverb-room:focus-visible {
+  outline: 2px solid #c4a8ff;
+  outline-offset: 1px;
+}
+
+.reverb-rooms {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 8px);
+  right: 0;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 196px;
+  padding: 5px;
+  border: 1px solid rgba(185, 151, 253, 0.32);
+  border-radius: 14px;
+  background: #1b2030;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.5);
+}
+
+.reverb-rooms:focus {
+  outline: none;
+}
+
+.reverb-option {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 16px;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 8px 0 5px;
+  border-radius: 9px;
+  color: #dcd9e8;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.reverb-option:hover,
+.reverb-option.pointed {
+  background: rgba(183, 125, 255, 0.14);
+  color: #fff;
+}
+
+.reverb-option.pointed {
+  outline: 2px solid #c4a8ff;
+  outline-offset: -2px;
+}
+
+.reverb-option[aria-selected="true"] {
+  color: #fff;
+  font-weight: 700;
+}
+
+.reverb-thumbnail {
+  display: block;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.reverb-art {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.reverb-check {
+  color: #cbb5ff;
+  visibility: hidden;
+}
+
+.reverb-option[aria-selected="true"] .reverb-check {
+  visibility: visible;
+}
+
+.reverb-knob {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.reverb-knob:active {
+  cursor: grabbing;
+}
+
+.reverb-knob.disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+/* The range input is what the keyboard and screen readers use; the pointer uses the dial. */
+.reverb-knob input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.reverb-knob svg {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.reverb-knob input:focus-visible + svg {
+  outline: 2px solid #c4a8ff;
+}
+
+.reverb-knob-face {
+  stroke: rgba(255, 255, 255, 0.18);
+}
+
+.reverb-knob-track,
+.reverb-knob-level,
+.reverb-knob-needle {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 2.4;
+}
+
+.reverb-knob-track {
+  stroke: rgba(255, 255, 255, 0.16);
+}
+
+.reverb-knob-level {
+  stroke: #b48cff;
+}
+
+.reverb-knob-needle {
+  stroke: #fff;
+  stroke-width: 2;
+}
+
+.reverb-amount {
+  position: absolute;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  pointer-events: none;
+}
+
+.reverb-amount.full {
+  font-size: 9px;
+}
+
+@container score-tracks (min-width: 440px) {
+  .score-tracks-header {
+    column-gap: 10px;
+  }
+
+  .reverb-control {
+    order: 0;
+    flex: 0 0 156px;
+  }
+
+  .score-tracks-header-actions {
+    order: 1;
+  }
+}
+
+/* The room list can reach past the panel, over the score below it. */
+.score-tracks-sidebar:has(.reverb-control.open) {
+  position: relative;
+  z-index: 5;
+}
+
+@media (max-width: 600px) {
+  .reverb-control,
+  .reverb-option {
+    height: 44px;
+  }
+
+  /* As much room for the tracks as without the Reverb row. */
+  .score-tracks-sidebar:has(.reverb-control) {
+    max-height: 252px;
+  }
+}
+
+.reverb-unavailable {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reverb-unavailable button {
+  padding: 3px 10px;
+  border: 1px solid rgba(254, 202, 202, 0.4);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 /* Songs: the open Song's title, New song and My songs in the header, and the

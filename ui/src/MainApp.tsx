@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
@@ -94,6 +94,14 @@ import {
   type HorizontalScoreRendererHandle,
   type ScorePreviewLayout,
 } from "./player/score";
+import { ReverbControl } from "./player/ReverbControl";
+import {
+  ReverbOutput,
+  isReverbActive,
+  reverbSoundKey,
+  type ReverbSetting,
+  type RoomStatus,
+} from "./player/reverb";
 import { ScorePlayerEngine, withoutKeysOutside, type ScorePlayerPlaybackControls } from "./player/ScorePlayerEngine";
 import { playThroughSilentSwitch, silentSwitchPlayerState } from "./player/silentSwitch";
 import CreditsHeader from "./components/CreditsHeader";
@@ -869,6 +877,7 @@ type ScoreTrackControlsPanelProps = {
   instrumentalBus: InstrumentalBusState;
   instrumentalTracksExpanded: boolean;
   disabled?: boolean;
+  reverbControl?: ReactNode;
   // Set when the Song has takes in both modes: the mode whose takes are listed.
   vocalModeShown?: VocalMode | null;
   onShowVocalMode?: (mode: VocalMode) => void;
@@ -893,6 +902,7 @@ const ScoreTrackControlsPanel = ({
   instrumentalBus,
   instrumentalTracksExpanded,
   disabled = false,
+  reverbControl,
   vocalModeShown = null,
   onShowVocalMode,
   onUpdateVocalMute,
@@ -933,6 +943,7 @@ const ScoreTrackControlsPanel = ({
             <PanelLeftClose size={15} aria-hidden="true" />
           </button>
         </div>
+        {reverbControl}
       </div>
 
       <fieldset className="score-tracks-list score-tracks-list-fieldset" disabled={disabled}>
@@ -1767,6 +1778,10 @@ type MixSaveState = {
   timer: number | undefined;
   inFlight: boolean;
   due: boolean;
+  /** The save on its way, settled when it has been answered. */
+  request: Promise<void> | null;
+  /** The last mix that could not be saved. */
+  unsaved: MixSaveState["pending"];
 };
 
 const MIX_SAVE_DELAY_MS = 1000;
@@ -1908,6 +1923,8 @@ function useSongZip(
   generation: number,
   vocalSources: string,
   packageStates: string,
+  savedReverbKey: string,
+  flushMix: () => Promise<boolean>,
   singAllRunning: boolean,
   workspaceGeneration: { current: number },
   openTopUp: () => void,
@@ -1945,7 +1962,7 @@ function useSongZip(
       } while (polling && canApply());
     })();
     return () => { cancelled = true; };
-  }, [songId, generation, vocalSources, packageStates, busy, workspaceGeneration]);
+  }, [songId, generation, vocalSources, packageStates, savedReverbKey, busy, workspaceGeneration]);
 
   const download = async (source: ZipSource) => {
     if (!songId || clickRef.current || singAllRunning || !quote?.manifest_hash ||
@@ -1960,6 +1977,13 @@ function useSongZip(
     const confirmation = { manifest_hash: quote.manifest_hash, credits: quote.credits };
 
     try {
+      // The zip has the room as it is now. If that changes the price, the start refuses.
+      const saved = await flushMix();
+      if (!stillOpen()) return;
+      if (!saved) {
+        show(SONG_ZIP_FAILED);
+        return;
+      }
       let next = await startSongZip(songId, confirmation);
       while (stillOpen() && next.state === "building" && next.manifest_hash === confirmation.manifest_hash) {
         display(next);
@@ -2239,7 +2263,82 @@ export default function MainApp() {
     timer: undefined,
     inFlight: false,
     due: false,
+    request: null,
+    unsaved: null,
   });
+  // The mix the server has, as far as the room can be heard in it: the zip is priced on it.
+  const [savedReverbKey, setSavedReverbKey] = useState("dry");
+
+  // Sends the waiting mix now. One request at a time and the latest wins: a
+  // mix that is due while another is on its way goes out when that one returns.
+  const sendPendingMix = useCallback(() => {
+    const state = mixSaveRef.current;
+    if (state.timer !== undefined) {
+      window.clearTimeout(state.timer);
+      state.timer = undefined;
+    }
+    if (state.inFlight) {
+      state.due = true;
+      return;
+    }
+    const pending = state.pending;
+    if (!pending) return;
+    state.pending = null;
+    state.due = false;
+    state.inFlight = true;
+    const edits = vocalVolumeEditsRef.current;
+    const sentEdits = new Map<string, number>();
+    const vocals = pending.body.vocals.map(({ volume, ...vocal }) => {
+      const revision = pending.volumeEdits.get(vocal.key);
+      const edit = edits.get(vocal.key);
+      if (revision === undefined || !edit?.pending || edit.revision !== revision || volume === undefined) {
+        return vocal;
+      }
+      sentEdits.set(vocal.key, revision);
+      return { ...vocal, volume };
+    });
+    if (sentEdits.size === 0 && state.saved === pending.signature) {
+      state.inFlight = false;
+      state.unsaved = null;
+      return;
+    }
+    state.request = savePlayerMix(pending.songId, { ...pending.body, vocals })
+      .then(() => {
+        if (state.songId === pending.songId && state.epoch === pending.epoch) {
+          state.saved = pending.signature;
+          state.unsaved = null;
+          setSavedReverbKey(reverbSoundKey(pending.body.reverb ?? null));
+          sentEdits.forEach((revision, key) => {
+            const edit = edits.get(key);
+            if (edit?.revision === revision) edit.pending = false;
+          });
+        }
+      })
+      .catch(() => {
+        // `score_changed`: the mix was for a score that has been replaced, so
+        // it is dropped. Any other failure stays quiet; the next change saves,
+        // or the next export, which must have the mix as it is.
+        if (state.songId === pending.songId && state.epoch === pending.epoch) state.unsaved = pending;
+      })
+      .finally(() => {
+        state.inFlight = false;
+        state.request = null;
+        if (state.due) {
+          state.due = false;
+          sendPendingMix();
+        }
+      });
+  }, []);
+
+  // Sends the waiting mix and waits for the answer. False when the server does not have it.
+  const flushMix = useCallback(async (): Promise<boolean> => {
+    const state = mixSaveRef.current;
+    if (!state.pending && !state.request && state.unsaved) state.pending = state.unsaved;
+    sendPendingMix();
+    while (state.request) await state.request;
+    return state.unsaved === null;
+  }, [sendPendingMix]);
+
   // The Song the page shows or is loading, so a route change to it is not an "open".
   const shownSongIdRef = useRef<string | null>(null);
   // Goes up when the workspace is cleared; a session created before that is not adopted.
@@ -2251,6 +2350,20 @@ export default function MainApp() {
   const [detachedJobUrl, setDetachedJobUrl] = useState<string | null>(null);
 
   const browserMixBounceActive = browserMixBouncePhase !== "idle";
+
+  // The room the whole mix is heard in. Null when this backend has no rooms.
+  const [reverb, setReverb] = useState<ReverbSetting | null>(null);
+  const [roomStatus, setRoomStatus] = useState<RoomStatus>("ready");
+  const [reverbOutput] = useState(() => new ReverbOutput(setRoomStatus));
+  const reverbRevisionRef = useRef(0);
+  const handleReverbChange = useCallback((next: ReverbSetting) => {
+    reverbRevisionRef.current += 1;
+    setReverb(next);
+  }, []);
+  useEffect(() => {
+    // A chat reply can change the room while a mix is recorded; it is heard after that mix.
+    if (!browserMixBounceActive) reverbOutput.set(reverb);
+  }, [browserMixBounceActive, reverb, reverbOutput]);
 
   const horizontalScoreMeasuresPerBatch = useMemo(() => {
     const fallbackPartCount = scoreSummary?.parts?.length ?? 1;
@@ -2296,8 +2409,12 @@ export default function MainApp() {
       });
     }
     setMultiTrackPlaying((current) => (current === isPlaying ? current : isPlaying));
-    silentSwitchPlayerState(isPlaying);
-    if (!isPlaying && browserMixBounceRef.current?.phase === "recording") {
+  }, []);
+
+  // At the end of the score this comes once the room has rung out, so the recording has it all.
+  const handleScorePlayerSoundingChange = useCallback((isSounding: boolean) => {
+    silentSwitchPlayerState(isSounding);
+    if (!isSounding && browserMixBounceRef.current?.phase === "recording") {
       browserMixBounceFinalizeRef.current(false);
     }
   }, []);
@@ -2582,7 +2699,7 @@ export default function MainApp() {
   const exportMixRequiredCredits = estimateExportMixCredits(
     shownVocalTracks[0]?.durationSeconds
   );
-  const noOpSingleTrackExport = isNoOpSingleTrackExport(shownVocalTracks);
+  const noOpSingleTrackExport = isNoOpSingleTrackExport(shownVocalTracks) && !isReverbActive(reverb);
 
   const instrumentalMidiTrackKeys = useMemo(
     () =>
@@ -3147,6 +3264,9 @@ export default function MainApp() {
       if (adapter.audioContext.state !== "running") {
         throw new Error("Your browser did not allow audio playback to start for the real-time mix.");
       }
+      if (!(await reverbOutput.whenReady())) {
+        throw new Error("The reverb room couldn't be loaded, so the mix wasn't recorded. Try again, or turn reverb off.");
+      }
       traceBrowserMixBounce("awaiting-extendable-wav-recorder");
       await ensureExtendableWavRecorderRegistered();
       traceBrowserMixBounce("extendable-wav-recorder-ready");
@@ -3254,7 +3374,7 @@ export default function MainApp() {
       setBrowserMixBounceError(message);
       logAnalyticsEvent("browser_mix_bounce_failed", { stage: "preparing" });
     }
-  }, [estimatedDuration, finishBrowserMixBounce, instrumentalBus, instrumentalTracks, shownVocalTracks, primeScorePlayerAudioContext, scorePlayerTimelineDuration]);
+  }, [estimatedDuration, finishBrowserMixBounce, instrumentalBus, instrumentalTracks, shownVocalTracks, primeScorePlayerAudioContext, reverbOutput, scorePlayerTimelineDuration]);
 
   const handleMultiTrackWaveSurferMount = useCallback((trackKey: string, instance: WaveSurfer) => {
     multiTrackWaveSurferRefs.current[trackKey] = instance;
@@ -3348,7 +3468,8 @@ export default function MainApp() {
     }
     setMultiTrackExportError(null);
     setError(null);
-    if (isNoOpSingleTrackExport(shownVocalTracks)) {
+    // One dry track is its own mix; in a room it has to be made.
+    if (isNoOpSingleTrackExport(shownVocalTracks) && !isReverbActive(reverb)) {
       await handleMultiTrackTrackDownload(shownVocalTracks[0]);
       return;
     }
@@ -3380,6 +3501,8 @@ export default function MainApp() {
     const generation = workspaceGenerationRef.current;
     const workspaceChanged = () => workspaceGenerationRef.current !== generation;
     try {
+      if (!(await flushMix())) throw new Error("Couldn't save the mix settings. Try again.");
+      if (workspaceChanged()) return;
       const response = await exportMix(
         sessionId,
         shownVocalTracks.map((track) => ({
@@ -3461,7 +3584,7 @@ export default function MainApp() {
         if (exportMessageId) setChatTurnBusy(false);
       }
     }
-  }, [creditsLocked, exportMixRequiredCredits, handleMultiTrackTrackDownload, shownVocalTracks, multiTrackExportProgress, openPaywall, sessionId]);
+  }, [creditsLocked, exportMixRequiredCredits, flushMix, handleMultiTrackTrackDownload, reverb, shownVocalTracks, multiTrackExportProgress, openPaywall, sessionId]);
 
   useEffect(() => {
     shownVocalTracks.forEach((track) => {
@@ -3659,64 +3782,10 @@ export default function MainApp() {
           solo: instrumentalBus.solo,
           level_db: instrumentalBus.levelDb,
         },
+        ...(reverb ? { reverb } : {}),
       }),
-    [instrumentalBus, instrumentalTracks, multiTrackAudioTracks]
+    [instrumentalBus, instrumentalTracks, multiTrackAudioTracks, reverb]
   );
-
-  // Sends the waiting mix now. One request at a time and the latest wins: a
-  // mix that is due while another is on its way goes out when that one returns.
-  const sendPendingMix = useCallback(() => {
-    const state = mixSaveRef.current;
-    if (state.timer !== undefined) {
-      window.clearTimeout(state.timer);
-      state.timer = undefined;
-    }
-    if (state.inFlight) {
-      state.due = true;
-      return;
-    }
-    const pending = state.pending;
-    if (!pending) return;
-    state.pending = null;
-    state.due = false;
-    state.inFlight = true;
-    const edits = vocalVolumeEditsRef.current;
-    const sentEdits = new Map<string, number>();
-    const vocals = pending.body.vocals.map(({ volume, ...vocal }) => {
-      const revision = pending.volumeEdits.get(vocal.key);
-      const edit = edits.get(vocal.key);
-      if (revision === undefined || !edit?.pending || edit.revision !== revision || volume === undefined) {
-        return vocal;
-      }
-      sentEdits.set(vocal.key, revision);
-      return { ...vocal, volume };
-    });
-    if (sentEdits.size === 0 && state.saved === pending.signature) {
-      state.inFlight = false;
-      return;
-    }
-    void savePlayerMix(pending.songId, { ...pending.body, vocals })
-      .then(() => {
-        if (state.songId === pending.songId && state.epoch === pending.epoch) {
-          state.saved = pending.signature;
-          sentEdits.forEach((revision, key) => {
-            const edit = edits.get(key);
-            if (edit?.revision === revision) edit.pending = false;
-          });
-        }
-      })
-      .catch(() => {
-        // `score_changed`: the mix was for a score that has been replaced, so
-        // it is dropped. Any other failure stays quiet; the next change saves.
-      })
-      .finally(() => {
-        state.inFlight = false;
-        if (state.due) {
-          state.due = false;
-          sendPendingMix();
-        }
-      });
-  }, []);
 
   useEffect(() => {
     const state = mixSaveRef.current;
@@ -3733,6 +3802,7 @@ export default function MainApp() {
       if (state.timer !== undefined) window.clearTimeout(state.timer);
       state.timer = undefined;
       state.pending = null;
+      state.unsaved = null;
       state.due = false;
     };
     if (state.epoch !== mixBaselineEpoch || state.songId !== songId) {
@@ -3741,6 +3811,7 @@ export default function MainApp() {
       state.songId = songId;
       state.structure = structure;
       state.saved = mixSignature;
+      setSavedReverbKey(reverbSoundKey(reverb));
       vocalVolumeEditsRef.current.clear();
       return;
     }
@@ -3794,6 +3865,7 @@ export default function MainApp() {
     mixBaselineEpoch,
     mixSignature,
     multiTrackAudioTracks,
+    reverb,
     sendPendingMix,
     songLoadState,
   ]);
@@ -3833,6 +3905,7 @@ export default function MainApp() {
     setMultiTrackAudioTracks([]);
     setInstrumentalTracks([]);
     setInstrumentalBus(DEFAULT_INSTRUMENTAL_BUS);
+    setReverb(null);
     setInstrumentalTracksExpanded(true);
     setMultiTrackExportProgress(null);
     setMultiTrackExportError(null);
@@ -3909,6 +3982,7 @@ export default function MainApp() {
         solo: workspace.player.bus.solo,
         levelDb: workspace.player.bus.level_db,
       });
+      setReverb(workspace.player.reverb ?? null);
       setMixBaselineEpoch((current) => current + 1);
       const demo = pendingDemoSongRef.current;
       pendingDemoSongRef.current = null;
@@ -4572,7 +4646,7 @@ export default function MainApp() {
     job.package?.state === "mixing" || job.package?.state === "zipping");
   const { state: songZipDownloadState, download: downloadSongZip } = useSongZip(
     currentSong?.id ?? null, workspaceGenerationRef.current, vocalSources, songPackageStates,
-    songSingAllRunning, workspaceGenerationRef, () => openPaywall("sing_all_topup"),
+    savedReverbKey, flushMix, songSingAllRunning, workspaceGenerationRef, () => openPaywall("sing_all_topup"),
   );
 
   const handleSingAllRetryStarted = (job: SingAllProgress) => {
@@ -5383,6 +5457,7 @@ export default function MainApp() {
       setMultiTrackAudioTracks([]);
       setInstrumentalTracks([]);
       setInstrumentalBus(DEFAULT_INSTRUMENTAL_BUS);
+      setReverb(uploadResponse.reverb ?? null);
       setInstrumentalTracksExpanded(true);
       setMultiTrackExportProgress(null);
       setMultiTrackExportError(null);
@@ -5617,6 +5692,9 @@ export default function MainApp() {
 
     try {
       const activeSessionId = sessionId ?? await ensureSession();
+      // Chat changes the room from what is saved: "a little less" needs the amount on screen.
+      await flushMix();
+      const reverbRevision = reverbRevisionRef.current;
       const { response, stream } = await chat(
         activeSessionId,
         content,
@@ -5638,6 +5716,8 @@ export default function MainApp() {
         return;
       }
       setAwaitingReply(false);
+      // Unless the control was used since: the later change wins, and is saved over this one.
+      if (response.reverb && reverbRevisionRef.current === reverbRevision) setReverb(response.reverb);
       if (response.type === "chat_error") {
         setError(response.message || "LLM request failed. Please try again.");
         return;
@@ -6704,11 +6784,13 @@ export default function MainApp() {
             instrumentalTracks={instrumentalTracks}
             instrumentalMidiTrackKeys={instrumentalMidiTrackKeys}
             instrumentalBus={instrumentalBus}
+            reverbOutput={reverbOutput}
             playbackRequestId={scorePlayerPlaybackRequestId}
             onControlsChange={handleScorePlayerControlsChange}
             onEngineLoading={handleScorePlayerEngineLoading}
             onEngineReady={handleScorePlayerEngineReady}
             onPlaybackStateChange={handleScorePlayerPlaybackStateChange}
+            onSoundingChange={handleScorePlayerSoundingChange}
             onPlaybackPositionChange={handleScorePlayerPlaybackPositionChange}
             onTimelineDurationChange={handleScorePlayerTimelineDurationChange}
             onAdapterChange={handleScorePlayerAdapterChange}
@@ -6953,6 +7035,13 @@ export default function MainApp() {
               {scorePlayerError}
             </div>
           )}
+          {roomStatus === "unavailable" && reverb && (
+            <div className="score-player-error reverb-unavailable" role="alert">
+              Room unavailable. Playing without reverb.
+              <button type="button" onClick={() => reverbOutput.retry()}>Retry</button>
+              <button type="button" onClick={() => handleReverbChange({ ...reverb, space: "off" })}>Off</button>
+            </div>
+          )}
           {multiTrackExportError && (
             <div className="score-player-error" role="alert">
               {multiTrackExportError}
@@ -6998,6 +7087,13 @@ export default function MainApp() {
                     instrumentalBus={instrumentalBus}
                     instrumentalTracksExpanded={instrumentalTracksExpanded}
                     disabled={browserMixBounceActive}
+                    reverbControl={reverb && (
+                      <ReverbControl
+                        setting={reverb}
+                        disabled={!scorePlayerControls || browserMixBounceActive}
+                        onChange={handleReverbChange}
+                      />
+                    )}
                     vocalModeShown={vocalsInBothModes ? vocalModeShown : null}
                     onShowVocalMode={(mode) => {
                       handleMultiTrackStop();

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head><meta charset="utf-8"><title>Reverb output check</title></head>
+  <body>
+    <script type="module">
+      import { Gain, OfflineContext } from "tone";
+      import { ReverbOutput } from "../../src/player/reverb";
+
+      const samplesOf = (text) =>
+        new Float32Array(Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0)).buffer);
+
+      // Plays a mix (each side's samples as base64) through the player's own output, faster
+      // than real time.
+      window.renderMix = async ({ rate, seconds, left: leftIn, right: rightIn, setting }) => {
+        const context = new OfflineContext(2, seconds, rate);
+        const mix = new Gain({ context });
+        const output = new Gain({ context });
+        output.toDestination();
+        const reverb = new ReverbOutput();
+        reverb.effects(mix, output, false);
+        reverb.set(setting);
+        const ready = await reverb.whenReady();
+        const sides = [samplesOf(leftIn), samplesOf(rightIn)];
+        const buffer = context.createBuffer(2, sides[0].length, rate);
+        sides.forEach((side, channel) => buffer.copyToChannel(side, channel));
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(mix.input);
+        source.start(0);
+        const rendered = await context.render(false);
+        const base64 = async (channel) => {
+          const blob = new Blob([rendered.getChannelData(channel)]);
+          const url = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.readAsDataURL(blob);
+          });
+          return url.slice(url.indexOf(",") + 1);
+        };
+        return { ready, left: await base64(0), right: await base64(1) };
+      };
+    </script>
+  </body>
+</html>

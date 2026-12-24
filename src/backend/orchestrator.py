@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple, get_args
 import ast
 import asyncio
 import contextvars
@@ -18,6 +18,8 @@ import os
 import re
 import time
 import uuid
+
+from pydantic import ValidationError
 
 from src.backend.config import Settings
 from src.backend.credit_retry import retry_credit_op
@@ -59,6 +61,7 @@ from src.backend.gpu_errors import (
 from src.backend.job_store import JobStore
 from src.backend.firebase_app import get_firestore_client
 from src.backend.app_help import APP_HELP
+from src.backend.reverb import ReverbChange, ReverbSpace
 from src.backend.sing_all import open_sing_all_result
 from src.backend.sing_all_store import active_job_for_song, child_allowed
 from src.backend.sing_all_prompts import quote_prompt, style_prompt
@@ -255,6 +258,8 @@ TOOL_START_PREPROCESS_WORKFLOW = "start_preprocess_voice_part_workflow"
 TOOL_OPEN_SING_ALL = "open_sing_all"
 # Read-only: how to use the app's on-screen controls, from config/app_help.md.
 TOOL_APP_HELP = "app_help"
+# The room of the player's mix. Nothing is sung again and nothing is charged.
+TOOL_SET_REVERB = "set_reverb"
 DEFAULT_LLM_TOOL_ALLOWLIST = {
     TOOL_APP_HELP,
     TOOL_REPARSE,
@@ -275,7 +280,15 @@ TOOL_REPLACE_BIRTHDAY_NAME = "replace_birthday_name"
 SCORE_LLM_TOOLS: Dict[str, Callable[[Dict[str, Any]], bool]] = {
     TOOL_REPLACE_BIRTHDAY_NAME: lambda summary: summary.get("demo_song") == "happy-birthday",
     TOOL_OPEN_SING_ALL: lambda summary: bool(summary.get("parts")),
+    TOOL_SET_REVERB: lambda summary: bool(summary.get("parts")),
 }
+SET_REVERB_MESSAGE_ONLY_INSTRUCTIONS = (
+    "This is a message-only follow-up for a set_reverb result. No tools will be executed from "
+    "this response, so return tool_calls as []. If status is reverb_set, say in one short sentence "
+    "which room and amount the mix now has. If status is room_required, nothing changed: ask which "
+    "of the listed rooms the user wants. If the user also asked for something else, say it is not "
+    "done yet and offer it."
+)
 
 
 class SynthesisActionRequired(RuntimeError):
@@ -3292,6 +3305,7 @@ class Orchestrator:
         response: Dict[str, Any] = {"type": "chat_text", "message": response_message}
         last_action_required_payload: Optional[Dict[str, Any]] = None
         repeat_setting_changed = False
+        reverb_fields: Dict[str, Any] = {}
         best_valid_candidate: Optional[WorkflowCandidate] = None
         best_invalid_candidate: Optional[WorkflowCandidate] = None
         bootstrap_plan_baseline: Optional[BootstrapPlanBaseline] = None
@@ -3388,6 +3402,8 @@ class Orchestrator:
             if tool_result.expand_repeats is not None and tool_result.expand_repeats != expand_repeats:
                 expand_repeats = tool_result.expand_repeats
                 repeat_setting_changed = True
+            if tool_result.reverb is not None:
+                reverb_fields = {"reverb": tool_result.reverb}
             if tool_result.explicit_verse_number is not None:
                 snapshot = dict(snapshot)
                 files = snapshot.get("files")
@@ -3767,7 +3783,7 @@ class Orchestrator:
                 score_version = _snapshot_score_version(latest_snapshot)
                 score_summary = latest_snapshot.get("score_summary")
             if tool_result.followup_message_only:
-                message_only_instructions = (
+                message_only_instructions = tool_result.followup_instructions or (
                     INSUFFICIENT_CREDITS_MESSAGE_ONLY_INSTRUCTIONS
                     if tool_result.action_required_payload
                     and tool_result.action_required_payload.get("action")
@@ -3837,7 +3853,8 @@ class Orchestrator:
                 invalid_error = self._build_invalid_candidate_error(best_invalid_candidate)
                 if invalid_error is not None:
                     return invalid_error
-                return {"type": "chat_error", "message": followup_error}
+                # The room is saved even when the reply about it could not be written.
+                return {"type": "chat_error", "message": followup_error, **reverb_fields}
 
             if followup_response is None:
                 response["message"] = followup_prompt
@@ -3972,6 +3989,7 @@ class Orchestrator:
             response["action_required"] = copy.deepcopy(last_action_required_payload)
         if repeat_setting_changed:
             response["expand_repeats"] = expand_repeats
+        response.update(reverb_fields)
         if include_score or response.get("review_required"):
             updated_snapshot = await self._sessions.get_snapshot(session_id, user_id)
             updated_score = updated_snapshot.get("current_score")
@@ -3984,6 +4002,38 @@ class Orchestrator:
             if isinstance(solfege_settings, dict):
                 response["solfege_settings"] = solfege_settings
         return response
+
+    async def _set_reverb(
+        self, session_id: str, user_id: str, arguments: Dict[str, Any],
+        current_score: Dict[str, Any], explicit_verse_number: Optional[str],
+    ) -> ToolExecutionResult:
+        """Save the room the user asked for, by the same rules as the player's toolbar."""
+        fields: Dict[str, Any] = {}
+        try:
+            change = ReverbChange.model_validate(arguments)
+        except ValidationError as exc:
+            payload: Dict[str, Any] = {
+                "status": "invalid_reverb",
+                "problems": [f"{'.'.join(map(str, error['loc']))}: {error['msg']}" for error in exc.errors()],
+            }
+        else:
+            setting = await self._sessions.change_reverb(session_id, user_id, change)
+            if setting is None:
+                payload = {"status": "room_required",
+                           "rooms": [space for space in get_args(ReverbSpace) if space != "off"]}
+            else:
+                payload = {"status": "reverb_set", "space": setting.space,
+                           "amount_percent": setting.amount_percent}
+                fields = {"reverb": setting.model_dump()}
+        return ToolExecutionResult(
+            score=current_score,
+            audio_response={"type": "chat_text", "message": ""},
+            followup_prompt=json.dumps(payload, sort_keys=True),
+            followup_message_only=True,
+            followup_instructions=SET_REVERB_MESSAGE_ONLY_INSTRUCTIONS,
+            explicit_verse_number=explicit_verse_number,
+            **fields,
+        )
 
     async def get_solfege_settings(
         self, session_id: str, *, user_id: Optional[str]
@@ -8037,6 +8087,7 @@ class Orchestrator:
             tool
             for tool in self._score_tool_specs
             if SCORE_LLM_TOOLS[tool["name"]](summary)
+            and (tool["name"] != TOOL_SET_REVERB or self._settings.reverb_enabled)
         ]
 
     def _llm_tools_for_role(self, role: LlmRole) -> List[Dict[str, Any]]:
@@ -8974,6 +9025,7 @@ class Orchestrator:
                 TOOL_REPLACE_BIRTHDAY_NAME,
                 TOOL_OPEN_SING_ALL,
                 TOOL_APP_HELP,
+                TOOL_SET_REVERB,
             }:
                 self._logger.warning("llm_tool_not_allowed tool=%s", call.name)
                 continue
@@ -8981,9 +9033,11 @@ class Orchestrator:
                 # Reads nothing and changes nothing, so it needs no score and runs during a
                 # Sing All. The model words the answer from the topic's text.
                 topic = call.arguments.get("topic")
-                if topic in APP_HELP:
+                if topic == "reverb" and not self._settings.reverb_enabled:
+                    payload: Dict[str, Any] = {"status": "not_available", "topic": topic}
+                elif topic in APP_HELP:
                     self._logger.info("app_help topic=%s", topic)
-                    payload: Dict[str, Any] = {"topic": topic, "help": APP_HELP[topic]}
+                    payload = {"topic": topic, "help": APP_HELP[topic]}
                 else:
                     self._logger.warning("app_help_unknown_topic topic=%s", topic)
                     payload = {"status": "unknown_topic", "topic": topic, "topics": list(APP_HELP)}
@@ -8994,6 +9048,9 @@ class Orchestrator:
                     followup_message_only=True,
                     explicit_verse_number=selected_explicit_verse_number,
                 )
+            if call.name == TOOL_SET_REVERB:
+                return await self._set_reverb(
+                    session_id, user_id, call.arguments, current_score, selected_explicit_verse_number)
             if call.name in {
                 TOOL_REPARSE, TOOL_PREPROCESS_VOICE_PARTS, TOOL_PREPARE_SYNTHESIS_QUOTE,
                 TOOL_SYNTHESIZE, TOOL_ADD_SOLFEGE_VERSE, TOOL_MODIFY_SOLFEGE_SETTINGS,
@@ -10888,6 +10945,10 @@ class ToolExecutionResult:
     explicit_verse_number: Optional[str] = None
     session_state_changed: bool = False
     preprocess_execution: Optional[Dict[str, Any]] = None
+    # How the message-only reply should present this result; None is a blocker to explain.
+    followup_instructions: Optional[str] = None
+    # The room setting this turn saved, for the player's toolbar.
+    reverb: Optional[Dict[str, Any]] = None
     # Repeat order bound to a successful quote, for the rest of this turn and the UI.
     expand_repeats: Optional[bool] = None
     # Session metadata that holds only once the message-only reply presenting

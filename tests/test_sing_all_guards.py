@@ -170,7 +170,7 @@ def test_chat_message_and_export_mix_reach_handlers_during_sing_all(monkeypatch)
     monkeypatch.setattr(main, "_require_active_credits", no_credits)
     monkeypatch.setattr(main, "_build_export_mix_billing_context", reached_billing)
     monkeypatch.setattr(main, "active_job_for_song", lambda *_args: {"status": "running"})
-    settings = SimpleNamespace(llm_max_message_chars=1000, export_mix_enabled=True)
+    settings = SimpleNamespace(llm_max_message_chars=1000, export_mix_enabled=True, reverb_enabled=False)
     sessions = object()
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(

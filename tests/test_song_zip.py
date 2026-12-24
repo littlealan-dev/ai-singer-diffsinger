@@ -31,7 +31,7 @@ class Workspace:
         self.jobs = {}
         self.dispatched = []
         self.settings = SimpleNamespace(
-            backend_use_storage=False, project_root=directory,
+            backend_use_storage=False, project_root=directory, reverb_enabled=True,
             storage_bucket="synthetic-bucket", sing_all_soundfont_path=directory / "gm.sf2")
         self.orchestrator = SimpleNamespace(
             _sessions=self, _settings=self.settings,

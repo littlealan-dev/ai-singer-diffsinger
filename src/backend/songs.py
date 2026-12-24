@@ -14,6 +14,8 @@ from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from src.backend.reverb import ReverbSetting, from_stored
+
 
 SONG_TITLE_MAX_CHARS = 120
 UNTITLED_SONG = "Untitled song"
@@ -170,6 +172,14 @@ def empty_player(owner_uid: Optional[str], score_id: Optional[str]) -> Dict[str,
         "vocals": [], "instruments": [],
         "bus": {"muted": False, "solo": False, "levelDb": 0.0},
     }
+
+
+def player_for_score(player: Optional[Dict[str, Any]], owner_uid: Optional[str],
+                     score_id: Optional[str]) -> Dict[str, Any]:
+    """The Song's player, or a new one when it has none for the open score."""
+    if not player or player.get("scoreId") != score_id:
+        return empty_player(owner_uid, score_id)
+    return player
 
 
 def is_take_job(job: Any) -> bool:
@@ -330,6 +340,8 @@ class PlayerMix(BaseModel):
     vocals: List[MixVocal] = Field(max_length=64)
     instruments: List[MixInstrument] = Field(max_length=64)
     bus: MixBus
+    # Left out by a page from before rooms, which must not reset the owner's choice.
+    reverb: Optional[ReverbSetting] = None
 
 
 def apply_mix(player: Dict[str, Any], mix: PlayerMix) -> None:
@@ -354,6 +366,8 @@ def apply_mix(player: Dict[str, Any], mix: PlayerMix) -> None:
         for item in mix.instruments
     ]
     player["bus"] = {"muted": mix.bus.muted, "solo": mix.bus.solo, "levelDb": mix.bus.level_db}
+    if mix.reverb is not None:
+        player["reverb"] = mix.reverb.stored()
 
 
 def workspace_jobs(jobs: Iterable[Tuple[str, Dict[str, Any]]]) -> Iterator[Tuple[str, Dict[str, Any]]]:
@@ -424,6 +438,7 @@ def player_response(player: Optional[Dict[str, Any]], *, score_id: Optional[str]
             "muted": bool(bus.get("muted")), "solo": bool(bus.get("solo")),
             "level_db": bus.get("levelDb", 0.0),
         },
+        "reverb": from_stored(record.get("reverb")).model_dump(),
     }
 
 

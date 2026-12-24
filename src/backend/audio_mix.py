@@ -10,6 +10,9 @@ import ffmpeg
 import numpy as np
 import soundfile as sf
 
+from src.backend.reverb import DRY, ReverbSetting
+from src.backend.reverb_audio import apply_room
+
 
 @dataclass(frozen=True)
 class MixTrackSource:
@@ -26,9 +29,10 @@ def render_mix_to_wav(
     tracks: Iterable[MixTrackSource],
     output_path: Path,
     *,
+    reverb: ReverbSetting = DRY,
     progress_callback: Callable[[float], None] | None = None,
 ) -> dict[str, float | int]:
-    """Render source tracks into one WAV file, applying per-track volume."""
+    """Render source tracks into one WAV file, applying per-track volume, then the room."""
     sources = list(tracks)
     if not sources:
         raise ValueError("No audible tracks to export.")
@@ -62,14 +66,14 @@ def render_mix_to_wav(
         mix[: adjusted.shape[0], : adjusted.shape[1]] += adjusted
         progress_callback(0.45 + 0.35 * ((index + 1) / len(decoded)))
 
-    mix = np.clip(mix, -1.0, 1.0)
+    mix = np.clip(apply_room(mix, sample_rate, reverb), -1.0, 1.0)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(output_path), mix, sample_rate, subtype="PCM_16")
     progress_callback(1.0)
     return {
-        "duration_seconds": round(max_samples / float(sample_rate), 3),
+        "duration_seconds": round(len(mix) / float(sample_rate), 3),
         "sample_rate": sample_rate,
-        "channels": max_channels,
+        "channels": int(mix.shape[1]),
     }
 
 
