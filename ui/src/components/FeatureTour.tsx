@@ -78,7 +78,7 @@ const SING_ALL_TOUR_STEPS: FeatureTourStep[] = [
   {
     target: "reverb",
     title: "Reverb",
-    body: "Choose the room the whole mix is heard in, and turn the knob for how much. Songs start in Studio at 30%.",
+    body: "Choose the room the whole mix is heard in, and turn the knob for how much. New songs start in Studio at 30%.",
   },
 ];
 

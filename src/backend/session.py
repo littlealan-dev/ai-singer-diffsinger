@@ -199,7 +199,8 @@ class WorkspacePersistence:
         def commit(data):
             song = songs.song_fields_at_upload(data, summary, file_name, self._now_value(),
                                                score_info=score_info, producer=producer)
-            player = songs.empty_player(snapshot["user_id"], score_id)
+            player = {**songs.empty_player(snapshot["user_id"], score_id),
+                      "reverb": reverb.DEFAULT_REVERB.stored()}
             return {
                 **song,
                 "jobHistorySchemaVersion": 2,

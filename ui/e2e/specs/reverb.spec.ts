@@ -331,7 +331,7 @@ test("whoever finished the tour before rooms sees one tip on the Reverb control,
 
   await openSong(page, "one");
   await expect(tip.locator(".feature-tour-title")).toHaveText("Reverb");
-  await expect(tip.locator(".feature-tour-body")).toContainText("Songs start in Studio at 30%.");
+  await expect(tip.locator(".feature-tour-body")).toContainText("New songs start in Studio at 30%.");
   await expect(control(page)).toHaveClass(/feature-tour-target/);
   await expect(trigger(page)).toContainText("Studio");
   await expect(amount(page)).toHaveValue("30");

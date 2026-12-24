@@ -45,9 +45,9 @@ EXPORT_ENABLED = {**ENABLED, "BACKEND_EXPORT_MIX_ENABLED": "true"}
     {"space": "church", "amountPercent": 101, "presetVersion": "v1"},
     {"space": "church", "amountPercent": 40, "presetVersion": "v9"},
 ])
-def test_a_song_without_a_usable_setting_has_the_default_studio_at_thirty(stored):
-    assert from_stored(stored) == DEFAULT_REVERB == ReverbSetting(
-        space="studio", amount_percent=30, preset_version="v1")
+def test_a_song_without_a_usable_setting_stays_dry(stored):
+    assert from_stored(stored) == DRY == ReverbSetting(
+        space="off", amount_percent=30, preset_version="v1")
 
 
 def test_a_song_turned_off_stays_off():
@@ -61,7 +61,7 @@ def test_a_setting_reads_back_as_saved_and_belongs_to_its_score():
     assert from_stored(CHURCH.stored()) == CHURCH
     player = {"scoreId": "score", "reverb": CHURCH.stored()}
     assert of_player(player, "score") == CHURCH
-    assert of_player(player, "another-score") == of_player(None, "score") == DEFAULT_REVERB
+    assert of_player(player, "another-score") == of_player(None, "score") == DRY
 
 
 @pytest.mark.parametrize("space,amount,active", [
@@ -137,6 +137,33 @@ def test_saving_the_mix_keeps_the_room_when_an_older_page_leaves_it_out(workspac
         new_score = await _upload(store, sid)
         response = songs.player_response(await store.get_player(sid, OWNER), score_id=new_score)
         assert response["reverb"] == DEFAULT_REVERB.model_dump()
+
+    asyncio.run(scenario())
+
+
+def _forget_the_room(store, sid):
+    """Leave the Song's player as an upload saved it before rooms."""
+    if hasattr(store, "_player_ref"):
+        from google.cloud.firestore import DELETE_FIELD
+        store._player_ref(sid).update({"reverb": DELETE_FIELD})
+    else:
+        store._sessions[sid].player.pop("reverb")
+
+
+def test_a_song_from_before_rooms_stays_off_until_its_owner_chooses(workspace):  # noqa: F811
+    store, _, _ = workspace
+
+    async def scenario():
+        sid = (await store.create_session(OWNER)).id
+        score_id = await _upload(store, sid)
+        _forget_the_room(store, sid)
+        assert songs.player_response(
+            await store.get_player(sid, OWNER), score_id=score_id)["reverb"] == DRY.model_dump()
+        # Changing the volumes, or asking for "more", does not pick a room for them.
+        await store.save_mix(sid, OWNER, _mix(score_id))
+        assert await store.change_reverb(sid, OWNER, ReverbChange(amount_change=10)) is None
+        assert of_player(await store.get_player(sid, OWNER), score_id) == DRY
+        assert await store.change_reverb(sid, OWNER, ReverbChange(space="studio")) == DEFAULT_REVERB
 
     asyncio.run(scenario())
 

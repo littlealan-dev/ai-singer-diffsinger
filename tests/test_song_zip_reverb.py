@@ -55,12 +55,12 @@ def test_a_room_is_on_every_mix_and_on_nothing_else(workspace):  # noqa: F811
     asyncio.run(scenario())
 
 
-def test_without_a_choice_every_mix_has_the_default_room_and_the_solo_tracks_stay_dry(workspace):  # noqa: F811
+def test_every_mix_of_a_new_song_has_the_default_room_and_the_solo_tracks_stay_dry(workspace):  # noqa: F811
     w = workspace
     w.instruments()
     takes = {"Soprano": w.take("Soprano", "P1"), "Alto": w.take("Alto", "P2")}
     w.parent(list(takes.values()), mixes="all")
-    w.player.pop("reverb", None)
+    w.player["reverb"] = DEFAULT_REVERB.stored()
 
     async def scenario():
         quote, record = await _build(w)
@@ -85,6 +85,22 @@ def test_without_a_choice_every_mix_has_the_default_room_and_the_solo_tracks_sta
                 level = PART_DOMINANT_INSTRUMENTS_DB if part else FULL_INSTRUMENTS_DB
                 expected, _ = balanced_mix(chosen, instruments, level, 16000, DEFAULT_REVERB)
                 np.testing.assert_allclose(made, expected.ravel())
+
+    asyncio.run(scenario())
+
+
+def test_a_song_from_before_rooms_reuses_its_dry_mixes_for_free(workspace):  # noqa: F811
+    w = workspace
+    w.parent([w.take("Soprano", "P1")])
+
+    async def scenario():
+        _set(w, "off", 30)
+        off, _ = await _build(w)
+        spent = _balance(w)
+        w.player.pop("reverb")
+        quote = await w.quote()
+        assert (quote["manifest_hash"], quote["credits"]) == (off["manifest_hash"], 0)
+        assert _balance(w) == spent
 
     asyncio.run(scenario())
 

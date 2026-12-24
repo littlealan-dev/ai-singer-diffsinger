@@ -11,8 +11,8 @@ instruments together. Each sung take has a download button for its own audio.
 
 ## reverb
 "Reverb", at the top of the "Tracks & Stems" panel, puts the whole mix in a room: "Studio",
-"Concert hall", "Church" or "Cathedral". "Off" is the dry sound. Every song starts in "Studio" at 30%,
-the app's default, until its owner changes it. The knob beside the room sets how much of it is heard,
+"Concert hall", "Church" or "Cathedral". "Off" is the dry sound. Every new song starts in "Studio" at 30%,
+the app's default, until its owner changes it. Songs added before Reverb came out start with it "Off". The knob beside the room sets how much of it is heard,
 from 0 to 100%: turn the ring, drag up or down, or use the arrow keys. It works on everything that
 plays together, not on one part. The song keeps its room and amount, and the Share page plays with
 it. "Download mix (real-time)" and every mix in "Download zip" (the full mixes and the part-dominant
