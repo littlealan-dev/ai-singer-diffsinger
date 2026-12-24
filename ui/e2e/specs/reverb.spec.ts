@@ -5,7 +5,7 @@ import path from "node:path";
 import { signInAsE2EUser } from "../auth";
 
 // Reverb: the room the whole mix is heard in. One setting for each Song, chosen in the
-// score bar or in chat, saved with the mix, and used by the player, the recorded WAV and
+// Tracks & Stems header or in chat, saved with the mix, and used by the player, the recorded WAV and
 // the zip. It must never start a singing job.
 //
 // The backend is mocked with two Songs that are already sung. The sound itself is compared
@@ -392,7 +392,7 @@ test("the room list and the knob work with the keyboard, the ring and at both en
   await page.mouse.up();
 });
 
-test("chat and the score bar show the same room, and a change just made reaches chat first", async ({ page }, info) => {
+test("chat and the control show the same room, and a change just made reaches chat first", async ({ page }, info) => {
   const backend = await mockBackend(page, { one: { ...OFF } });
   await signInAsE2EUser(page, info.testId);
   await openSong(page, "one");
@@ -437,27 +437,44 @@ test("a room that can't be loaded plays dry, says so, and can be tried again", a
   await expect(notice).toBeHidden();
 });
 
+const openOutputHarness = async (page: Page) => {
+  await page.goto("/e2e/fixtures/reverb-harness.html");
+  await page.waitForFunction(() => "renderMix" in window);
+};
+
+/** How late the limiter plays the mix. */
+const limiterFrames = (rate: number) => Math.floor(0.006 * rate);
+
+/** Plays a mix through the player's own output. */
+const renderMix = async (page: Page, mix: {
+  rate: number; seconds: number; left: Float32Array; right: Float32Array; setting: Setting | null;
+}) => {
+  const text = (samples: Float32Array) => Buffer.from(samples.buffer).toString("base64");
+  const samples = (base64: string) => new Float32Array(Uint8Array.from(Buffer.from(base64, "base64")).buffer);
+  const { ready, left, right } = await page.evaluate((args) => (window as any).renderMix(args), {
+    ...mix, left: text(mix.left), right: text(mix.right),
+  });
+  return { ready: ready as boolean, left: samples(left), right: samples(right) };
+};
+
 for (const { rate, fileRate } of [
   { rate: 44_100, fileRate: 44_100 }, { rate: 48_000, fileRate: 48_000 }, { rate: 32_000, fileRate: 48_000 },
 ]) {
   test(`the player's room sounds as the room files say at ${rate} Hz`, async ({ page }) => {
-    await page.goto("/e2e/fixtures/reverb-harness.html");
-    await page.waitForFunction(() => "renderRoom" in window);
-    const at = Math.round(0.2 * rate);
-    const render = async (setting: Setting | null, seconds: number) => {
-      const { ready, left, right } = await page.evaluate((args) => (window as any).renderRoom(args), {
-        rate, seconds, clickAt: at, setting,
-      });
-      const samples = (text: string) => new Float32Array(Uint8Array.from(Buffer.from(text, "base64")).buffer);
-      return { ready, left: samples(left), right: samples(right) };
-    };
+    await openOutputHarness(page);
+    // One click on each side, so each side's room is heard by itself. Below the limiter's level.
+    const clickAt = Math.round(0.2 * rate);
+    const click = (level: number) => new Float32Array(clickAt + 1).fill(level, clickAt);
+    const at = clickAt + limiterFrames(rate);
+    const render = (setting: Setting | null, seconds: number) =>
+      renderMix(page, { rate, seconds, left: click(0.8), right: click(0.4), setting });
     for (const space of ["studio", "concert_hall", "church", "cathedral"]) {
       const file = await room(space, fileRate);
       const wet = await render(
         { space, amount_percent: 40, preset_version: "v1" }, Math.ceil(file.channels[0].length / fileRate + 1),
       );
       expect(wet.ready).toBe(true);
-      for (const [side, level] of [["left", 1], ["right", 0.5]] as const) {
+      for (const [side, level] of [["left", 0.8], ["right", 0.4]] as const) {
         const recorded = wet[side];
         const expected = file.channels[side === "left" ? 0 : 1];
         const label = `${space} ${side}`;
@@ -477,11 +494,53 @@ for (const { rate, fileRate } of [
     }
     for (const dry of [{ ...OFF, space: "church", amount_percent: 0 }, OFF, null]) {
       const { left, right } = await render(dry, 1);
-      expect(energy(left)).toBe(1);
-      expect(energy(right)).toBe(0.25);
+      expect(energy(left)).toBeCloseTo(0.8 ** 2, 4);
+      expect(energy(right)).toBeCloseTo(0.4 ** 2, 4);
     }
   });
 }
+
+test("a mix that is too loud is turned down only while it is, with the balance kept", async ({ page }) => {
+  await openOutputHarness(page);
+  const rate = 48_000;
+  // Two tracks at 440 and 1000 Hz: a second at a normal level, a second 6 dB over full scale,
+  // and two more at the normal level.
+  const loud = (index: number) => (index >= rate && index < 2 * rate ? 5 : 1);
+  const tone = (hertz: number, index: number) => Math.sin((2 * Math.PI * hertz * index) / rate);
+  const mix = (low: number, high: number) => Float32Array.from({ length: 4 * rate }, (_, index) =>
+    loud(index) * (low * tone(440, index) + high * tone(1000, index)));
+  const sides = { left: mix(0.3, 0.1), right: mix(0.1, 0.05) };
+  const heard = await renderMix(page, { rate, seconds: 4.1, ...sides, setting: OFF });
+  const late = limiterFrames(rate);
+
+  /** How loud one tone is over 0.5 s. */
+  const level = (samples: Float32Array, hertz: number, from: number) => {
+    let sine = 0;
+    let cosine = 0;
+    for (let index = from; index < from + rate / 2; index += 1) {
+      sine += samples[index] * Math.sin((2 * Math.PI * hertz * index) / rate);
+      cosine += samples[index] * Math.cos((2 * Math.PI * hertz * index) / rate);
+    }
+    return Math.hypot(sine, cosine) / (rate / 4);
+  };
+  const change = (side: "left" | "right", hertz: number, second: number) => 20 * Math.log10(
+    level(heard[side], hertz, second * rate + late) / level(sides[side], hertz, second * rate),
+  );
+  const tracks = [["left", 440], ["left", 1000], ["right", 440], ["right", 1000]] as const;
+
+  const peak = (from: number, to: number) => Math.max(...[heard.left, heard.right].map((side) =>
+    side.subarray(from, to).reduce((highest, sample) => Math.max(highest, Math.abs(sample)), 0)));
+  // The browser's limiter is not exact: a jump of 6 dB slips a little over full scale at first.
+  expect(20 * Math.log10(peak(0, heard.left.length))).toBeLessThan(0.5);
+  expect(peak(1.1 * rate, 2 * rate)).toBeLessThan(1);
+  for (const [side, hertz] of tracks) {
+    expect(Math.abs(change(side, hertz, 0.25)), `${side} ${hertz} before`).toBeLessThan(0.01);
+    expect(Math.abs(change(side, hertz, 3.25)), `${side} ${hertz} after`).toBeLessThan(0.01);
+  }
+  const drops = tracks.map(([side, hertz]) => change(side, hertz, 1.25));
+  expect(Math.max(...drops)).toBeLessThan(-6);
+  expect(Math.max(...drops) - Math.min(...drops), "the balance").toBeLessThan(0.1);
+});
 
 test("the recorded WAV has the room and all of its tail, and Off records it dry", async ({ page }, info) => {
   await mockBackend(page, { one: { ...OFF } });
@@ -659,7 +718,7 @@ test("the Share page plays the owner's room, without a control, and dry when it 
 });
 
 for (const width of [1920, 1440, 1200, 1024, 700, 390, 320]) {
-  test(`the Reverb control fits the score bar at ${width} px`, async ({ page }, info) => {
+  test(`the Reverb control fits the Tracks & Stems header at ${width} px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 900 });
     await mockBackend(page, { one: { ...OFF, space: "concert_hall", amount_percent: 45 } }, true);
     await signInAsE2EUser(page, info.testId);
@@ -668,34 +727,25 @@ for (const width of [1920, 1440, 1200, 1024, 700, 390, 320]) {
     if (await cookies.isVisible()) await cookies.click();
     await control(page).scrollIntoViewIfNeeded();
     const box = (await control(page).boundingBox())!;
-    const panel = (await page.getByTestId("score-preview").boundingBox())!;
-    expect(box.width).toBe(width > 370 ? 156 : 148);
-    expect(box.x).toBeGreaterThanOrEqual(panel.x);
-    expect(box.x + box.width).toBeLessThanOrEqual(panel.x + panel.width);
-    const others = page.locator(
-      ".score-player-transport, .score-action-controls, .zoom-controls, .score-player-seek, .score-player-seek-time, .score-subtitles, .score-zoom-group > .selection-send",
-    );
-    for (const other of await others.all()) {
-      const next = (await other.boundingBox())!;
-      const name = await other.getAttribute("class") ?? "";
-      expect(next.x, name).toBeGreaterThanOrEqual(panel.x);
-      expect(next.x + next.width, name).toBeLessThanOrEqual(panel.x + panel.width);
-      const apart = next.x >= box.x + box.width || next.x + next.width <= box.x
-        || next.y >= box.y + box.height || next.y + next.height <= box.y;
-      expect(apart, name).toBe(true);
+    const header = (await page.locator(".score-tracks-header").boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(header.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(header.x + header.width);
+    expect(box.y).toBeGreaterThanOrEqual(header.y);
+    expect(box.y + box.height).toBeLessThanOrEqual(header.y + header.height);
+    const title = (await page.locator(".score-tracks-header-title").boundingBox())!;
+    const actions = (await page.locator(".score-tracks-header-actions").boundingBox())!;
+    for (const other of [title, actions]) {
+      const apart = other.x >= box.x + box.width || other.x + other.width <= box.x
+        || other.y >= box.y + box.height || other.y + other.height <= box.y;
+      expect(apart).toBe(true);
     }
-    // Reverb is the last thing in its row, and the rows end together.
-    if (width <= 600) {
-      const actions = (await page.locator(".score-action-controls").boundingBox())!;
-      expect(actions.x + actions.width).toBeLessThanOrEqual(box.x + box.width);
-    }
-    if (width <= 600) {
-      expect(box.height).toBeGreaterThanOrEqual(44);
-      const transport = (await page.locator(".score-player-transport").boundingBox())!;
-      expect(transport.y).toBeLessThan(box.y + box.height);
-      expect(box.y).toBeLessThan(transport.y + transport.height);
-    }
+    // Two rows, or one between the title and the buttons where the panel is wide.
+    if (box.y < title.y + title.height) expect(box.x + box.width).toBeLessThanOrEqual(actions.x);
+    if (width <= 600) expect(box.height).toBeGreaterThanOrEqual(44);
+    const tracks = (await page.locator(".score-tracks-list").boundingBox())!;
+    expect(tracks.height).toBeGreaterThan(90);
     await page.screenshot({ path: info.outputPath(`bar-${width}.png`) });
+
     await trigger(page).click();
     const list = (await page.getByRole("listbox").boundingBox())!;
     expect(list.x).toBeGreaterThanOrEqual(0);
@@ -704,5 +754,48 @@ for (const width of [1920, 1440, 1200, 1024, 700, 390, 320]) {
       expect((await option(page, "Church").boundingBox())!.height).toBeGreaterThanOrEqual(44);
     }
     await page.screenshot({ path: info.outputPath(`list-${width}.png`) });
+    // The last room is on top of the tracks and the score, so it can be clicked.
+    await option(page, "Cathedral").click();
+    await expect(trigger(page)).toContainText("Cathedral");
+
+    // Hiding the panel hides the control and keeps the room.
+    await page.getByTitle("Collapse Tracks & Stems").click();
+    await expect(control(page)).toBeHidden();
+    await page.getByTitle("Expand Tracks & Stems").click();
+    await expect(trigger(page)).toContainText("Cathedral");
   });
+}
+
+for (const zip of [true, false]) {
+  for (const width of [1920, 1440, 1280, 1024, 900, 700, 390, 320]) {
+    test(`every score bar button is in reach at ${width} px ${zip ? "with" : "without"} a zip`, async ({ page }, info) => {
+      await page.setViewportSize({ width, height: 900 });
+      // With a room its zip has a price, which makes the button wider.
+      await mockBackend(page, { one: zip ? { ...OFF, space: "church", amount_percent: 30 } : { ...OFF } }, zip);
+      await signInAsE2EUser(page, info.testId);
+      await openSong(page, "one");
+      const cookies = page.getByRole("button", { name: "Decline" });
+      if (await cookies.isVisible()) await cookies.click();
+      const bar = page.locator(".score-controls");
+      await expect(bar.getByRole("button", { name: /Download Zip \(\d+ cr\)/ })).toHaveCount(zip ? 1 : 0);
+      await bar.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath(`toolbar-${width}-${zip ? "zip" : "plain"}.png`) });
+      const panel = (await page.getByTestId("score-preview").boundingBox())!;
+      const buttons = await bar.locator("button, input").all();
+      expect(buttons.length).toBeGreaterThan(8);
+      for (const button of buttons) {
+        const name = await button.getAttribute("aria-label") ?? await button.innerText();
+        const box = (await button.boundingBox())!;
+        expect(box.x, name).toBeGreaterThanOrEqual(panel.x);
+        expect(box.x + box.width, name).toBeLessThanOrEqual(panel.x + panel.width);
+        // Nothing lies over it.
+        const onTop = await button.evaluate((element) => {
+          element.scrollIntoView({ block: "center" });
+          const { x, y, width: wide, height } = element.getBoundingClientRect();
+          return element.contains(document.elementFromPoint(x + wide / 2, y + height / 2));
+        });
+        expect(onTop, name).toBe(true);
+      }
+    });
+  }
 }

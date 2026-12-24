@@ -1,7 +1,7 @@
 // The room the whole mix is heard in (Reverb): its setting, and the audio that plays it.
 // The room files are the ones the server uses for downloads (src/backend/reverb_audio.py).
 
-import { Convolver, Gain, ToneAudioBuffer, type BaseContext, type ToneAudioNode } from "tone";
+import { Compressor, Convolver, Gain, ToneAudioBuffer, type BaseContext, type ToneAudioNode } from "tone";
 import type { EffectsFunction } from "@waveform-playlist/playout";
 
 export type ReverbSpace = "off" | "studio" | "concert_hall" | "church" | "cathedral";
@@ -105,8 +105,41 @@ class Voice {
   }
 }
 
+/** Peaks are held at about this level, in dB; a sudden very loud one slips a little higher. */
+const PEAK_LIMIT_DB = -1;
+const LIMITER_RATIO = 20;
+
 /**
- * The end of the score player's audio: the finished mix goes to the output as it is, and
+ * Turns the whole mix down for a moment where it would go over full scale and distort. It
+ * plays everything about 6 ms late, to see a peak coming. All tracks and both sides are turned
+ * down together, so their balance stays.
+ *
+ * Not Tone's own Limiter: its soft knee lets peaks more than 6 dB over full scale through.
+ */
+class PeakLimiter {
+  readonly input: Compressor;
+  private readonly level: Gain;
+
+  constructor(output: ToneAudioNode) {
+    const { context } = output;
+    this.input = new Compressor({
+      context, threshold: PEAK_LIMIT_DB, ratio: LIMITER_RATIO, knee: 0, attack: 0.001, release: 0.1,
+    });
+    // The browser's compressor also turns everything up, by this amount (Web Audio API
+    // specification, "makeup gain"). This takes it off again.
+    const fullScaleDb = PEAK_LIMIT_DB - PEAK_LIMIT_DB / LIMITER_RATIO;
+    this.level = new Gain({ context, gain: 10 ** ((fullScaleDb * 0.6) / 20) });
+    this.input.chain(this.level, output);
+  }
+
+  dispose(): void {
+    this.input.dispose();
+    this.level.dispose();
+  }
+}
+
+/**
+ * The end of the score player's audio: the finished mix goes to the limiter as it is, and
  * through the room when one is chosen. The speakers and the WAV recorder both listen after it.
  *
  * It outlives the player's engine, which is rebuilt when a take or an instrument changes.
@@ -126,11 +159,13 @@ export class ReverbOutput {
   /** Given to the player engine, which calls it for each output it builds. */
   readonly effects: EffectsFunction = (mix, output) => {
     this.dropVoice();
-    const ends = { mix, output };
+    const limiter = new PeakLimiter(output);
+    const ends = { mix, output: limiter.input };
     this.ends = ends;
-    mix.connect(output);
+    mix.connect(limiter.input);
     this.update();
     return () => {
+      limiter.dispose();
       if (this.ends !== ends) return;
       this.dropVoice();
       this.ends = null;

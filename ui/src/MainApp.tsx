@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
@@ -877,6 +877,7 @@ type ScoreTrackControlsPanelProps = {
   instrumentalBus: InstrumentalBusState;
   instrumentalTracksExpanded: boolean;
   disabled?: boolean;
+  reverbControl?: ReactNode;
   // Set when the Song has takes in both modes: the mode whose takes are listed.
   vocalModeShown?: VocalMode | null;
   onShowVocalMode?: (mode: VocalMode) => void;
@@ -901,6 +902,7 @@ const ScoreTrackControlsPanel = ({
   instrumentalBus,
   instrumentalTracksExpanded,
   disabled = false,
+  reverbControl,
   vocalModeShown = null,
   onShowVocalMode,
   onUpdateVocalMute,
@@ -941,6 +943,7 @@ const ScoreTrackControlsPanel = ({
             <PanelLeftClose size={15} aria-hidden="true" />
           </button>
         </div>
+        {reverbControl}
       </div>
 
       <fieldset className="score-tracks-list score-tracks-list-fieldset" disabled={disabled}>
@@ -6958,13 +6961,6 @@ export default function MainApp() {
                   <Square size={15} />
                 </button>
               </div>
-              {reverb && hasScorePlayerTracks && (
-                <ReverbControl
-                  setting={reverb}
-                  disabled={!scorePlayerControls || browserMixBounceActive}
-                  onChange={handleReverbChange}
-                />
-              )}
               <div className="score-action-controls" aria-label="Score export controls">
                 <div className="score-layout-toggle" role="group" aria-label="Score preview layout" data-tour="score-layout">
                   <button
@@ -7091,6 +7087,13 @@ export default function MainApp() {
                     instrumentalBus={instrumentalBus}
                     instrumentalTracksExpanded={instrumentalTracksExpanded}
                     disabled={browserMixBounceActive}
+                    reverbControl={reverb && (
+                      <ReverbControl
+                        setting={reverb}
+                        disabled={!scorePlayerControls || browserMixBounceActive}
+                        onChange={handleReverbChange}
+                      />
+                    )}
                     vocalModeShown={vocalsInBothModes ? vocalModeShown : null}
                     onShowVocalMode={(mode) => {
                       handleMultiTrackStop();

@@ -6,8 +6,12 @@
       import { Gain, OfflineContext } from "tone";
       import { ReverbOutput } from "../../src/player/reverb";
 
-      // Plays two clicks through the player's own output, faster than real time.
-      window.renderRoom = async ({ rate, seconds, clickAt, setting }) => {
+      const samplesOf = (text) =>
+        new Float32Array(Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0)).buffer);
+
+      // Plays a mix (each side's samples as base64) through the player's own output, faster
+      // than real time.
+      window.renderMix = async ({ rate, seconds, left: leftIn, right: rightIn, setting }) => {
         const context = new OfflineContext(2, seconds, rate);
         const mix = new Gain({ context });
         const output = new Gain({ context });
@@ -16,10 +20,9 @@
         reverb.effects(mix, output, false);
         reverb.set(setting);
         const ready = await reverb.whenReady();
-        // One click on each side, so each side's room is heard by itself.
-        const buffer = context.createBuffer(2, clickAt + 1, rate);
-        buffer.getChannelData(0)[clickAt] = 1;
-        buffer.getChannelData(1)[clickAt] = 0.5;
+        const sides = [samplesOf(leftIn), samplesOf(rightIn)];
+        const buffer = context.createBuffer(2, sides[0].length, rate);
+        sides.forEach((side, channel) => buffer.copyToChannel(side, channel));
         const source = context.createBufferSource();
         source.buffer = buffer;
         source.connect(mix.input);
