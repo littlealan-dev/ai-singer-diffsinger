@@ -14,6 +14,14 @@ export interface Announcement {
 
 export const ANNOUNCEMENTS: Announcement[] = [
   {
+    id: 'version_2_2_0',
+    title: 'SightSinger 2.2.0 Update',
+    content: '- **Reverb**: hear your song in a studio, concert hall, church or cathedral. Every song now starts in Studio at 30%. Change it or turn it off in Tracks & Stems.',
+    effect: 'none',
+    date: '2026-12-24',
+    effectiveFrom: '2026-12-24',
+  },
+  {
     id: 'version_2_1_0',
     title: 'SightSinger 2.1.0 Update',
     content: '- **Download zip** now collects the latest take of each part and only charges credits when you download.\n\n**New in 2.0.0**: Sing All, My Songs and song sharing.',
