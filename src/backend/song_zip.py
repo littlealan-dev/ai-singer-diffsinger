@@ -620,7 +620,7 @@ async def _upload(path: Path, key: str, content_type: str, settings) -> None:
 
 def _frozen_reverb(manifest: dict) -> ReverbSetting:
     """The room the user confirmed with the quote, whatever the player says by now."""
-    return from_stored(manifest.get("reverb"))
+    return from_stored(manifest["reverb"]) if "reverb" in manifest else DRY
 
 
 async def _worker_inputs(db, record: dict, orchestrator) -> tuple[Build, dict]:

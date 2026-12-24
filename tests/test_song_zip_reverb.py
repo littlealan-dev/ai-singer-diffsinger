@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from src.backend import reverb_audio, sing_all_package as package
-from src.backend.reverb import ReverbSetting
-from src.backend.sing_all_mix import FULL_INSTRUMENTS_DB, Stem, balanced_mix
+from src.backend.reverb import DEFAULT_REVERB, ReverbSetting
+from src.backend.sing_all_mix import FULL_INSTRUMENTS_DB, PART_DOMINANT_INSTRUMENTS_DB, Stem, balanced_mix
 from tests.test_song_zip import workspace  # noqa: F401 - pytest fixture
 from tests.test_song_zip_credits import _balance, _reservations
 
@@ -51,6 +51,40 @@ def test_a_room_is_on_every_mix_and_on_nothing_else(workspace):  # noqa: F811
                     ReverbSetting(space="church", amount_percent=40))
                 mix = np.frombuffer(archive.read(f"{ROOT_NAME}3 Full mixes/Full mix ({mode}).mp3"), np.float32)
                 np.testing.assert_allclose(mix, expected.ravel())
+
+    asyncio.run(scenario())
+
+
+def test_without_a_choice_every_mix_has_the_default_room_and_the_solo_tracks_stay_dry(workspace):  # noqa: F811
+    w = workspace
+    w.instruments()
+    takes = {"Soprano": w.take("Soprano", "P1"), "Alto": w.take("Alto", "P2")}
+    w.parent(list(takes.values()), mixes="all")
+    w.player.pop("reverb", None)
+
+    async def scenario():
+        quote, record = await _build(w)
+        assert quote["credits"] == 3
+        assert json.loads(record["manifest"])["reverb"] == {
+            "space": "studio", "amountPercent": 30, "presetVersion": "v1"}
+        with zipfile.ZipFile(record["zipPath"]) as archive:
+            names = archive.namelist()
+            stems = {}
+            for part, take in takes.items():
+                source = Path(w.jobs[take]["losslessOutputPath"])
+                solo = next(name for name in names if "1 Solo vocals/" in name and part in name)
+                assert archive.read(solo) == source.read_bytes()
+                stems[part] = Stem(part, package._read_wav(source)[0])
+            instruments = np.full((16000, 2), 0.012, dtype=np.float32)
+            mixes = [name for name in names if name.endswith(".mp3")]
+            assert len(mixes) == 3
+            for name in mixes:
+                part = next((part for part in stems if part in name), None)
+                made = np.frombuffer(archive.read(name), np.float32)
+                chosen = [stems[part]] if part else list(stems.values())
+                level = PART_DOMINANT_INSTRUMENTS_DB if part else FULL_INSTRUMENTS_DB
+                expected, _ = balanced_mix(chosen, instruments, level, 16000, DEFAULT_REVERB)
+                np.testing.assert_allclose(made, expected.ravel())
 
     asyncio.run(scenario())
 

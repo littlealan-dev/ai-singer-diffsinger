@@ -156,7 +156,7 @@ export function ReverbControl({ setting, disabled, onChange }: {
 
   return (
     <div ref={rootRef} className={clsx("reverb-control", { active: on, open })}
-         role="group" aria-label="Reverb" data-testid="reverb-control">
+         role="group" aria-label="Reverb" data-testid="reverb-control" data-tour="reverb">
       <button
         ref={triggerRef}
         type="button"

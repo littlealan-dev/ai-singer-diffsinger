@@ -6,6 +6,8 @@ import "./FeatureTour.css";
 // Shown once: Skip or Done stores this, and the tour never opens again.
 export const FEATURE_TOUR_DONE_KEY = "sightsinger.feature-tour-done";
 const SING_ALL_TOUR_KEY = "sightsinger.sing-all-tour-done";
+// A saved "true" is from before these tips, so whoever finished the tour then still sees them once.
+const ADDED_SINCE_DONE = ["reverb"];
 
 type FeatureTourStep = {
   /** Matches a `data-tour` attribute on the control the step points at. */
@@ -72,6 +74,11 @@ const SING_ALL_TOUR_STEPS: FeatureTourStep[] = [
     target: "sing-all-zip",
     title: "Download zip",
     body: "Download the latest take of every part, plus mixes. Credit costs shown on the button.",
+  },
+  {
+    target: "reverb",
+    title: "Reverb",
+    body: "Choose the room the whole mix is heard in, and turn the knob for how much. Songs start in Studio at 30%.",
   },
 ];
 
@@ -170,7 +177,9 @@ function TourBubble({
 function readSingAllTour(): string[] {
   try {
     const saved = window.localStorage.getItem(SING_ALL_TOUR_KEY);
-    if (saved === "true") return SING_ALL_TOUR_STEPS.map(({ target }) => target);
+    if (saved === "true") {
+      return SING_ALL_TOUR_STEPS.map(({ target }) => target).filter((id) => !ADDED_SINCE_DONE.includes(id));
+    }
     const seen = JSON.parse(saved ?? "[]");
     return Array.isArray(seen) ? SING_ALL_TOUR_STEPS.map(({ target }) => target).filter((id) => seen.includes(id)) : [];
   } catch {
@@ -196,7 +205,7 @@ export default function FeatureTour({ paused }: { paused: boolean }) {
     setSeen(next);
     if (!target) setDismissed(true);
     try {
-      window.localStorage.setItem(SING_ALL_TOUR_KEY, next.length === SING_ALL_TOUR_STEPS.length ? "true" : JSON.stringify(next));
+      window.localStorage.setItem(SING_ALL_TOUR_KEY, JSON.stringify(next));
     } catch {
       // The current page can still advance the tips.
     }
@@ -262,11 +271,22 @@ export default function FeatureTour({ paused }: { paused: boolean }) {
       }
     };
     place();
+    // The score's toolbar grows and shrinks as a Song loads, which moves the controls below it.
+    let { top, left } = element.getBoundingClientRect();
+    let frame = window.requestAnimationFrame(function follow() {
+      const now = element.getBoundingClientRect();
+      if (now.top !== top || now.left !== left) {
+        ({ top, left } = now);
+        place();
+      }
+      frame = window.requestAnimationFrame(follow);
+    });
     element.addEventListener("click", next);
     window.addEventListener("keydown", closeOnEscape);
     window.addEventListener("resize", place);
     document.addEventListener("scroll", place, true);
     return () => {
+      window.cancelAnimationFrame(frame);
       element.classList.remove("feature-tour-target");
       element.removeEventListener("click", next);
       window.removeEventListener("keydown", closeOnEscape);

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 
-import { signInAsE2EUser } from "../auth";
+import { ALL_TIPS_SEEN, signInAsE2EUser } from "../auth";
 
 // The one-time tour steps through the studio's controls, and the voice button
 // names the selected voice.
@@ -30,7 +30,7 @@ async function mockBackend(page: Page): Promise<void> {
 
 async function openStudio(page: Page, testId: string): Promise<void> {
   await mockBackend(page);
-  await page.addInitScript(() => localStorage.setItem("sightsinger.sing-all-tour-done", "true"));
+  await page.addInitScript((seen) => localStorage.setItem("sightsinger.sing-all-tour-done", seen), ALL_TIPS_SEEN);
   // The tour waits until no release announcement is showing. The emulator's
   // rules cannot record a test account dismissing one, and the account's
   // Firestore uid is generated at sign-in, so it cannot be marked seen up
@@ -136,7 +136,7 @@ test("the new tips wait for the announcement and for visible controls", async ({
   await expect(share).toHaveClass(/feature-tour-target/);
   await tour(page).getByRole("button", { name: "Close tour" }).click();
   await expect(tour(page)).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem("sightsinger.sing-all-tour-done"))).toBe("true");
+  expect(await page.evaluate(() => localStorage.getItem("sightsinger.sing-all-tour-done"))).toBe(ALL_TIPS_SEEN);
 });
 
 test("the voice button shows a microphone and the voice name, cut short when too long", async ({ page }) => {

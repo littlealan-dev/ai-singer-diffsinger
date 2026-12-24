@@ -17,7 +17,9 @@ from scripts.reverb.generate_rooms import ROOMS, write_rooms
 from src.backend import reverb_audio, songs
 from src.backend.app_help import APP_HELP
 from src.backend.audio_mix import MixTrackSource, render_mix_to_wav
-from src.backend.reverb import ReverbChange, ReverbSetting, changed, from_stored, of_player
+from src.backend.reverb import (
+    DEFAULT_REVERB, DRY, ReverbChange, ReverbSetting, changed, from_stored, of_player,
+)
 from src.backend.reverb_audio import RoomUnavailableError, apply_room, require_room
 from src.backend.sing_all_mix import Stem, balanced_mix
 from src.mcp.tools import list_tools
@@ -43,8 +45,15 @@ EXPORT_ENABLED = {**ENABLED, "BACKEND_EXPORT_MIX_ENABLED": "true"}
     {"space": "church", "amountPercent": 101, "presetVersion": "v1"},
     {"space": "church", "amountPercent": 40, "presetVersion": "v9"},
 ])
-def test_a_song_without_a_usable_setting_is_off_with_thirty_remembered(stored):
-    assert from_stored(stored) == ReverbSetting(space="off", amount_percent=30, preset_version="v1")
+def test_a_song_without_a_usable_setting_has_the_default_studio_at_thirty(stored):
+    assert from_stored(stored) == DEFAULT_REVERB == ReverbSetting(
+        space="studio", amount_percent=30, preset_version="v1")
+
+
+def test_a_song_turned_off_stays_off():
+    off = ReverbSetting(space="off", amount_percent=30)
+    assert from_stored(off.stored()) == off
+    assert not off.active and not DRY.active
 
 
 def test_a_setting_reads_back_as_saved_and_belongs_to_its_score():
@@ -52,7 +61,7 @@ def test_a_setting_reads_back_as_saved_and_belongs_to_its_score():
     assert from_stored(CHURCH.stored()) == CHURCH
     player = {"scoreId": "score", "reverb": CHURCH.stored()}
     assert of_player(player, "score") == CHURCH
-    assert of_player(player, "another-score") == of_player(None, "score") == ReverbSetting()
+    assert of_player(player, "another-score") == of_player(None, "score") == DEFAULT_REVERB
 
 
 @pytest.mark.parametrize("space,amount,active", [
@@ -114,14 +123,20 @@ def test_saving_the_mix_keeps_the_room_when_an_older_page_leaves_it_out(workspac
         with pytest.raises(PermissionError):
             await store.change_reverb(sid, "someone-else", ReverbChange(space="off"))
 
-        # Another Song is not touched, and asking for an amount there saves nothing.
+        # Another Song is not touched: its amount is still counted from the default.
+        assert of_player(await store.get_player(other, OWNER), other_score) == DEFAULT_REVERB
+        assert await store.change_reverb(other, OWNER, ReverbChange(amount_change=10)) == ReverbSetting(
+            space="studio", amount_percent=40)
+        # Off, an amount alone names no room, and nothing is saved.
+        await store.change_reverb(other, OWNER, ReverbChange(space="off"))
         assert await store.change_reverb(other, OWNER, ReverbChange(amount_change=10)) is None
-        assert of_player(await store.get_player(other, OWNER), other_score) == ReverbSetting()
+        assert of_player(await store.get_player(other, OWNER), other_score) == ReverbSetting(
+            space="off", amount_percent=40)
 
-        # A new score starts dry.
+        # A new score starts with the default.
         new_score = await _upload(store, sid)
         response = songs.player_response(await store.get_player(sid, OWNER), score_id=new_score)
-        assert response["reverb"] == ReverbSetting().model_dump()
+        assert response["reverb"] == DEFAULT_REVERB.model_dump()
 
     asyncio.run(scenario())
 
@@ -281,7 +296,9 @@ def test_the_room_is_saved_and_restored_with_the_song(client_with_env):  # noqa:
     http, _ = client_with_env
     session_id = _create_session(http)
     upload = _upload_score(http, session_id).json()
-    assert upload["reverb"] == {"space": "off", "amount_percent": 30, "preset_version": "v1"}
+    default = {"space": "studio", "amount_percent": 30, "preset_version": "v1"}
+    assert upload["reverb"] == default
+    assert http.get(f"/songs/{session_id}/player").json()["reverb"] == default
     assert _save_mix(http, session_id, upload["score_id"], CHURCH.model_dump()).status_code == 200
     for path in ("player", "workspace"):
         body = http.get(f"/songs/{session_id}/{path}").json()
