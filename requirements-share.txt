@@ -5,5 +5,6 @@ google-cloud-storage>=2.14.0
 httpx>=0.27.0
 Pillow>=11.0.0
 # Draw a thumbnail for a Song from before thumbnails existed (loaded only then).
-verovio>=6.4.1,<7
+# 6.5.0 dropped the Leipzig.css that score_thumbnail.py reads its fonts from.
+verovio==6.4.1
 resvg-py>=0.5.0,<0.6
