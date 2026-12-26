@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+"${ROOT_DIR}/scripts/start_fermata_reader_dev.sh"
 "${ROOT_DIR}/scripts/start_preprocess_worker_dev.sh"
 "${ROOT_DIR}/scripts/start_synthesis_worker_dev.sh"
 "${ROOT_DIR}/scripts/start_synthesis_worker_premium_dev.sh"

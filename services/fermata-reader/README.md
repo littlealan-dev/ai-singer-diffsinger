@@ -1,7 +1,8 @@
 # Fermata reader
 
-From the repository root, run `scripts/run_fermata_reader_local.sh` with port
-8091 free. The script binds to loopback. Configure the local API with
+`scripts/start_all_dev.sh` starts the reader with the other dev services. To run
+it alone in the foreground, use `scripts/run_fermata_reader_local.sh` with port
+8091 free. It binds to loopback. Configure the local API with
 `FERMATA_READER_URL=http://127.0.0.1:8091` and `FERMATA_READER_AUTH=none`.
 The client defaults to Google ID tokens and a 30-second timeout.
 The container listens on all interfaces on `$PORT` and relies on the private
@@ -23,4 +24,4 @@ headers so the facts body stays identical to the phase 0 output.
 
 Run `cargo test --release` here. Set `SIG246_CORPUS` to the directory containing
 `cpdl/` to include both golden scores. Keep the corpus outside the repository.
-See [credits](CREDITS.md) for the upstream pin and patch.
+See [credits](CREDITS.md) for the upstream pin and patches.

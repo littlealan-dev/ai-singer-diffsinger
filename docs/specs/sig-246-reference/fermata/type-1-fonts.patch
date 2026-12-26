@@ -1,0 +1,200 @@
+--- a/crates/fm-vector/src/page.rs
++++ b/crates/fm-vector/src/page.rs
+@@ -317,7 +317,7 @@
+ 
+ /// A glyph as drawn, before its font is known for a music font or one of words.
+ struct Drawn {
+-    /// The font's key (`TYPE1` and the size, or `TYPE3`, where the PDF library has none).
++    /// The font's key: its content's, or `TYPE3`.
+     font: u128,
+     code: u32,
+     chars: Vec<char>,
+@@ -425,16 +425,9 @@
+ /// What stands for the Unicode of a glyph that has none.
+ const NO_UNICODE: char = '\0';
+ 
+-/// The fonts with no key of their own: a Type 3 font's glyphs, and (plus four times the size) a
+-/// Type 1 font's.
++/// The key of a Type 3 font's glyphs, which have none of their own.
+ const TYPE3: u128 = 1;
+-const TYPE1: u128 = 1 << 16;
+ 
+-/// Whether a font's key is a Type 1 font's size, not a font's own key.
+-fn is_type1(key: u128) -> bool {
+-    (TYPE1..2 * TYPE1).contains(&key)
+-}
+-
+ /// A font's part and how its glyphs name their bytes.
+ type Fonts = HashMap<u128, (Role, Decoding)>;
+ 
+@@ -1099,7 +1092,6 @@
+             let tall = g.high > 0.4;
+             let sym = match role {
+                 Role::MScore(f, _) => mscore::glyph(f, c as u32),
+-                Role::Main(f) if is_type1(g.font) => legacy::merged_glyph(f, byte, g.high),
+                 Role::Main(f) => legacy::main_glyph(f, byte, tall),
+                 Role::Special => legacy::special_glyph(byte, tall),
+                 Role::Marks => legacy::marks_glyph(byte, tall),
+@@ -1704,16 +1696,14 @@
+                     if !self.named.is_empty() {
+                         named = self.named.get(&og.identifier().cache_key()).copied();
+                     }
+-                    // (a Type 1 font has no key to be had: its glyphs of one size stand for one
+-                    // font, which a music font's are)
+-                    let font = og
+-                        .font_data()
+-                        .map_or(TYPE1 + (size * 4.0).round() as u128, |d| {
+-                            self.font_names
+-                                .entry(d.cache_key)
+-                                .or_insert_with(|| d.postscript_name.unwrap_or_default());
+-                            d.cache_key
+-                        });
++                    // (a Type 1 font has no data to be had, so no name, but is known by its
++                    // content as any other: two fonts of one size are two)
++                    let font = og.font_key();
++                    if let Some(d) = og.font_data() {
++                        self.font_names
++                            .entry(font)
++                            .or_insert_with(|| d.postscript_name.unwrap_or_default());
++                    }
+                     let outline = og.outline();
+                     sig = signature(&outline);
+                     (
+@@ -2051,6 +2041,32 @@
+             d.font_names.insert(KEY, n.to_string());
+         }
+         font_roles(std::iter::once(&d)).get(&KEY).map(|r| r.0)
++    }
++
++    #[test]
++    fn two_type_1_fonts_of_one_size_are_two_fonts() {
++        // the same letter 20 large in two of the PDF standard's Type 1 fonts
++        let objects = [
++            "<</Type/Catalog/Pages 2 0 R>>",
++            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
++            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R\
++             /Resources<</Font<</A 5 0 R/B 6 0 R>>>>>>",
++            "<</Length 56>>stream\n\
++             BT /A 20 Tf 20 100 Td (H) Tj /B 20 Tf 40 0 Td (H) Tj ET \nendstream",
++            "<</Type/Font/Subtype/Type1/BaseFont/Times-Roman>>",
++            "<</Type/Font/Subtype/Type1/BaseFont/Courier>>",
++        ];
++        let mut pdf = "%PDF-1.4\n".to_string();
++        let mut table = "0000000000 65535 f \n".to_string();
++        for (i, o) in objects.iter().enumerate() {
++            table += &format!("{:010} 00000 n \n", pdf.len());
++            pdf += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
++        }
++        let at = pdf.len();
++        pdf += &format!("xref\n0 7\n{table}trailer<</Size 7/Root 1 0 R>>\nstartxref\n{at}\n%%EOF");
++        let taken = fonts_as_taken(pdf.as_bytes()).unwrap();
++        let fonts: BTreeSet<&str> = taken.lines().filter_map(|l| l.split('\t').next()).collect();
++        assert_eq!(fonts.len(), 2, "{taken}");
+     }
+ 
+     #[test]
+@@ -2489,7 +2505,7 @@
+     }
+ 
+     fn named(code: u32, x0: f64, y: f64, size: f64) -> Drawn {
+-        let mut g = drawn(TYPE1 + 80, 0, 0.26);
++        let mut g = drawn(80, 0, 0.26);
+         (g.x0, g.x1_ink, g.y, g.size) = (x0, x0 + 0.33 * size, y, size);
+         g.named = Some(Some(legacy::Sym {
+             code,
+@@ -2501,7 +2517,7 @@
+     }
+ 
+     fn letter(ch: char, x0: f64, base: f64, size: f64) -> Drawn {
+-        let mut g = drawn(TYPE1 + 44, 0, 0.5);
++        let mut g = drawn(44, 0, 0.5);
+         (g.chars, g.x0, g.y, g.size) = (vec![ch], x0, base, size);
+         g.x1_adv = Some(x0 + 0.5 * size);
+         g
+@@ -2763,25 +2779,25 @@
+         // capella's: black noteheads at 0xE5, a clef at `A`; beside it the same font smaller
+         let mut dev = Collect::default();
+         dev.drawn
+-            .extend((0..20).map(|_| drawn(TYPE1 + 80, 0xE5, 0.26)));
+-        dev.drawn.push(drawn(TYPE1 + 80, 0x41, 1.7));
+-        dev.drawn.push(drawn(TYPE1 + 52, 0x70, 0.44));
++            .extend((0..20).map(|_| drawn(80, 0xE5, 0.26)));
++        dev.drawn.push(drawn(80, 0x41, 1.7));
++        dev.drawn.push(drawn(52, 0x70, 0.44));
+         let fonts = font_roles([&dev].into_iter());
+         let main = (Role::Main(Family::Capella), Decoding::Private);
+-        assert_eq!(fonts.get(&(TYPE1 + 80)), Some(&main));
+-        assert_eq!(fonts.get(&(TYPE1 + 52)), Some(&main));
++        assert_eq!(fonts.get(&80), Some(&main));
++        assert_eq!(fonts.get(&52), Some(&main));
+         dev.sort_glyphs(&fonts);
+         let codes: BTreeSet<u32> = dev.glyphs.iter().map(|g| g.code).collect();
+         assert_eq!(codes, BTreeSet::from([0xE0A4, 0xE050, 0xE520]));
+         // Sonata's layout: noteheads at 0xCF, where 0xE4 is an eighth rest
+         let mut dev = Collect::default();
+         dev.drawn
+-            .extend((0..20).map(|_| drawn(TYPE1 + 80, 0xCF, 0.26)));
++            .extend((0..20).map(|_| drawn(80, 0xCF, 0.26)));
+         dev.drawn
+-            .extend((0..9).map(|_| drawn(TYPE1 + 80, 0xE4, 0.45)));
++            .extend((0..9).map(|_| drawn(80, 0xE4, 0.45)));
+         let fonts = font_roles([&dev].into_iter());
+         let either = (Role::Main(Family::Either), Decoding::Private);
+-        assert_eq!(fonts.get(&(TYPE1 + 80)), Some(&either));
++        assert_eq!(fonts.get(&80), Some(&either));
+     }
+ 
+     #[test]
+--- a/crates/fm-vector/src/legacy.rs
++++ b/crates/fm-vector/src/legacy.rs
+@@ -530,22 +530,7 @@
+         // the numbers over tuplets: 3 and 6 seen, the digits in a row
+         0xF7..=0xFF => sym(0xE880 + (byte - 0xF6) as u32),
+         _ => None,
+-    }
+-}
+-
+-/// The SMuFL glyph of a byte of a Type 1 music font's glyphs, which are grouped by their size
+-/// for want of the font's name: Sibelius's music font and Opus Special beside it at one size are
+-/// one group. What the music font has not, Opus Special's dots (told from Finale's glyphs at
+-/// those bytes by their height, `high` ems) and small noteheads are.
+-pub fn merged_glyph(family: Family, byte: u8, high: f64) -> Option<Sym> {
+-    let tall = high > 0.4;
+-    let opus = matches!(family, Family::Opus | Family::Either);
+-    let dot = matches!(byte, 0xAA | 0x99 | 0x00 | 0x24) && high < 0.15;
+-    let small_head = matches!(byte, 0x65 | 0x66 | 0x45 | 0x46) && high < 0.3;
+-    if opus && (dot || small_head) {
+-        return special_glyph(byte, tall);
+     }
+-    main_glyph(family, byte, tall)
+ }
+ 
+ /// The SMuFL glyph of a byte of Opus Special: grace noteheads and flags, dots, the brace.
+@@ -630,27 +615,6 @@
+         assert_eq!(g(Family::Maestro, 0x56), Some(0xE052));
+         // and its flat in parentheses
+         assert_eq!(g(Family::Maestro, 0x41), Some(0xE260));
+-    }
+-
+-    #[test]
+-    fn a_type_1_group_holds_the_music_font_and_its_companion() {
+-        // Opus Special's dot (a tenth of an em high) among the music font's glyphs
+-        let dot = merged_glyph(Family::Either, 0xAA, 0.09).unwrap();
+-        assert_eq!(dot.code, DOT_BY_PLACE);
+-        // Finale's italic 2 at that byte is no dot
+-        assert!(merged_glyph(Family::Either, 0xAA, 0.3).is_none());
+-        // a small notehead at F, where Finale has its mezzo forte
+-        assert_eq!(merged_glyph(Family::Either, 0x46, 0.2).unwrap().scale, 0.6);
+-        assert_eq!(
+-            merged_glyph(Family::Either, 0x46, 0.6).unwrap().code,
+-            0xE52D
+-        );
+-        // the music font's own glyphs as ever
+-        assert_eq!(
+-            merged_glyph(Family::Either, 0xCF, 0.26).unwrap().code,
+-            0xE0A4
+-        );
+-        assert!(merged_glyph(Family::Doremi, 0xAA, 0.09).is_none());
+     }
+ 
+     #[test]
