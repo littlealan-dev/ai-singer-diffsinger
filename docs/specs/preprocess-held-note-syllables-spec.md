@@ -126,11 +126,46 @@ answers, no LLM:
 - Not tested: audio, and German. The German dictionary tried (Keiro_Revenant) has no entry for
   "heilige", which is a separate problem.
 
-## 8. If approved: the change
+## 8. Where it goes in the split pipeline
+
+The chooser and the plan don't change: no new question, no new plan field, no prompt change. The rule
+is one new step in the executor (`_execute_timeline_sections`), once per lane:
+
+```
+build_sheet → chooser → assemble_plan                          as today
+_execute_timeline_sections, for one lane:
+    for each section:
+        pick the notes                                         as today
+        _propagate_lyrics: one syllable per note               as today
+        remember which text line this section used             NEW, one line
+    _enforce_non_overlapping_sequence: clean up overlaps       as today
+    join the lost syllables (section 3)                        NEW step
+    _validate_transformed_notes: check the lane                as today
+    save the lane                                              CHANGED: can write two syllables on a note
+later:
+    parse_score reads the file                                 CHANGED: reads them back
+    align_phonemes_to_notes sings it                           CHANGED: sings them in turn
+```
+
+- **Why after the clean-up:** the clean-up can still shorten or drop notes, and "the lane still holds
+  the note" must be true of the final notes.
+- **Why not inside `_propagate_lyrics`:** that step sees one section at a time, and a word can cross two
+  sections. The new step reads the text line uncut.
+- **Reports:** a joined syllable leaves the section's `dropped_source_lyrics` list, so that list then
+  shows only what is really lost.
+- **Who gets it:** splits asked for in chat and Sing All run the same job, so both do.
+- **Existing Songs:** a part that is already split keeps its text until it is split again.
+- **Release:** the voice and reader changes go live before the split change. In the other order, a new
+  split would be sung with "li" late until they follow.
+
+The prototype gives the same results in this position: the same 20 lane notes, no status or note count
+changes, and the same test results.
+
+## 9. If approved: the change
 
 | File | Change |
 |---|---|
-| `src/api/voice_parts.py` | the join step after all fitting rules, grouping words **before** cutting to the section's bars; the file writer writes several syllables on a note |
+| `src/api/voice_parts.py` | the join step (section 8); the file writer writes several syllables on a note |
 | `src/musicxml/parser.py` | read several syllables of one word on one note |
 | `src/api/synthesize.py` | sing them one after the other (section 5) |
 | `tests/test_preprocess_held_note_syllables.py` | the cases in section 3, "notes unchanged", saving and re-reading, and the voice |
