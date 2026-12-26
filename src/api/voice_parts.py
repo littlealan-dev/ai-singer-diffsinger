@@ -12,12 +12,14 @@ import tempfile
 import threading
 import unicodedata
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import xml.etree.ElementTree as ET
 from src.api.voice_part_lint_rules import get_lint_rule_spec, get_postflight_validation_spec
+from src.mcp.logging_utils import get_logger
+from src.musicxml.lyric_syllables import join_syllables, note_syllables
 from src.musicxml.part_reference import resolve_part_reference
 from src.musicxml.solfege import GENERATED_LYRIC_NAME
 from src.musicxml.hidden_notation import visible_notes
@@ -65,6 +67,8 @@ _ARTIFACT_LOCKS_GUARD = threading.Lock()
 _ARTIFACT_LOCKS: Dict[str, threading.Lock] = {}
 _TRANSFORM_ARTIFACT_INDEX: Dict[str, Dict[str, Any]] = {}
 MUSICXML_APPEND_FAILED_ACTION = "musicxml_append_failed"
+
+logger = get_logger(__name__)
 
 
 class MusicXmlAppendError(Exception):
@@ -1531,7 +1535,12 @@ def _execute_preprocess_plan(score: Dict[str, Any], plan: Dict[str, Any]) -> Dic
         if isinstance(part_index, int) and isinstance(voice_part_id, str) and voice_part_id.strip():
             explicit_targets_by_part.setdefault(part_index, set()).add(voice_part_id.strip())
 
-    for target_entry in targets:
+    # Every lane gets its notes before the first one is saved: whether a printed
+    # note was lost shows only when all the lanes of its part are known.
+    timeline_lanes = [_prebuild_timeline_lane(original_score, target) for target in targets]
+    _place_held_syllables(original_score, targets, timeline_lanes)
+
+    for target_entry, timeline_lane in zip(targets, timeline_lanes, strict=True):
         target_input_score = deepcopy(working_score)
         current_parts = target_input_score.get("parts") or []
         extra_parts = (
@@ -1543,7 +1552,7 @@ def _execute_preprocess_plan(score: Dict[str, Any], plan: Dict[str, Any]) -> Dic
         # still reference original lyric/melody sources from the same input score.
         target_input_score["parts"] = [deepcopy(part) for part in original_parts] + extra_parts
         result = _execute_single_preprocess_target(
-            target_input_score, target_entry, printed_index=printed_index
+            target_input_score, target_entry, printed_index=printed_index, lane=timeline_lane
         )
         target_outputs.append(_build_preprocess_target_output(result))
         if result.get("status") not in {"ready", "ready_with_warnings"}:
@@ -3005,16 +3014,258 @@ def _resolved_derived_lane(target_entry: Dict[str, Any]) -> Optional[Dict[str, A
     return output
 
 
+@dataclass(frozen=True)
+class _SectionLyricLine:
+    """The text line that one section of a lane reads its words from."""
+
+    syllables: List[Dict[str, Any]]  # in singing order, not cut to the section's bars
+    own_staff: bool
+    voice: Optional[str]
+    measure_range: Tuple[int, int]
+    section_index: int
+
+
+@dataclass
+class _TimelineLane:
+    """One lane with its notes and words, before it is checked and saved."""
+
+    part_index: int
+    target_voice_part_id: str
+    target_voice: str
+    split_shared_note_policy: str
+    notes: List[Dict[str, Any]]
+    source_notes: List[Dict[str, Any]]
+    section_results: List[Dict[str, Any]]
+    propagated: bool
+    first_source_ref: Optional[Dict[str, Any]]
+    lyric_lines: List[_SectionLyricLine]
+    warnings: List[Dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _HeldSyllable:
+    """A syllable of a word the lane is singing, and the lane note that must sing it."""
+
+    syllable: Dict[str, Any]
+    note: Dict[str, Any]
+    joins: bool  # False when a tied note without text starts on the syllable's beat
+    section_index: int
+
+
+def _source_part_indices(target_entry: Dict[str, Any], key: str) -> set[int]:
+    """The parts a lane's sections read their notes (melody_source) or words (lyric_source) from."""
+    return {
+        int(section[key]["part_index"])
+        for section in target_entry.get("sections") or []
+        if isinstance(section.get(key), dict)
+    }
+
+
+def _prebuild_timeline_lane(
+    score: Dict[str, Any], target_entry: Dict[str, Any]
+) -> Optional[_TimelineLane]:
+    """Build a lane ahead of saving, or return None to leave it to the save step.
+
+    The save step reports a lane that can't be built, and it is the only one that
+    sees the lanes saved before it, should a lane read from one of those.
+    """
+    if not target_entry.get("sections"):
+        return None
+    read_parts = (
+        _source_part_indices(target_entry, "melody_source")
+        | _source_part_indices(target_entry, "lyric_source")
+    )
+    if any(index >= len(score.get("parts") or []) for index in read_parts):
+        return None
+    lane = _build_timeline_lane(score, target_entry)
+    return lane if isinstance(lane, _TimelineLane) else None
+
+
+def _place_held_syllables(
+    score: Dict[str, Any],
+    targets: Sequence[Dict[str, Any]],
+    lanes: Sequence[Optional[_TimelineLane]],
+) -> None:
+    """Give each lane the rest of a word it has started and is still holding.
+
+    A split never changes the printed notes, so a syllable that starts while the
+    lane holds a note joins that note's text. A note with several syllables could
+    also hide a printed note that the split lost. So a syllable joins only when
+    every printed note of the part is in one of its lanes, and the held note has
+    the start, pitch and length it is printed with.
+    """
+    by_part: Dict[int, List[Tuple[Dict[str, Any], Optional[_TimelineLane]]]] = {}
+    for target_entry, lane in zip(targets, lanes, strict=True):
+        by_part.setdefault(int(target_entry["target"]["part_index"]), []).append((target_entry, lane))
+    for part_index, part_targets in by_part.items():
+        part_lanes = [lane for _, lane in part_targets if lane is not None]
+        if len(part_lanes) < len(part_targets):
+            continue
+        held_by_lane = [_find_held_syllables(lane) for lane in part_lanes]
+        if not any(held_by_lane):
+            continue
+        lost_notes = _printed_notes_not_copied(score, part_index, part_lanes)
+        for (target_entry, _), lane, held_syllables in zip(
+            part_targets, part_lanes, held_by_lane, strict=True
+        ):
+            printed = {
+                _note_signature(note)
+                for index in {part_index} | _source_part_indices(target_entry, "melody_source")
+                for note in visible_notes(score["parts"][index].get("notes"))
+            }
+            refused: List[_HeldSyllable] = []
+            for held in held_syllables:
+                if not held.joins:
+                    _copy_lyric_fields(held.note, held.syllable)
+                elif lost_notes or _note_signature(held.note) not in printed:
+                    refused.append(held)
+                    continue
+                else:
+                    join_syllables(held.note, held.syllable)
+                _count_syllable_as_sung(lane.section_results[held.section_index], held.syllable)
+            if refused:
+                lane.warnings.append(
+                    _held_syllables_not_joined_warning(part_index, lane, refused, lost_notes)
+                )
+
+
+def _find_held_syllables(lane: _TimelineLane) -> List[_HeldSyllable]:
+    """Find the syllables a lane drops while it is still singing their word.
+
+    For each word of the text line, in order:
+        a lane note already has the syllable                   -> nothing to do
+        the lane has not sung an earlier syllable of the word  -> leave it: the lane keeps holding
+        a tied lane note without text starts on that beat      -> that note sings it
+        the lane still holds the note with the syllable before -> it joins that note
+        otherwise (the lane rests, or it moved on)             -> leave it
+    """
+    found: List[_HeldSyllable] = []
+    sung = [note for note in lane.notes if _is_countable_sung_note(note)]
+    for line in lane.lyric_lines:
+        words = [
+            note for note in line.syllables
+            if _lyric_kind(note) == "word"
+            and not _is_generated_solfege_lyric(note)
+            and (line.voice is None or _voice_key(note.get("voice")) == line.voice)
+        ]
+        staves = {_staff_scope_key(note) for note in sung} if line.own_staff else {None}
+        for staff in sorted(staves, key=str):
+            syllable_at: Dict[float, Dict[str, Any]] = {}
+            for note in words:
+                if staff is None or _staff_scope_key(note) == staff:
+                    syllable_at.setdefault(round(float(note.get("offset_beats") or 0.0), 6), note)
+            lane_note_at = {
+                round(float(note.get("offset_beats") or 0.0), 6): note
+                for note in sung
+                if staff is None or _staff_scope_key(note) == staff
+            }
+            singing: Optional[Dict[str, Any]] = None  # the lane note with the word's latest syllable
+            word_goes_on = False
+            for beat, syllable in sorted(syllable_at.items(), key=lambda item: item[0]):
+                tag = str(syllable.get("syllabic") or "single").strip().lower()
+                if not (word_goes_on and tag in {"middle", "end"}):
+                    singing = None
+                word_goes_on = tag in {"begin", "middle"}
+                note = lane_note_at.get(beat)
+                if (
+                    note is not None
+                    and _lyric_kind(note) == "word"
+                    and note.get("lyric") == syllable.get("lyric")
+                ):
+                    singing = note
+                    continue
+                if singing is None or not _note_in_measure_range(syllable, line.measure_range):
+                    continue
+                if note is not None:
+                    if note.get("tie_type") not in {"stop", "continue"} or _lyric_kind(note) == "word":
+                        continue
+                    singing = note
+                else:
+                    held_until = float(singing.get("offset_beats") or 0.0) + float(
+                        singing.get("duration_beats") or 0.0
+                    )
+                    if beat >= held_until - 1e-6:
+                        continue
+                found.append(
+                    _HeldSyllable(
+                        syllable=syllable,
+                        note=singing,
+                        joins=note is None,
+                        section_index=line.section_index,
+                    )
+                )
+    return found
+
+
+def _printed_notes_not_copied(
+    score: Dict[str, Any], part_index: int, lanes: Sequence[_TimelineLane]
+) -> List[Dict[str, Any]]:
+    """Return the part's printed notes whose start and pitch are in none of its lanes."""
+    def start_and_pitch(note: Dict[str, Any]) -> Tuple[float, float]:
+        start, _, pitch = _note_signature(note)
+        return start, pitch
+
+    copied = {
+        start_and_pitch(note)
+        for lane in lanes for note in lane.notes if _is_countable_sung_note(note)
+    }
+    return [
+        note for note in visible_notes(score["parts"][part_index].get("notes"))
+        if _is_countable_sung_note(note) and start_and_pitch(note) not in copied
+    ]
+
+
+def _count_syllable_as_sung(section_result: Dict[str, Any], syllable: Dict[str, Any]) -> None:
+    """Move a syllable from a section's dropped words to its sung ones."""
+    dropped = section_result["dropped_source_lyrics"]
+    still_dropped = [
+        item for item in dropped
+        if (item["offset_beats"], item["lyric"])
+        != (float(syllable.get("offset_beats") or 0.0), syllable.get("lyric"))
+    ]
+    section_result["dropped_source_lyrics"] = still_dropped
+    section_result["dropped_source_lyrics_count"] = len(still_dropped)
+    section_result["mapped_source_lyrics_count"] += len(dropped) - len(still_dropped)
+
+
+def _held_syllables_not_joined_warning(
+    part_index: int,
+    lane: _TimelineLane,
+    refused: Sequence[_HeldSyllable],
+    lost_notes: Sequence[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Report syllables left out because the lane's notes do not match the printed ones."""
+    wrong_notes = list(lost_notes) or [held.note for held in refused]
+    warning = {
+        "code": "held_syllables_not_joined",
+        "reason": "printed_notes_not_copied" if lost_notes else "held_note_changed",
+        "note_measures": sorted({int(note.get("measure_number") or 0) for note in wrong_notes}),
+        "note_count": len(wrong_notes),
+        "syllable_measures": sorted(
+            {int(held.syllable.get("measure_number") or 0) for held in refused}
+        ),
+        "syllable_count": len(refused),
+    }
+    logger.warning(
+        "held_syllables_not_joined part_index=%s lane=%s details=%s",
+        part_index, lane.target_voice_part_id, warning,
+    )
+    return warning
+
+
 def _execute_single_preprocess_target(
     score: Dict[str, Any],
     target_entry: Dict[str, Any],
     *,
     printed_index: Sequence[Tuple[float, float]],
+    lane: Optional[_TimelineLane] = None,
 ) -> Dict[str, Any]:
     target_ref = target_entry["target"]
     sections = target_entry.get("sections") or []
     if sections:
-        return _execute_timeline_sections(score, target_entry, printed_index=printed_index)
+        return _execute_timeline_sections(
+            score, target_entry, printed_index=printed_index, lane=lane
+        )
     actions = target_entry.get("actions") or []
     split_action = next((action for action in actions if action["type"] == "split_voice_part"), None)
     duplicate_actions = [
@@ -3245,15 +3496,11 @@ def _generate_same_part_voice_part_derivations(
     return last_result
 
 
-def _execute_timeline_sections(
-    score: Dict[str, Any],
-    target_entry: Dict[str, Any],
-    *,
-    allow_repair: bool = True,
-    printed_index: Sequence[Tuple[float, float]],
-) -> Dict[str, Any]:
+def _build_timeline_lane(
+    score: Dict[str, Any], target_entry: Dict[str, Any]
+) -> _TimelineLane | Dict[str, Any]:
+    """Pick one lane's notes and words, section by section; or return why it can't be done."""
     target_ref = target_entry["target"]
-    derived_lane = _resolved_derived_lane(target_entry)
     part_index = int(target_ref["part_index"])
     target_voice_part_id = str(target_ref["voice_part_id"])
     verse_number = _normalize_verse_number(target_entry.get("verse_number", "1"))
@@ -3308,6 +3555,7 @@ def _execute_timeline_sections(
     section_quality_issues: List[Dict[str, Any]] = []
     propagated = False
     first_source_ref: Optional[Dict[str, Any]] = None
+    lyric_lines: List[_SectionLyricLine] = []
 
     for section in target_entry.get("sections") or []:
         start_measure = int(section["start_measure"])
@@ -3387,6 +3635,7 @@ def _execute_timeline_sections(
                 source_line = section.get("lyric_source_line")
                 line_voice: Optional[str] = None
                 own_voice_exception = False
+                uncut_source_notes: Optional[List[Dict[str, Any]]] = None
                 if (
                     not isinstance(melody_source, dict)
                     and not _has_sung_note_in_measure_range(
@@ -3436,14 +3685,18 @@ def _execute_timeline_sections(
                         if source_meta is not None else None
                     )
                 elif isinstance(source_line, dict) and isinstance(source_line.get("staff"), str):
-                    override_source_notes = _resolve_staff_lyric_source_notes(
+                    uncut_source_notes = _resolve_staff_lyric_source_notes(
                         source_score,
                         source_part_index=int(lyric_source["part_index"]),
                         staff=source_line["staff"],
                         source_voice_part_id=source_line.get("voice_part_id"),
                         verse_number=verse_number,
                         copy_all_verses=copy_all_verses,
-                        measure_range=(start_measure, end_measure),
+                    )
+                    override_source_notes = (
+                        [note for note in uncut_source_notes
+                         if _note_in_measure_range(note, (start_measure, end_measure))]
+                        if uncut_source_notes is not None else None
                     )
                 else:
                     override_source_notes = _resolve_source_notes(
@@ -3469,6 +3722,22 @@ def _execute_timeline_sections(
                     }
                 source_notes_for_validation.extend(override_source_notes)
                 propagated = True
+                lyric_lines.append(
+                    _SectionLyricLine(
+                        syllables=[
+                            item["note"]
+                            for item in _build_source_timeline(
+                                uncut_source_notes or override_source_notes,
+                                verse_number=verse_number,
+                                copy_all_verses=copy_all_verses,
+                            )
+                        ],
+                        own_staff=section.get("lyric_strategy") == "staff_line",
+                        voice=line_voice,
+                        measure_range=(start_measure, end_measure),
+                        section_index=len(section_results),
+                    )
+                )
                 working_notes, propagation_diag = _propagate_lyrics(
                     target_notes=working_notes,
                     source_notes=override_source_notes,
@@ -3595,6 +3864,42 @@ def _execute_timeline_sections(
     working_notes = _enforce_non_overlapping_sequence(
         working_notes, prefer_high=prefer_high
     )
+    return _TimelineLane(
+        part_index=part_index,
+        target_voice_part_id=target_voice_part_id,
+        target_voice=target_voice,
+        split_shared_note_policy=split_shared_note_policy,
+        notes=working_notes,
+        source_notes=source_notes_for_validation,
+        section_results=section_results,
+        propagated=propagated,
+        first_source_ref=first_source_ref,
+        lyric_lines=lyric_lines,
+    )
+
+
+def _execute_timeline_sections(
+    score: Dict[str, Any],
+    target_entry: Dict[str, Any],
+    *,
+    allow_repair: bool = True,
+    printed_index: Sequence[Tuple[float, float]],
+    lane: Optional[_TimelineLane] = None,
+) -> Dict[str, Any]:
+    """Check one lane and save it into the score. Builds the lane unless it is given."""
+    if lane is None:
+        built = _build_timeline_lane(score, target_entry)
+        if not isinstance(built, _TimelineLane):
+            return built
+        lane = built
+    derived_lane = _resolved_derived_lane(target_entry)
+    part_index = lane.part_index
+    target_voice_part_id = lane.target_voice_part_id
+    working_notes = lane.notes
+    section_results = lane.section_results
+    first_source_ref = lane.first_source_ref
+    source_score = deepcopy(score)
+    part = source_score["parts"][part_index]
     transformed_part = dict(part)
     transformed_part["_source_part_index"] = part_index
     transformed_part["_source_part_id"] = part.get("part_id")
@@ -3605,7 +3910,7 @@ def _execute_timeline_sections(
 
     validation = _validate_transformed_notes(
         transformed_notes=working_notes,
-        source_notes=source_notes_for_validation,
+        source_notes=lane.source_notes,
         printed_index=printed_index,
     )
     structural = validation.get("structural") or {}
@@ -3676,7 +3981,7 @@ def _execute_timeline_sections(
             ],
         )
     status = "ready"
-    warnings: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = list(lane.warnings)
     if validation["missing_lyric_sung_note_count"] > 0:
         if validation["lyric_coverage_ratio"] >= 0.90:
             status = "ready_with_warnings"
@@ -3722,17 +4027,17 @@ def _execute_timeline_sections(
                             int(first_source_ref["part_index"]) if first_source_ref else part_index
                         ),
                         transformed_part=transformed_part,
-                        propagated=propagated,
+                        propagated=lane.propagated,
                         validation=validation,
                         warnings=warnings,
                         source_musicxml_path=_resolve_source_musicxml_path(score),
-                        target_source_voice_id=target_voice,
+                        target_source_voice_id=lane.target_voice,
                     ),
                     "metadata": {
                         "plan_applied": True,
                         "plan_mode": "timeline_sections",
                         "section_count": len(target_entry.get("sections") or []),
-                        "split_shared_note_policy": split_shared_note_policy,
+                        "split_shared_note_policy": lane.split_shared_note_policy,
                         "section_results": section_results,
                     },
                 },
@@ -3802,12 +4107,12 @@ def _execute_timeline_sections(
             int(first_source_ref["part_index"]) if first_source_ref else part_index
         ),
         transformed_part=transformed_part,
-        propagated=propagated,
+        propagated=lane.propagated,
         status=status,
         warnings=warnings,
         validation=validation,
         source_musicxml_path=_resolve_source_musicxml_path(score),
-        target_source_voice_id=target_voice,
+        target_source_voice_id=lane.target_voice,
         derived_lane=derived_lane,
     )
     if result.get("status") in {"ready", "ready_with_warnings", "action_required"}:
@@ -3815,7 +4120,7 @@ def _execute_timeline_sections(
         metadata["plan_applied"] = True
         metadata["plan_mode"] = "timeline_sections"
         metadata["section_count"] = len(target_entry.get("sections") or [])
-        metadata["split_shared_note_policy"] = split_shared_note_policy
+        metadata["split_shared_note_policy"] = lane.split_shared_note_policy
         metadata["section_results"] = section_results
     return result
 
@@ -5146,7 +5451,6 @@ def _resolve_staff_lyric_source_notes(
     source_voice_part_id: Optional[str],
     verse_number: Optional[str],
     copy_all_verses: bool,
-    measure_range: Tuple[int, int],
 ) -> Optional[List[Dict[str, Any]]]:
     """Read one note per beat from a named donor staff, optionally by voice.
 
@@ -5181,7 +5485,6 @@ def _resolve_staff_lyric_source_notes(
             or _staff_scope_key(note) != staff
             or (source_voice is not None and _voice_key(note.get("voice")) != source_voice)
             or _is_generated_solfege_lyric(note)
-            or not _note_in_measure_range(note, measure_range)
         ):
             continue
         onset = round(float(note.get("offset_beats") or 0.0), 6)
@@ -5504,6 +5807,10 @@ def _copy_lyric_fields(target_note: Dict[str, Any], source_note: Dict[str, Any])
     target_note["lyric"] = source_note.get("lyric")
     target_note["syllabic"] = source_note.get("syllabic")
     target_note["lyric_is_extended"] = bool(source_note.get("lyric_is_extended"))
+    if source_note.get("lyric_syllables"):
+        target_note["lyric_syllables"] = source_note["lyric_syllables"]
+    else:
+        target_note.pop("lyric_syllables", None)
     lyric_name = source_note.get("lyric_name")
     if isinstance(lyric_name, str) and lyric_name.strip():
         target_note["lyric_name"] = lyric_name.strip()
@@ -6726,10 +7033,13 @@ def _append_transformed_measures(
                 if isinstance(lyric_name, str) and lyric_name.strip():
                     lyric_attributes["name"] = lyric_name.strip()
                 lyric_node = ET.SubElement(note_node, q("lyric"), lyric_attributes)
-                syllabic = str(note.get("syllabic") or "").strip().lower()
-                if syllabic in {"single", "begin", "middle", "end"}:
-                    ET.SubElement(lyric_node, q("syllabic")).text = syllabic
-                ET.SubElement(lyric_node, q("text")).text = lyric
+                for position, (text, tag) in enumerate(note_syllables(note)):
+                    if position:
+                        ET.SubElement(lyric_node, q("elision"))
+                    syllabic = str(tag or "").strip().lower()
+                    if syllabic in {"single", "begin", "middle", "end"}:
+                        ET.SubElement(lyric_node, q("syllabic")).text = syllabic
+                    ET.SubElement(lyric_node, q("text")).text = text
                 if bool(note.get("lyric_is_extended")):
                     ET.SubElement(lyric_node, q("extend"))
             cursor = max(cursor, note_start + duration_beats)

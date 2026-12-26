@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 from music21 import chord, harmony, note, stream
 
 from src.musicxml.hidden_notation import xml_note_is_hidden
+from src.musicxml.lyric_syllables import joined_syllabic
 from src.musicxml.io import read_musicxml_content
 from src.musicxml.score_info import printed_title_from_musicxml
 from src.musicxml.part_reference import (
@@ -65,6 +66,9 @@ class NoteEvent:
     # print-object="no": kept in the score, ignored by every reader
     # (src/musicxml/hidden_notation.py).
     is_hidden: bool = False
+    # Set only when several syllables of one word share this note
+    # (src/musicxml/lyric_syllables.py).
+    lyric_syllables: Optional[List[List[str]]] = None
 
 
 @dataclass(frozen=True)
@@ -448,7 +452,7 @@ def _part_has_lyrics(part: stream.Part, *, verse_number: Optional[str | int]) ->
     for element in part.recurse().notes:
         if element.isRest or _is_hidden_element(element):
             continue
-        lyric_text, _, _, _, _ = _extract_lyric_text(
+        lyric_text, *_ = _extract_lyric_text(
             element, verse_number=verse_number
         )
         if lyric_text:
@@ -780,7 +784,7 @@ def _collect_part_events(
                 )
             continue
         if hidden_pitches:
-            hidden_text, hidden_syllabic, _, hidden_line, hidden_name = _extract_lyric_text(
+            hidden_text, hidden_syllabic, _, hidden_line, hidden_name, _ = _extract_lyric_text(
                 element,
                 verse_number=verse_number,
                 lyric_selection=lyric_selection,
@@ -822,7 +826,7 @@ def _collect_part_events(
             state["extend"] = False
             state["end_offset"] = end_offset
             continue
-        lyric_text, syllabic, is_extended, lyric_line_index, lyric_name = _extract_lyric_text(
+        lyric_text, syllabic, is_extended, lyric_line_index, lyric_name, syllables = _extract_lyric_text(
             element,
             verse_number=verse_number,
             lyric_selection=lyric_selection,
@@ -870,6 +874,7 @@ def _collect_part_events(
                             lyric_extended=lyric_extended,
                             lyric_line_index=lyric_line_value,
                             lyric_name=lyric_name_value,
+                            lyric_syllables=syllables,
                             pitch_override=pitch,
                             voice=voice,
                             chord_size=len(printed_pitches),
@@ -885,6 +890,7 @@ def _collect_part_events(
                         lyric_extended=lyric_extended,
                         lyric_line_index=lyric_line_value,
                         lyric_name=lyric_name_value,
+                        lyric_syllables=syllables,
                         voice=voice,
                     )
                 )
@@ -977,9 +983,11 @@ def _extract_lyric_text(
     *,
     verse_number: Optional[str | int],
     lyric_selection: Optional[Dict[str, str]] = None,
-) -> tuple[Optional[str], Optional[str], bool, Optional[str], Optional[str]]:
+) -> tuple[
+    Optional[str], Optional[str], bool, Optional[str], Optional[str], Optional[List[List[str]]]
+]:
     if not element.lyrics:
-        return None, None, False, None, None
+        return None, None, False, None, None, None
     lyric = None
     if lyric_selection is not None:
         for candidate in element.lyrics:
@@ -996,20 +1004,39 @@ def _extract_lyric_text(
                 lyric = candidate
                 break
     if lyric is None:
-        return None, None, False, None, None
+        return None, None, False, None, None, None
     lyric_line_index = _normalize_verse_number(lyric.number) or "1"
     text = lyric.text if lyric.text is not None else ""
     text = _strip_redundant_verse_label(text, lyric_line_index).strip()
     if not text:
         text = None
     syllabic = getattr(lyric, "syllabic", None)
+    syllables = _syllables_of_one_word(lyric, lyric_line_index)
+    if syllables is not None:
+        text = "".join(syllable for syllable, _ in syllables)
+        syllabic = joined_syllabic([tag for _, tag in syllables])
     lyric_name = _extract_lyric_name(lyric)
     is_extended = False
     if hasattr(lyric, "isExtended"):
         is_extended = bool(lyric.isExtended)
     elif hasattr(lyric, "extend"):
         is_extended = bool(lyric.extend)
-    return text, syllabic, is_extended, lyric_line_index, lyric_name
+    return text, syllabic, is_extended, lyric_line_index, lyric_name, syllables
+
+
+def _syllables_of_one_word(lyric: note.Lyric, lyric_line_index: str) -> Optional[List[List[str]]]:
+    """The syllables of a word whose syllables share one note, or None.
+
+    An elision between two different words (Italian "bianco_e") is left as it is.
+    """
+    components = lyric.components or []
+    if len(components) < 2:
+        return None
+    syllables = [[(part.text or "").strip(), part.syllabic] for part in components]
+    syllables[0][0] = _strip_redundant_verse_label(syllables[0][0], lyric_line_index).strip()
+    if not all(text for text, _ in syllables) or joined_syllabic([tag for _, tag in syllables]) is None:
+        return None
+    return syllables
 
 
 def lyric_selection_id(part_id: str, number: str, name: str) -> str:
@@ -1177,6 +1204,7 @@ def _make_note_event(
     lyric_extended: bool,
     lyric_line_index: Optional[str],
     lyric_name: Optional[str],
+    lyric_syllables: Optional[List[List[str]]] = None,
     pitch_override: Optional[Any] = None,
     voice: Optional[str] = None,
     chord_size: Optional[int] = None,
@@ -1233,6 +1261,7 @@ def _make_note_event(
         chord_group_id=chord_group_id,
         lyric_line_index=lyric_line_index,
         measure_number=measure_number,
+        lyric_syllables=lyric_syllables,
     )
 
 

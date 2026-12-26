@@ -31,6 +31,7 @@ from src.api.voice_parts import (
     _lyric_kind, _staff_scope_key, _voice_key,
 )
 from src.api.voice_part_lint_rules import LINT_RULE_SPECS, POSTFLIGHT_VALIDATION_SPECS
+from src.musicxml.lyric_syllables import note_syllables
 
 
 JOB_COLUMNS = (
@@ -258,7 +259,9 @@ def lyric_reading_check(score: dict, sheet: Any, choices: dict, plan: dict, resu
                 if expected == "+":
                     ok = _lyric_kind(note) == "extension"
                 else:
-                    ok = str(note.get("lyric") or "").strip().casefold() == expected.casefold()
+                    # A held note may also carry the next syllables of its word.
+                    first_syllable = str(note_syllables(note)[0][0]).strip()
+                    ok = first_syllable.casefold() == expected.casefold()
                 if not ok:
                     mismatches += 1
                     bars.add(bar)
