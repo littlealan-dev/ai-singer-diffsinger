@@ -157,7 +157,8 @@ The proposal said 13 tied notes. The prototype also changed one where a *new* wo
 - The real pronunciation step sings "heavenly" and "alleluia" at the top voice's times. German is not
   tested: the German dictionary tried (Keiro_Revenant) has no entry for "heilige", which is a separate
   problem.
-@@LISTEN@@
+- Rendered with the real voice engine (Keiro_Revenant): the Stille Nacht Bass with made-up English words.
+  The old code sings "beau-ful" and "kind", the new code "beautiful" and "kindness", at the same length.
 
 ## 8. Where it goes in the split pipeline
 
