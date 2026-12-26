@@ -64,8 +64,7 @@ def test_borrowed_staff_line_deduplicates_chords_and_can_select_voice(tmp_path):
                       if note.get("lyric") == "first")
     chord_tone = dict(first_word, pitch_midi=first_word["pitch_midi"] + 4)
     score["parts"][0]["notes"].append(chord_tone)
-    arguments = dict(source_part_index=0, staff="1", verse_number=None,
-                     copy_all_verses=False, measure_range=(1, 1))
+    arguments = dict(source_part_index=0, staff="1", verse_number=None, copy_all_verses=False)
     whole_line = _resolve_staff_lyric_source_notes(
         score, source_voice_part_id=None, **arguments
     )
@@ -147,7 +146,7 @@ def test_borrowed_staff_line_prefers_word_over_extender_on_one_beat():
     score = {"parts": [{"part_id": "P1", "notes": donor}]}
     source = _resolve_staff_lyric_source_notes(
         score, source_part_index=0, staff="1", source_voice_part_id=None,
-        verse_number=None, copy_all_verses=False, measure_range=(1, 1),
+        verse_number=None, copy_all_verses=False,
     )
     assert [item["lyric"] for item in source] == ["ka", "lu"]
     lane = [dict(item, voice="3", lyric=None, lyric_is_extended=False) for item in donor[:2]]

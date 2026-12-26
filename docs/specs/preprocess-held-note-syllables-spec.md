@@ -1,9 +1,8 @@
 # A held note must not lose the rest of a word
 
-Status: proposal, 2026-12-26. Alan chose **join the text** over splitting the note. The build waits for
-his approval of sections 3, 4, 5 and 8. No product code changed.
+Status: approved by Alan and built, 2026-12-26. He chose **join the text** over splitting the note.
 Area: planner v2, the shared executor (`src/api/voice_parts.py`), and the voice. Related: SIG-186, SIG-235.
-Failing test: `tests/test_preprocess_held_note_syllables.py` (8 cases, all fail today).
+Tests: `tests/test_preprocess_held_note_syllables.py`. "Today" below means before this change.
 
 ## 1. What goes wrong
 
@@ -37,8 +36,8 @@ Otherwise it could hide a note that the split lost. So nothing is joined unless 
 1. every printed note of the split part (same start, same pitch) is in at least one new part
 2. the held note has the same start, pitch and length as the printed note it was copied from
 
-1 fails → join nothing in this part; report the bars and notes that are missing
-2 fails → don't join on this note; report it
+1 fails → join nothing in this part; report the bars where notes are missing
+2 fails → don't join on this note; report its bar
 ```
 
 Check 2 also covers a printed note that two parts should share: a singer who is printed as still holding
@@ -106,9 +105,14 @@ Today the voice expects one syllable per note. Checked with the real pronunciati
 ```
 when singing a note that has several syllables of one word:
     sing them one after the other on that note, at the same pitch
-    each later syllable starts when another voice starts the same syllable during this note
-    if no other voice does → share the note's length equally
+    each later syllable starts when another part starts the same syllable during this note
+        (that part must start the word's first joined syllable together with the note)
+    if no part has the same words there → use a part with the same syllable tags there
+    if there is none either → share the note's length equally
 ```
+
+The second line is for verses 2 and 3. The new part has the verse-2 words, but the saved file is read
+with the top staff's first verse, so the words differ and only the tags (begin, middle, end) match.
 
 - This happens only inside synthesis. The score, its file and its note count don't change.
 - In Stille Nacht the lookup finds one clear start for each of the 3 joined notes.
@@ -127,28 +131,33 @@ gets a syllable that completes its word, and keeps holding when the other voice 
 
 ## 7. What changes in existing scores
 
-Measured offline with a throwaway prototype on the 40 replay jobs (37 build a sheet), first-option
-answers, no LLM:
+Measured offline on the 40 replay jobs (37 build a sheet), first-option answers, no LLM, old code
+against new:
 
 | | Lane notes | Jobs |
 |---|---|---|
 | Syllable joined to a held note | 7 | 3 |
-| Tied note gets its syllable (SIG-186) | 13 | 4 |
-| **Any change** | 20 of about 7,700 | **6 (4 different scores)** |
+| Tied note gets its syllable (SIG-186) | 12 | 4 |
+| **Any change** | 19 of about 7,700 | **6 (4 different scores)** |
 
-- No job's status changes, and no lane's note count changes.
-- **The note check never blocks a right join here.** None of the 4,462 printed notes in the 37 jobs is
-  lost, and all 10 joined notes (7 here, 3 in Stille Nacht) are exact copies.
-- **It catches mistakes.** On Stille Nacht and the 3 jobs with joins, I removed each note that only one
-  part sings, one at a time: 320 of 320 were caught. A held note made too long was caught 10 of 10 times.
-- Four syllables on one note ("Al-le-lu-ia") work through the split, the saved file, the preview and the
-  pronunciation step.
-- All 20 are words on the lane's own staff. The borrowed case isn't in the corpus; its evidence is the
-  Stille Nacht score, where the prototype completes every word in all three verses.
-- The 8 new test cases pass with the prototype, and the existing split and lyric tests give the same
-  results with and without it.
-- Not tested: audio, and German. The German dictionary tried (Keiro_Revenant) has no entry for
-  "heilige", which is a separate problem.
+The proposal said 13 tied notes. The prototype also changed one where a *new* word starts, which section
+6 leaves alone. The built rule leaves it alone too.
+
+- No job's status changes. No lane note changes its start, pitch, length or tie.
+- **The note check never blocks a right join here.** No printed note is lost in the 37 jobs, and all 10
+  joined notes (7 here, 3 in Stille Nacht) are exact copies.
+- **It catches mistakes.** On Stille Nacht and the 3 jobs with joins, I removed each printed note that only
+  one new part sings, one at a time (320 notes). No syllable was ever joined afterwards. 318 were
+  reported. In the other 2 the removed note was the held note itself, so there was nothing left to join.
+  A held note made too long was refused and reported 10 of 10 times.
+- All 19 are words on the lane's own staff. The borrowed case isn't in the corpus; its evidence is the
+  Stille Nacht score, where every word is now complete in all three verses.
+- 19 of the 21 broken words are fixed. The other 2 stay as they were, by the rule: a lane that holds "so"
+  when "a-men" starts, and a new word that starts over a tied note.
+- The real pronunciation step sings "heavenly" and "alleluia" at the top voice's times. German is not
+  tested: the German dictionary tried (Keiro_Revenant) has no entry for "heilige", which is a separate
+  problem.
+@@LISTEN@@
 
 ## 8. Where it goes in the split pipeline
 
@@ -157,14 +166,14 @@ The chooser and the plan don't change: no new question, no new plan field, no pr
 ```
 build_sheet → chooser → assemble_plan                          as today
 _run_preflight_plan_lint: is the PLAN complete?                as today
-for each new part:
+for each new part (_build_timeline_lane):
     pick the notes, section by section                         as today
     _propagate_lyrics: one syllable per note                   as today
     _enforce_non_overlapping_sequence: clean up overlaps       as today
-when ALL new parts have their notes:
+when ALL new parts have their notes (_place_held_syllables):
     were the NOTES copied? (check 1 and 2 in section 3)        NEW
     join the lost syllables (section 3)                        NEW
-for each new part:
+for each new part (_execute_timeline_sections):
     _validate_transformed_notes, then save                     CHANGED: can write several syllables on a note
 later:
     parse_score reads the file                                 CHANGED: reads them back
@@ -178,27 +187,26 @@ later:
   app checks words, overlaps and that each part exists. Nothing compares the copied notes with the
   printed ones; only the offline script `prove_sheet_construction.py` does, for chords.
 - **Why after all parts have their notes:** a printed note missing from one part may be in another, so
-  the check needs all of them. Today each part is saved before the next one is built, so the saving
-  moves to the end.
+  the check needs all of them. Each part used to be saved before the next one was built, so the saving
+  moved to the end.
 - **Why after the clean-up:** the clean-up can still shorten or drop notes.
 - **Why not inside `_propagate_lyrics`:** that step sees one section at a time, and a word can cross two
   sections. The new step reads the text line uncut.
 - **Reports:** a joined syllable leaves the section's `dropped_source_lyrics` list, so that list then
-  shows only what is really lost.
+  shows only what is really lost. A join refused by the note check goes to the split result's `warnings`
+  (`held_syllables_not_joined`, with the bars) and to the log. It does not fail the split.
 - **Who gets it:** splits asked for in chat and Sing All run the same job, so both do.
 - **Existing Songs:** a part that is already split keeps its text until it is split again.
 - **Release:** the voice and reader changes go live before the split change. In the other order, a new
   split would be sung with "li" late until they follow.
 
-The prototype joins after the clean-up and gives the same 20 lane notes. The note check was tried on the
-finished parts, not yet inside the split.
-
-## 9. If approved: the change
+## 9. The change
 
 | File | Change |
 |---|---|
+| `src/musicxml/lyric_syllables.py` | new: the list of syllables on a note, and joining one more |
 | `src/api/voice_parts.py` | the note check and the join step (section 8); parts are saved after both; the file writer writes several syllables on a note |
-| `src/musicxml/parser.py` | read several syllables of one word on one note |
+| `src/musicxml/parser.py`, `src/api/score.py` | read several syllables of one word on one note |
 | `src/api/synthesize.py` | sing them one after the other (section 5) |
-| `tests/test_preprocess_held_note_syllables.py` | the cases in section 3, a lost note blocks the join, four syllables on a note, "notes unchanged", saving and re-reading, and the voice |
-| `scripts/replay/prove_sheet_construction.py` | expect a syllable on a tied note that completes a word (it expects "+" today) |
+| `tests/test_preprocess_held_note_syllables.py` | the cases in section 3, the note check, four syllables on a note, "notes unchanged", saving and re-reading, and the voice |
+| `scripts/replay/prove_sheet_construction.py` | a joined note is right when its first syllable is the printed one |
