@@ -149,12 +149,14 @@ pub fn marks(
                 to_codas.push(p);
             }
         } else if let Some(nums) = ending_numbers(&p.text) {
-            // the bracket: a line over the number, starting by it
+            // the bracket: a line over the number, starting by it and turning down there
             let bracket = pg.hlines.iter().find(|l| {
                 l.y < p.base
                     && p.base - l.y < 2.5 * p.size
                     && (l.x0 - p.x0).abs() < 1.5 * p.size
                     && l.x1 - l.x0 > 2.0 * sp
+                    && turns_down(pg, l, sp)
+                    && !tops_a_box(pg, l, p.base, sp)
             });
             if let Some(l) = bracket {
                 for (b, &(bl, br)) in bars.iter().enumerate() {
@@ -222,6 +224,24 @@ pub fn marks(
     out
 }
 
+/// Whether a line turns down at its left end, as an ending's bracket does: a staff line or a
+/// pedal's line of the system above does not.
+fn turns_down(pg: &Page, l: &crate::page::HLine, sp: f64) -> bool {
+    pg.vlines.iter().any(|v| {
+        (v.x - l.x0).abs() < 0.4 * sp && (v.y0 - l.y).abs() < 0.4 * sp && v.y1 - l.y > 0.6 * sp
+    })
+}
+
+/// Whether a line over a number is the top of a box around it (a rehearsal mark's).
+fn tops_a_box(pg: &Page, l: &crate::page::HLine, base: f64, sp: f64) -> bool {
+    pg.hlines.iter().any(|b| {
+        base < b.y + 0.2 * sp
+            && b.y - base < 2.0 * sp
+            && (b.x0 - l.x0).abs() < 0.4 * sp
+            && (b.x1 - l.x1).abs() < 0.4 * sp
+    })
+}
+
 /// Whether an ending's bracket reaches the system's end open (no hook down at its end).
 fn runs_past(pg: &Page, l: &crate::page::HLine, last_right: f64, sp: f64) -> bool {
     l.x1 > last_right - sp
@@ -233,6 +253,7 @@ fn runs_past(pg: &Page, l: &crate::page::HLine, last_right: f64, sp: f64) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::{HLine, Letter, Staff, VLine};
 
     #[test]
     fn the_words_of_a_jump_are_known() {
@@ -246,5 +267,51 @@ mod tests {
         assert_eq!(ending_numbers("1, 2"), Some("1,2".into()));
         assert_eq!(ending_numbers("2."), Some("2".into()));
         assert_eq!(ending_numbers("Gm"), None);
+    }
+
+    #[test]
+    fn an_ending_s_bracket_turns_down_beside_its_number() {
+        // a staff from 100 to 120 under a number at 60, and a line over the number
+        let endings = |hlines: Vec<HLine>, vlines: Vec<VLine>| {
+            let staff = Staff {
+                lines: [100.0, 105.0, 110.0, 115.0, 120.0],
+                left: 50.0,
+                right: 250.0,
+                breaks: Vec::new(),
+            };
+            let pg = Page {
+                hlines,
+                vlines,
+                letters: vec![Letter {
+                    ch: '1',
+                    x0: 60.0,
+                    x1: 65.0,
+                    base: 90.0,
+                    size: 10.0,
+                    run: 0,
+                }],
+                ..Page::default()
+            };
+            let sys = System {
+                page: 0,
+                staves: vec![staff],
+            };
+            marks(&pg, &sys, &[(50.0, 150.0), (150.0, 250.0)], 0.0, None).endings
+        };
+        let line = |x1: f64, y: f64| HLine {
+            x0: 55.0,
+            x1,
+            y,
+            w: 0.5,
+        };
+        let down = |x: f64, y0: f64, y1: f64| VLine { x, y0, y1, w: 0.5 };
+        let first = vec![(0, "1".to_string())];
+        assert_eq!(endings(vec![line(150.0, 78.0)], vec![down(55.0, 78.0, 92.0)]), first);
+        // a staff's or a pedal's line of the system above: no turn, or one up
+        assert!(endings(vec![line(150.0, 78.0)], vec![]).is_empty());
+        assert!(endings(vec![line(150.0, 78.0)], vec![down(55.0, 64.0, 78.0)]).is_empty());
+        // a rehearsal mark's box
+        let sides = vec![down(55.0, 78.0, 93.0), down(150.0, 78.0, 93.0)];
+        assert!(endings(vec![line(150.0, 78.0), line(150.0, 93.0)], sides).is_empty());
     }
 }

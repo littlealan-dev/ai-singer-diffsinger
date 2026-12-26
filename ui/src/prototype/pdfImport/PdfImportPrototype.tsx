@@ -9,7 +9,7 @@ import {
   ArrowLeft, Check, ChevronLeft, ChevronRight, FilePlus, Flame, Music2, PanelLeftClose, Plus, Send,
   Square, StickyNote, Upload, X,
 } from "lucide-react";
-import { circleRects, drawScore, type ScoreDrawing, type SheetRect } from "./osmdPages";
+import { circleRects, drawScore, type ScoreDrawing, type SheetRect } from "../../components/pdfImport/osmdPages";
 
 const DATA_URL = "/prototype-data/pdf-import/";
 

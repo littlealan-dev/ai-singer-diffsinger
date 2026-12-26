@@ -8,9 +8,14 @@ of both pages can be compared.
 - svg_facts(svgs): {"pages": [...], "systems": [...]} with glyphs, vlines, curves, beams,
   diagonals and staves; each glyph also carries its staff (system-local index) when the
   renderer drew it inside a staff, and every system its measures' x ranges.
+- pages(svgs): the same drawing cut into page-shaped SVGs, for the picture the agent looks at.
+
+The sandbox image has a copy of this file (docker/pdf-import-sandbox/picture.py uses it), so it
+imports nothing else of ours. After a change here, build that image again.
 """
 
 import re
+from pathlib import Path
 
 from lxml import etree
 
@@ -86,6 +91,8 @@ def _breaks(xml_path, starts):
 def render(xml_path, system_starts=None, page_height=60000):
     import verovio
 
+    # Importing it sets its resource path on that thread only, and another thread may have been first.
+    verovio.setDefaultResourcePath(str(Path(verovio.__file__).resolve().parent / "data"))
     verovio.enableLog(verovio.LOG_OFF)
     tk = verovio.toolkit()
     tk.setOptions(
@@ -102,6 +109,41 @@ def render(xml_path, system_starts=None, page_height=60000):
     if not tk.loadData(_breaks(xml_path, system_starts)):
         raise ValueError("the renderer could not read the file")
     return [tk.renderToSVG(p) for p in range(1, tk.getPageCount() + 1)]
+
+
+def pages(svgs):
+    """The engraving on page-shaped pages, for the agent's picture: each long page is cut between lines of music."""
+    facts = svg_facts(svgs)
+    parts = []
+    for pno, svg in enumerate(svgs, 1):
+        outer_w = float(re.search(r'width="([\d.]+)px"', svg).group(1))
+        vb = re.search(r'class="definition-scale"[^>]*viewBox="0 0 ([\d.]+) ([\d.]+)"', svg)
+        width, height = float(vb.group(1)), float(vb.group(2))
+        tops = [
+            (st["staves"][0]["lines"][0] / SCALE, st["staves"][-1]["lines"][4] / SCALE)
+            for st in facts["systems"]
+            if st["page"] == pno
+        ]
+        cuts = [0.0] + [(tops[i][1] + tops[i + 1][0]) / 2 for i in range(len(tops) - 1)] + [height]
+        page_h = width * 1.414
+        start = 0
+        while start < len(cuts) - 1:
+            end = start + 1
+            while end < len(cuts) - 1 and cuts[end + 1] - cuts[start] <= page_h:
+                end += 1
+            y0, h = cuts[start], cuts[end] - cuts[start]
+            part = re.sub(
+                r'(class="definition-scale"[^>]*viewBox=")0 0 [\d.]+ [\d.]+"',
+                rf'\g<1>0 {y0} {width} {h}"',
+                svg,
+                count=1,
+            )
+            part = re.sub(
+                r'(<svg[^>]*?)height="[\d.]+px"', rf'\g<1>height="{h * outer_w / width}px"', part, count=1
+            )
+            parts.append(part)
+            start = end
+    return parts
 
 
 def _classes(el):

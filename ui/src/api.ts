@@ -99,6 +99,8 @@ export type SongInfo = {
   last_active_at?: string;
   /** Present on a workspace's Song: whether this user can share, and the link while it is on. */
   share?: SongShare;
+  /** On a workspace's Song: its PDF import that is choosing or repairing. */
+  activePdfImportId?: string;
   /** Present on a workspace's Song and an upload's: its credits, license and description. */
   info?: SongInfoFields;
 };
@@ -160,6 +162,10 @@ export type WorkspaceMessage = {
   /** On a Sing All job's entries (started, paused, ended): the chat shows the job's card once,
    * at the first, in place of their text, which is context for the chat model. */
   singAllJobId?: string;
+  /** On a PDF import's entries (added, each Fix It, each round's end): the chat shows the import's
+   * card in their place, once per round. */
+  pdfImportId?: string;
+  pdfImportRound?: number;
 };
 
 /** A job's progress payload, plus what places it in the rebuilt chat. */
@@ -1713,4 +1719,164 @@ export type SingAllDownload = { url: string; fileName: string; expiresAt: string
 /** A short-lived link to a finished job's zip; the page navigates to it. */
 export async function fetchSingAllDownload(jobId: string): Promise<SingAllDownload> {
   return request(`/sing-all/jobs/${encodeURIComponent(jobId)}/download`, { method: "GET" });
+}
+
+// ---- PDF import (docs/specs/sig-246-pdf-import-ui-spec.md §6). The backend's models are the source.
+
+export type PdfImportAvailability = {
+  enabled: boolean;              // PDF_IMPORT_ENABLED and the allowlist, for this user
+  maxBytes: number;              // 20 MB
+  maxPages: number;              // PDF pages read (40)
+};
+
+export type PdfImportStatus =
+  | "choosing" | "repairing" | "done"
+  | "refused" | "failed" | "stopped" | "cancelled" | "expired";
+
+export type PdfImport = {
+  id: string;
+  sessionId: string;
+  status: PdfImportStatus;
+  createdAt: string;             // ISO 8601
+  updatedAt: string;
+  expiresAt: string | null;      // while choosing: createdAt + 24 h in round 1; 7 days after the last round ended later
+  round: number;                 // 1, 2, …: the round being chosen, run, or last run (§2.1)
+  file: { name: string; bytes: number; pageCount: number };
+  chosenBars: [number, number][] | null;      // round 1's bars, in the draft's score order; set at its Fix It
+  questions: PdfQuestion[];      // [] when refused; round 1: Fermata's and the check's; from round 2, the agent's
+                                 // items left and the check's
+  draft: PdfDraftInfo | null;    // null when refused
+  repair: PdfRepair | null;      // set from Fix It on
+  lastRound: PdfRoundSummary | null;           // from round 2: how the round before ended
+  scoreSoFar: { round: number } | null;        // set once a round has fixed something (§5.3, §5.5)
+  result: PdfResult | null;      // set when done
+  error: { code: string } | null;   // set when refused, or back in choosing after a crash
+  followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
+  canContinue?: boolean;         // false when no Fix It can carry on from this round
+};
+
+export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | "check" | (string & {});
+
+export type PdfQuestion = {
+  id: string;
+  kind: PdfQuestionKind;
+  bar: string | null;            // the first bar, as printed; null for an agent item about the whole score
+  bars: string[];                // as printed, for the note's title
+  barIndexes: number[];          // score order from 1, for placing the circle on OSMD's drawing (§5.4)
+  staves: { partId: string; partName: string; staff: number; staffCount: number }[];
+  need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet; kind "check": always "fix"
+  category?: "bars" | "lyrics" | "words" | "signs" | "notes" | "stems" | (string & {});   // kind "check" only
+  what?: string;                 // kind "agent" only: what's left, in the agent's words
+  why?: string;                  // kind "agent": why it wasn't done; the PDF reader's kinds: its own explanation, word for word
+};
+
+export type PdfDraftInfo = {
+  title: string | null;
+  composer: string | null;
+  lyricist: string | null;
+  parts: { partId: string; name: string; staves: number }[];
+};
+
+export type PdfRepair = {
+  attempt: number;               // the round
+  barRanges: [number, number][]; // the chosen bars, in the draft's score order
+  title: string;
+  credits: number;               // reserved
+  stage: "starting" | "working" | "checking" | "saving";
+  fraction: number;              // 0..0.95 while running; the UI shows it as is
+  etaSeconds: number | null;
+  startedAt: string;
+  stopRequested: boolean;
+};
+
+export type PdfResult = {
+  scoreId: string;
+  bars: number;
+  parts: string[];
+  rounds: number;
+  charged: number;               // credits charged over all rounds
+};
+
+export type PdfRoundSummary = {
+  round: number;                 // the round that ended
+  fixed: boolean;                // the agent listed changes and its file opens
+  reason?: "budget" | "time" | "gave_up" | (string & {});   // why it ended before the score was finished
+  charged: number;               // this round's credits; 0 when nothing was fixed
+  chargedSoFar: number;          // all rounds so far
+  itemsLeft: number;             // what the agent says is left; the same circles when nothing was fixed
+};
+
+export type PdfImportQuote = {
+  quoteId: string;
+  barRanges: [number, number][]; // round 1: as sent; from round 2: round 1's
+  bars: number;                  // how many bars are chosen
+  circledBars: number;           // from round 2: fixBars + checkSpots
+  fixBars?: number;              // from round 2: staff-bars still to fix (the agent's and the final check's), plus 1
+                                 // for each fix with no bar
+  checkSpots?: number;           // from round 2: 1 for each spot not checked yet
+  credits: number;               // rule.baseCredits + ceil(circledBars / rule.circledBarsPerCredit)
+  rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
+  balance: number;               // the user's spendable credits now
+  etaSeconds: number;
+  expiresAt: string;
+};
+
+const pdfImportPath = (importId: string) => `/pdf-imports/${encodeURIComponent(importId)}`;
+
+export function fetchPdfImportAvailability(): Promise<PdfImportAvailability> {
+  return request("/pdf-imports/availability", { method: "GET" });
+}
+
+/** Reads the PDF. Answers a record that is `choosing` or `refused`, never in between. */
+export function createPdfImport(sessionId: string, file: File, replace: boolean): Promise<PdfImport> {
+  const form = new FormData();
+  form.append("file", file);
+  if (replace) form.append("replace", "true");
+  return request(`/sessions/${encodeURIComponent(sessionId)}/pdf-imports`, { method: "POST", body: form });
+}
+
+export function fetchPdfImport(importId: string): Promise<PdfImport> {
+  return request(pdfImportPath(importId), { method: "GET", cache: "no-store" });
+}
+
+/** Round 1 sends the ticked pages' bars; later rounds carry on with round 1's and send none. */
+export function requestPdfImportQuote(
+  importId: string,
+  barRanges: [number, number][] | null
+): Promise<PdfImportQuote> {
+  return request(`${pdfImportPath(importId)}/quote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(barRanges ? { barRanges } : {}),
+  });
+}
+
+export function startPdfImportRepair(
+  importId: string,
+  body: { quoteId: string; credits: number; title: string }
+): Promise<PdfImport> {
+  return request(`${pdfImportPath(importId)}/repair`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export function stopPdfImport(importId: string): Promise<PdfImport> {
+  return request(`${pdfImportPath(importId)}/stop`, { method: "POST" });
+}
+
+export function cancelPdfImport(importId: string): Promise<PdfImport> {
+  return request(pdfImportPath(importId), { method: "DELETE" });
+}
+
+/** The file the pages are drawn from: Fermata's draft, or the score so far once a round fixed something. */
+export async function fetchPdfImportScore(importId: string, which: "draft" | "score-so-far"): Promise<string> {
+  const headers = await withAuthHeaders(await withAppCheckHeaders());
+  const response = await fetchWithTimeout(`${API_BASE}${pdfImportPath(importId)}/${which}.musicxml`, {
+    headers,
+    cache: "no-store",
+  });
+  if (!response.ok) throw await errorFromResponse(response, "Failed to load the score.");
+  return response.text();
 }

@@ -32,7 +32,7 @@ def _review():
             bars=[number],
             staves=["Keys.2"],
             ask="private",
-            why="private",
+            why=f"why {kind}",
             page=0,
             spot=[],
             choices=[],
@@ -94,6 +94,7 @@ def test_circles_use_score_order_and_hide_private_details():
     assert questions[1]["staves"] == [dict(partId="P1", partName="Keys", staff=2, staffCount=2)]
     assert questions[2]["need"] == "fix" and questions[2]["category"] == "lyrics"
     assert questions[-1]["bar"] is None and questions[-1]["barIndexes"] == []
+    assert [q.get("why") for q in questions] == ["why part", "why ink", None, None, None]
     assert "private" not in str(questions)
     record = _record(questions=questions)
     # Four staff-bars on the first system, two on the second and one title.
@@ -195,6 +196,7 @@ def test_public_import_contract_hides_server_fields():
         followUp=None,
     )
     expected = {
+        "canContinue",
         "id",
         "sessionId",
         "status",
@@ -220,7 +222,7 @@ def test_public_import_contract_hides_server_fields():
     assert choosing["draft"] == doc["draft"]
     assert choosing["questions"] == qs
     regular = {"id", "kind", "bar", "bars", "barIndexes", "staves"}
-    assert set(qs[0]) == regular
+    assert set(qs[0]) == regular | {"why"}
     assert set(qs[-1]) == regular | {"need", "category"} and qs[-1]["bar"] is None
     assert set(qs[0]["staves"][0]) == {"partId", "partName", "staff", "staffCount"}
     repair = dict(
@@ -410,6 +412,56 @@ def test_fake_finish(reading):
     assert song["files"]["pdf_import_id"] == record["id"]
     assert song["scoreId"] == done["result"]["scoreId"] and not song.get("activePdfImportId")
     assert [m["pdfImportRound"] for m in song["history"] if m.get("pdfImportId") == record["id"]] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("typed", [None, "My Hymn"])
+@pytest.mark.parametrize("renamed", [False, True])
+def test_the_repaired_score_fills_the_song_like_an_upload(reading, monkeypatch, typed, renamed):
+    """What the user edited before the repair stays; the title and all of Song info come from the score."""
+    from src.backend.pdf_import import api, job
+
+    client, store, _ = reading
+    review = api.fermata.read(None)
+    review.musicxml = review.musicxml.replace(
+        '<score-partwise version="4.0">',
+        '<score-partwise version="4.0"><movement-title>Wrong Title</movement-title>',
+    )
+    draft = job._draft
+    monkeypatch.setattr(job, "_draft", lambda *args: draft(*args).replace(
+        "<movement-title>Wrong Title</movement-title>",
+        "<work><work-title>Right Title</work-title></work><identification>"
+        '<creator type="composer">Ann Example</creator><creator type="lyricist">Cat Example</creator>'
+        "</identification>",
+    ))
+    # The signed-in user's name, which the token check puts on every request.
+    monkeypatch.setattr("starlette.datastructures.State.user_display_name", "Pat Producer", raising=False)
+    record = _create(client, b"%PDF-example")
+    assert record["draft"]["title"] == "Wrong Title"
+    if renamed:
+        edits = {"title": "Own Name", "info": {"lyricist": "Own Lyricist"}}
+        assert client.patch(f"/songs/{record['sessionId']}", json=edits).status_code == 200
+    path, body = _quote(client, record)
+    body["title"] = typed or "Wrong Title"
+    assert client.post(path + "/repair", json=body).status_code == 200
+    done = _wait(client, path)
+    assert done["status"] == "done", done.get("error")
+    song = store.session(record).get().to_dict()
+    assert song["title"] == (typed or ("Own Name" if renamed else "Right Title"))
+    assert song["titleEdited"] is bool(typed or renamed)
+    info = song["songInfo"]
+    assert (info["composer"], info["producer"]) == ("Ann Example", "Pat Producer")
+    assert info["lyricist"] == ("Own Lyricist" if renamed else "Cat Example")
+
+
+def test_the_card_title_is_what_the_user_was_shown():
+    from src.backend.pdf_import.job import card_title
+
+    record = {"file": {"name": "Made-up Tune.PDF"}, "draft": {"title": None}}
+    assert card_title(record) == "Made-up Tune"
+    record["draft"]["title"] = "Read Title "
+    assert card_title(record) == "Read Title"
+    record["repair"] = {"title": "Typed Title"}  # the next round shows the last round's title
+    assert card_title(record) == "Typed Title"
 
 
 def test_local_reader_flow(service, monkeypatch, record_property):

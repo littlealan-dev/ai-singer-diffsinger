@@ -27,6 +27,7 @@ or dynamic sits up or down, a sign drawn above or below, one head or two for a u
 
 import itertools
 from collections import Counter, defaultdict
+from functools import cache
 
 from . import engrave, marks as mk, pdfgate
 from .models import Problem
@@ -194,6 +195,8 @@ def read(facts):
             for st in s["staves"]
         )
 
+    # (remembered: every line asks it of the same signs, and our own drawing is one page of all the lines)
+    @cache
     def owner(page, y):  # the line whose staves are nearest: a sign far above a staff is still its own
         cands = [s for s in systems if s["page"] == page]
         return min(cands, key=lambda s: dist(s, y))["i"] if cands else None
@@ -271,6 +274,8 @@ def read(facts):
                 near.append(k + 1)
             return near
 
+        top = min(st["top"] for st in staves)
+        bottom = max(st["bottom"] for st in staves)
         s["signature_glyphs"] = set()
         items = defaultdict(list)  # bar -> [(kind, code, positioned, x, y, [staves])]
         ott = Counter()
@@ -293,7 +298,10 @@ def read(facts):
         for g in pg["glyphs"]:
             if id(g) in gap_of:
                 continue  # compared per gap between lines
-            if not (owner_of(g) == s["i"] and left - sp <= g[1] <= right + sp and dist(s, g[3]) < 12 * sp):
+            # (the cheap test first: most of the page is too far from this line to be its own)
+            if not (top - 12 * sp < g[3] < bottom + 12 * sp and left - sp <= g[1] <= right + sp):
+                continue
+            if not (dist(s, g[3]) < 12 * sp and owner_of(g) == s["i"]):
                 continue
             hint = None  # where a sign is drawn decides its staff, on both pages (cross-staff notes)
             sg = sign(g[0])
@@ -876,6 +884,7 @@ def head_order(sysm, bi, p, staff_idx):
 
 
 def check(facts, xml_path, pdf_path, result):
+    """Adds what differs to result. Returns the bars (0-based, file order) that begin a line in the PDF."""
     pairs, measures = pdfgate.check(facts, xml_path, result)
     pfacts = facts
     if pdf_path:
@@ -1175,6 +1184,7 @@ def check(facts, xml_path, pdf_path, result):
                     f"in the file but not printed [{', '.join(_fmt(ex))}]",
                 )
             )
+    return starts
 
 
 def _fmt(c):
