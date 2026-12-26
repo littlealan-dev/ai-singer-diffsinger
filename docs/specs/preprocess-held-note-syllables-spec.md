@@ -1,7 +1,7 @@
 # A held note must not lose the rest of a word
 
 Status: proposal, 2026-12-26. Alan chose **join the text** over splitting the note. The build waits for
-his approval of sections 3 to 5. No product code changed.
+his approval of sections 3, 4, 5 and 8. No product code changed.
 Area: planner v2, the shared executor (`src/api/voice_parts.py`), and the voice. Related: SIG-186, SIG-235.
 Failing test: `tests/test_preprocess_held_note_syllables.py` (8 cases, all fail today).
 
@@ -30,6 +30,21 @@ syllable that starts partway through a held note finds no note. It is only count
 > **A split never changes the printed notes.** If a lane has started a word and is still holding that
 > note when the word's next syllable starts, the syllable joins the text on that note.
 
+**Check the notes first.** A note with two syllables is right only if the notes were copied correctly.
+Otherwise it could hide a note that the split lost. So nothing is joined unless both are true:
+
+```
+1. every printed note of the split part (same start, same pitch) is in at least one new part
+2. the held note has the same start, pitch and length as the printed note it was copied from
+
+1 fails → join nothing in this part; report the bars and notes that are missing
+2 fails → don't join on this note; report it
+```
+
+Check 2 also covers a printed note that two parts should share: a singer who is printed as still holding
+a note can't also sing another one. A syllable under a tied note needs no check: each note still has one
+syllable.
+
 ```
 words = the text line's syllables, grouped by their printed tags (begin, middle, end; or single)
 
@@ -40,6 +55,9 @@ for each word, for each of its syllables, in order:
     the lane still holds the note with the syllable before → JOIN it to that note's text
     otherwise (the lane rests, or it moved on)             → leave it
 ```
+
+**There is no limit on the number of syllables.** Every remaining syllable of the word joins the note, as
+long as the lane still holds it. A new word doesn't (section 6).
 
 The text line is what the plan already chose: the staff, the verse, and one voice only where the plan
 names one. The rule uses only beats, ties and syllable tags, never part names or the words themselves.
@@ -58,7 +76,7 @@ names one. The rule uses only beats, ties and syllable tags, never part names or
 
 ## 4. How it is written
 
-Synthesis re-reads the saved score file, so the file itself must say that the note has two syllables.
+Synthesis re-reads the saved score file, so the file itself must say how many syllables the note has.
 MusicXML has a standard form for this, and each syllable keeps its own tag:
 
 ```xml
@@ -119,6 +137,12 @@ answers, no LLM:
 | **Any change** | 20 of about 7,700 | **6 (4 different scores)** |
 
 - No job's status changes, and no lane's note count changes.
+- **The note check never blocks a right join here.** None of the 4,462 printed notes in the 37 jobs is
+  lost, and all 10 joined notes (7 here, 3 in Stille Nacht) are exact copies.
+- **It catches mistakes.** On Stille Nacht and the 3 jobs with joins, I removed each note that only one
+  part sings, one at a time: 320 of 320 were caught. A held note made too long was caught 10 of 10 times.
+- Four syllables on one note ("Al-le-lu-ia") work through the split, the saved file, the preview and the
+  pronunciation step.
 - All 20 are words on the lane's own staff. The borrowed case isn't in the corpus; its evidence is the
   Stille Nacht score, where the prototype completes every word in all three verses.
 - The 8 new test cases pass with the prototype, and the existing split and lyric tests give the same
@@ -128,27 +152,35 @@ answers, no LLM:
 
 ## 8. Where it goes in the split pipeline
 
-The chooser and the plan don't change: no new question, no new plan field, no prompt change. The rule
-is one new step in the executor (`_execute_timeline_sections`), once per lane:
+The chooser and the plan don't change: no new question, no new plan field, no prompt change.
 
 ```
 build_sheet → chooser → assemble_plan                          as today
-_execute_timeline_sections, for one lane:
-    for each section:
-        pick the notes                                         as today
-        _propagate_lyrics: one syllable per note               as today
-        remember which text line this section used             NEW, one line
+_run_preflight_plan_lint: is the PLAN complete?                as today
+for each new part:
+    pick the notes, section by section                         as today
+    _propagate_lyrics: one syllable per note                   as today
     _enforce_non_overlapping_sequence: clean up overlaps       as today
-    join the lost syllables (section 3)                        NEW step
-    _validate_transformed_notes: check the lane                as today
-    save the lane                                              CHANGED: can write two syllables on a note
+when ALL new parts have their notes:
+    were the NOTES copied? (check 1 and 2 in section 3)        NEW
+    join the lost syllables (section 3)                        NEW
+for each new part:
+    _validate_transformed_notes, then save                     CHANGED: can write several syllables on a note
 later:
     parse_score reads the file                                 CHANGED: reads them back
     align_phonemes_to_notes sings it                           CHANGED: sings them in turn
 ```
 
-- **Why after the clean-up:** the clean-up can still shorten or drop notes, and "the lane still holds
-  the note" must be true of the final notes.
+- **What today's checks cover.** The plan checks make sure that every sung bar is claimed by a visible
+  part, and that there are enough parts for the thickest chord (`same_clef_claim_coverage`,
+  `complete_split_source_underclaimed`, `complete_split_duplicate_rank`,
+  `complete_split_scope_lane_count_mismatch`). They run before the split, on the plan. After it, the
+  app checks words, overlaps and that each part exists. Nothing compares the copied notes with the
+  printed ones; only the offline script `prove_sheet_construction.py` does, for chords.
+- **Why after all parts have their notes:** a printed note missing from one part may be in another, so
+  the check needs all of them. Today each part is saved before the next one is built, so the saving
+  moves to the end.
+- **Why after the clean-up:** the clean-up can still shorten or drop notes.
 - **Why not inside `_propagate_lyrics`:** that step sees one section at a time, and a word can cross two
   sections. The new step reads the text line uncut.
 - **Reports:** a joined syllable leaves the section's `dropped_source_lyrics` list, so that list then
@@ -158,15 +190,15 @@ later:
 - **Release:** the voice and reader changes go live before the split change. In the other order, a new
   split would be sung with "li" late until they follow.
 
-The prototype gives the same results in this position: the same 20 lane notes, no status or note count
-changes, and the same test results.
+The prototype joins after the clean-up and gives the same 20 lane notes. The note check was tried on the
+finished parts, not yet inside the split.
 
 ## 9. If approved: the change
 
 | File | Change |
 |---|---|
-| `src/api/voice_parts.py` | the join step (section 8); the file writer writes several syllables on a note |
+| `src/api/voice_parts.py` | the note check and the join step (section 8); parts are saved after both; the file writer writes several syllables on a note |
 | `src/musicxml/parser.py` | read several syllables of one word on one note |
 | `src/api/synthesize.py` | sing them one after the other (section 5) |
-| `tests/test_preprocess_held_note_syllables.py` | the cases in section 3, "notes unchanged", saving and re-reading, and the voice |
+| `tests/test_preprocess_held_note_syllables.py` | the cases in section 3, a lost note blocks the join, four syllables on a note, "notes unchanged", saving and re-reading, and the voice |
 | `scripts/replay/prove_sheet_construction.py` | expect a syllable on a tied note that completes a word (it expects "+" today) |
