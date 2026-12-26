@@ -1,153 +1,137 @@
 # A held note must not lose the rest of a word
 
-Status: proposal, 2026-12-26. Waiting for Alan's approval. No product code changed.
-Area: planner v2, the shared executor (`src/api/voice_parts.py`). Related: SIG-186, SIG-235.
+Status: proposal, 2026-12-26. Alan chose **join the text** over splitting the note. The build waits for
+his approval of sections 3 to 5. No product code changed.
+Area: planner v2, the shared executor (`src/api/voice_parts.py`), and the voice. Related: SIG-186, SIG-235.
 Failing test: `tests/test_preprocess_held_note_syllables.py` (8 cases, all fail today).
 
 ## 1. What goes wrong
 
-Stille Nacht, words borrowed from the top staff:
+Stille Nacht, words borrowed from the top staff. All notes are right; only these syllables are lost, at
+the same places in all three verses.
 
-| | Top voice sings | Lower staff has | Lane gets today | A singer sings |
+| | Top voice sings | Lower staff has | Lane gets today | Proposed |
 |---|---|---|---|---|
-| Bar 2 | dotted 8th "hei", 16th "li", 8th "ge" | quarter, 8th | hei, ge | hei-li-ge |
+| Bar 2 | dotted 8th "hei", 16th "li", 8th "ge" | quarter, 8th | hei, ge | heili, ge |
 | Bar 10 | dotted quarter "R", dotted quarter "uh," | Bass: dotted half | R | Ruh, |
-
-Verses 2 and 3 lose the syllables at the same places.
 
 ## 2. Cause
 
-The executor walks over the **lane's notes** and gives each one at most **one** syllable. Nothing walks
-over the **syllables** to check that each one found a note.
+`_propagate_lyrics` walks over the **lane's notes** and gives each one at most **one** syllable. A
+syllable that starts partway through a held note finds no note. It is only counted in
+`dropped_source_lyrics`, which nothing acts on.
 
-```
-_propagate_lyrics:
-    for each lane note:
-        strict_onset         the syllable that starts on this note's beat
-        overlap_best_match   the one syllable that overlaps this note best
-        syllable_flow        runs as strict_onset (its flag is off in every env file)
-        staff_line           the syllable on this beat, else "+"        # words on the lane's own staff
-        copy that one syllable
-    a syllable no note took → counted in dropped_source_lyrics, which nothing acts on
-```
-
-- "li" starts at beat 0.75 of a one-beat note, so no lane note starts there.
-- On the real score, the offline plan uses `strict_onset`. The other two strategies lose the same
-  syllables, so no answer to the `lyric_strategy` question can save them.
-- The lyric check reports 100% coverage, because it counts notes without words, not words without notes.
-- The bug isn't limited to borrowed words. `staff_line` loses syllables the same way.
+- All three `lyric_strategy` options lose the same syllables, and so do words on the lane's own staff
+  (`staff_line`).
+- The lyric check reports 100%, because it counts notes without words, not words without notes.
 
 ## 3. The rule
 
-> **A singer never sings a broken word.** If a lane sings one syllable of a word, it sings the others
-> too, each when the text voice sings it.
+> **A split never changes the printed notes.** If a lane has started a word and is still holding that
+> note when the word's next syllable starts, the syllable joins the text on that note.
 
 ```
 words = the text line's syllables, grouped by their printed tags (begin, middle, end; or single)
 
-for each word:
-    if the lane sings none of its syllables → leave the lane as it is
-    for each syllable the lane is missing:
-        lane rests at that beat                   → leave it
-        a tied lane note starts on that beat      → that note takes the syllable     (SIG-186)
-        the beat is inside a held lane note       → split the note there; the new note
-                                                    keeps the pitch and takes the syllable
+for each word, for each of its syllables, in order:
+    a lane note already has it                             → nothing to do
+    the lane sings none of this word                       → leave it: the lane keeps holding
+    a tied lane note without text starts on that beat      → write it under that note       (SIG-186)
+    the lane still holds the note with the syllable before → JOIN it to that note's text
+    otherwise (the lane rests, or it moved on)             → leave it
 ```
 
-The text line is what the plan already chose: the donor staff or the lane's own staff, the requested
-verse, and one voice only where the plan names one. The rule uses only beats, ties and syllable tags,
-never part names or the words themselves.
-
-## 4. Cases
+The text line is what the plan already chose: the staff, the verse, and one voice only where the plan
+names one. The rule uses only beats, ties and syllable tags, never part names or the words themselves.
 
 | Case | Today | Proposed |
 |---|---|---|
-| One syllable inside: "hei-li-ge" over quarter, 8th | hei, ge | hei, li, ge (dotted 8th, 16th, 8th) |
-| Several inside: "Al-le-lu-ia" over a whole note | Al | Al, le, lu, ia on four notes |
-| Last syllable inside: "R-uh," over a dotted half | R | R, uh, on two dotted quarters |
-| First syllable inside: the lane holds "so", "a-men" starts under the hold, and the lane has a note for "men" | so, men | so, a, men |
-| **A whole new word inside**, none of it on a lane note | not sung; the lane holds | unchanged (section 6) |
+| "hei-li-ge" over quarter, 8th | hei, ge | heili, ge |
+| "R-uh," over a dotted half | R | Ruh, |
+| "Al-le-lu-ia" over a whole note | Al | Alleluia |
+| "hei-lig" over two tied notes | borrowed: hei, lig; own staff: hei, + | hei, lig in both; the tie stays |
+| A new word starts while the lane holds | not sung | unchanged (section 6) |
 | The lane rests when the syllable starts | not sung | unchanged |
-| The text voice rests inside the held note | nothing to add | unchanged |
-| Syllable on the start of a tied note | borrowed: sung; own staff: "+" | sung in both |
-| Syllable inside a tied note | lost | that note is split; ties to the notes before and after stay, none into the new syllable |
-| Melisma: the text voice's "+" starts inside | nothing to add | unchanged; "+" isn't a syllable |
-| Several verses | each loses its own syllables | each verse is read on its own, so its splits can differ |
-| Two different texts in the bar | the chosen voice only | the chosen voice only |
-| No syllable tags in the file | not sung; the lane holds | unchanged; every word counts as whole |
+| The lane holds "so" when "a-men" starts, and has a note for "men" | so, men | unchanged: joining two different words is another rule (1 place in the corpus) |
+| The lane moved to another note of its own before the syllable starts | not sung | unchanged (0 places in the corpus) |
+| No syllable tags in the file | not sung | unchanged; every word counts as whole |
 
-## 5. How to write it: split the note, don't join the text
+## 4. How it is written
 
-I ran both ways through the real pronunciation step (`syllable_alignment.align`, English voicebank
-dictionary), with English words of the same shape:
+Synthesis re-reads the saved score file, so the file itself must say that the note has two syllables.
+MusicXML has a standard form for this, and each syllable keeps its own tag:
+
+```xml
+<lyric><syllabic>begin</syllabic><text>hei</text><elision/><syllabic>middle</syllabic><text>li</text></lyric>
+```
+
+- **Score preview (OSMD):** already shows "heili-ge" and "Ruh,". No change needed.
+- **Thumbnail (verovio):** shows "hei‿li-ge", the usual print sign. No change needed.
+- **Our reader (`parser.py`):** gets the text right, but gives it the tag `composite`, which the voice
+  doesn't know. It must return one normal tag for the whole note (begin + middle = begin, begin + end =
+  single, middle + end = end) and the list of syllables.
+- **Existing scores:** 7 of 232 score files already put several syllables on a note, always from two
+  different words, as Italian does. None has one word's syllables on one note. So the new reading
+  applies only to syllables of one word, and those 7 files are read as today.
+
+## 5. The voice needs a small change
+
+Today the voice expects one syllable per note. Checked with the real pronunciation step
+(`syllable_alignment.align`, English dictionary, words of the same shape):
 
 | | "hea-ven-ly" over quarter, 8th | "ho-ly" over one long note |
 |---|---|---|
-| Today | sings "healy" | only "ho" is left |
-| Joined text ("heaven" + "ly"; "holy") | all syllables, but "ven" and "ly" are both squeezed into the 8th | **"ly" is still lost**: a word on a single note is cut to one syllable |
-| Split note | right, with the top voice's timing | right |
+| Today | "healy" | "ho" |
+| Joined text, voice unchanged | "ven" and "ly" both squeezed into the 8th | **"ly" is still lost** |
+| Joined text, voice changed | each syllable at its own time | both syllables |
 
-- **Split** needs no change to synthesis. Each new note copies the text voice's syllable **and its tag**
-  unchanged, so the word is put back together as it is for the top voice.
-- **Joined** would write "heili" (`begin`) + "ge" (`end`), and "Ruh," (`single`). It also needs a change
-  to the pronunciation step, and the note can't say when "li" starts.
-- Split is also how editions print it. In an SATB edition of this song, Tenor and Bass have dotted
-  8th, 16th, 8th on repeated notes for "Hei-li-ge", while its piano part has quarter, 8th.
-- The cost: the part shows more notes than the printed staff (Bass 42 → 44). Pitches and total length
-  don't change.
-- "R" and "uh," are one syllable typed as two. Code can't know that, so the Bass shows two notes, as the
-  top voice does. It sounds as one held "Ruh": a second note with no new vowel only lengthens the first.
+```
+when singing a note that has several syllables of one word:
+    sing them one after the other on that note, at the same pitch
+    each later syllable starts when another voice starts the same syllable during this note
+    if no other voice does → share the note's length equally
+```
 
-## 6. Whole new words: leave them for now
+- This happens only inside synthesis. The score, its file and its note count don't change.
+- In Stille Nacht the lookup finds one clear start for each of the 3 joined notes.
+- "Ruh," has one vowel, so it is sung as one held syllable.
 
-Two singers wouldn't always agree here, so code shouldn't decide. The corpus has 12 such lane notes, in
-3 different scores:
+## 6. Not in this change
 
-| Score | Lane notes | What a singer would do |
-|---|---|---|
-| Lane holds its last word while the other voice sings the next line | 8 | keep holding (today is right) |
-| Lane holds; the word is sung by other voices of the same rhythm on their next note | 2 (one score, two jobs) | sing it on the next note, not inside |
-| Lane moves with the text voice, which fits a second short word into the beat | 2 (one score, two jobs) | sing it inside |
+- **Whole new words under a held note.** Two singers wouldn't always agree: of 12 such lane notes in the
+  corpus, 8 should keep holding, 2 belong on the next note and 2 should be sung inside. This should
+  become a chooser question in SIG-235. Its draft (§11) needs an option that sings the word, because
+  every option it offers now drops it.
+- The SIG-235 questions, and planner v1.
 
-Proposal: keep today's behaviour here, and make it a chooser question when SIG-235 is built.
+**SIG-186 is the same problem** with the hold printed as tied notes, so it is fixed here. A tied note
+gets a syllable that completes its word, and keeps holding when the other voice starts a new word.
 
-## 7. SIG-186 and SIG-235
-
-- **SIG-186: same problem, fix together.** A hold can be written as one long note or as tied notes, and
-  that shouldn't change the words. This rule also answers its open question. The tied notes that
-  complete a word get their syllable; the tied notes where the other voice starts a whole new word
-  keep holding.
-- **SIG-235: separate change, but its draft (§11) needs one correction.** It lists a "dropped word" as a
-  chooser question. Every option it offers drops the word, and options with equal results are merged,
-  so nothing would be asked and the word would still be lost. With this rule, a broken word is settled by code.
-  A whole new word needs an option that sings it.
-
-This fix doesn't have to wait for SIG-235: it runs after whichever fitting rule the plan names.
-
-## 8. What changes in existing scores
+## 7. What changes in existing scores
 
 Measured offline with a throwaway prototype on the 40 replay jobs (37 build a sheet), first-option
 answers, no LLM:
 
 | | Lane notes | Jobs |
 |---|---|---|
-| Held note split, words on the lane's own staff | 8 | 4 |
+| Syllable joined to a held note | 7 | 3 |
 | Tied note gets its syllable (SIG-186) | 13 | 4 |
-| Held note split, borrowed words | 0 | 0 |
-| **Any change** | 21 of about 7,700 | **7 (5 different scores)** |
+| **Any change** | 20 of about 7,700 | **6 (4 different scores)** |
 
-- No job's status changes.
-- The borrowed case that started this isn't in the corpus. Its evidence is the Stille Nacht score: 3 lane
-  notes per verse, all fixed by the prototype.
-- With the prototype on, the 8 new test cases pass, and the existing split tests give the same results
-  as without it.
+- No job's status changes, and no lane's note count changes.
+- All 20 are words on the lane's own staff. The borrowed case isn't in the corpus; its evidence is the
+  Stille Nacht score, where the prototype completes every word in all three verses.
+- The 8 new test cases pass with the prototype, and the existing split and lyric tests give the same
+  results with and without it.
+- Not tested: audio, and German. The German dictionary tried (Keiro_Revenant) has no entry for
+  "heilige", which is a separate problem.
 
-## 9. If approved: the change
+## 8. If approved: the change
 
 | File | Change |
 |---|---|
-| `src/api/voice_parts.py` | one step after the fitting rules, for all of them. It groups words **before** cutting to the section's bars, so a word across two sections stays whole. A split recalculates note length, dots and ties. |
-| `tests/test_preprocess_held_note_syllables.py` | add the cases in section 4 and the exact notes expected |
-| `scripts/replay/prove_sheet_construction.py` | expect a syllable on a tied note that completes a word (its reading check expects "+" there today) |
-
-Out of scope: whole new words, the SIG-235 questions, and planner v1's prompts and plans.
+| `src/api/voice_parts.py` | the join step after all fitting rules, grouping words **before** cutting to the section's bars; the file writer writes several syllables on a note |
+| `src/musicxml/parser.py` | read several syllables of one word on one note |
+| `src/api/synthesize.py` | sing them one after the other (section 5) |
+| `tests/test_preprocess_held_note_syllables.py` | the cases in section 3, "notes unchanged", saving and re-reading, and the voice |
+| `scripts/replay/prove_sheet_construction.py` | expect a syllable on a tied note that completes a word (it expects "+" today) |
