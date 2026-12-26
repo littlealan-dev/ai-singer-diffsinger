@@ -33,56 +33,66 @@ def norm(t):
 
 
 # ---------------------------------------------------------------- the PDF
+def bar_edges(s, pg):
+    """A line's staves, and the left and right of each stretch between its barlines."""
+    staves = []
+    for st in s["staves"]:
+        ln = st["lines"]
+        staves.append(
+            {
+                "top": ln[0],
+                "bottom": ln[4],
+                "sp": (ln[4] - ln[0]) / 4,
+                "left": st["left"],
+                "right": st["right"],
+            }
+        )
+    sp = staves[0]["sp"]
+    # barlines: upright lines from a staff's top line to a staff's bottom line (one staff or
+    # several), with no notehead at either end (a stem ends at its note), at one x across
+    # most staves. Some engravers draw them no wider than the stems.
+    near = 0.2 * sp
+    # (only the heads of this line can be at the end of an upright line that spans its staves)
+    top = min(st["top"] for st in staves)
+    bottom = max(st["bottom"] for st in staves)
+    heads_pg = [g for g in pg["glyphs"] if g[0] in HEAD_KIND and top - sp < g[3] < bottom + sp]
+    at = defaultdict(set)
+    for x, y0, y1, _w in pg["vlines"]:
+        if not any(abs(y0 - st["top"]) <= near for st in staves) or not any(
+            abs(y1 - st["bottom"]) <= near for st in staves
+        ):
+            continue
+        if any(
+            abs((g[1] + g[2]) / 2 - x) < 0.8 * sp
+            and (abs(g[3] - y0) < 0.6 * sp or abs(g[3] - y1) < 0.6 * sp)
+            for g in heads_pg
+        ):
+            continue
+        for i, st in enumerate(staves):
+            if y0 <= st["top"] + near and y1 >= st["bottom"] - near and x > st["left"] + 1.0 * sp:
+                at[round(x, 1)].add(i)
+    xs = sorted(x for x, ss in at.items() if len(ss) * 2 > len(staves))
+    merged = []
+    for x in xs:  # double, final and repeat barlines are one
+        if merged and x - merged[-1] < 1.2 * sp:
+            merged[-1] = x
+        else:
+            merged.append(x)
+    left = min(st["left"] for st in staves)
+    right = max(st["right"] for st in staves)
+    edges = [left] + merged
+    if right - merged[-1] > 2 * sp if merged else True:
+        edges.append(right + sp)
+    return staves, left, right, edges
+
+
 def pdf_layout(facts):
     pages = {p["page"]: p for p in facts["pages"]}
     systems = []
     for si, s in enumerate(facts["systems"]):
         pg = pages[s["page"]]
-        staves = []
-        for st in s["staves"]:
-            ln = st["lines"]
-            staves.append(
-                {
-                    "top": ln[0],
-                    "bottom": ln[4],
-                    "sp": (ln[4] - ln[0]) / 4,
-                    "left": st["left"],
-                    "right": st["right"],
-                }
-            )
+        staves, left, right, edges = bar_edges(s, pg)
         sp = staves[0]["sp"]
-        # barlines: upright lines from a staff's top line to a staff's bottom line (one staff or
-        # several), with no notehead at either end (a stem ends at its note), at one x across
-        # most staves. Some engravers draw them no wider than the stems.
-        near = 0.2 * sp
-        # (only the heads of this line can be at the end of an upright line that spans its staves)
-        top = min(st["top"] for st in staves)
-        bottom = max(st["bottom"] for st in staves)
-        heads_pg = [g for g in pg["glyphs"] if g[0] in HEAD_KIND and top - sp < g[3] < bottom + sp]
-        at = defaultdict(set)
-        for x, y0, y1, _w in pg["vlines"]:
-            if not any(abs(y0 - st["top"]) <= near for st in staves) or not any(
-                abs(y1 - st["bottom"]) <= near for st in staves
-            ):
-                continue
-            if any(
-                abs((g[1] + g[2]) / 2 - x) < 0.8 * sp
-                and (abs(g[3] - y0) < 0.6 * sp or abs(g[3] - y1) < 0.6 * sp)
-                for g in heads_pg
-            ):
-                continue
-            for i, st in enumerate(staves):
-                if y0 <= st["top"] + near and y1 >= st["bottom"] - near and x > st["left"] + 1.0 * sp:
-                    at[round(x, 1)].add(i)
-        xs = sorted(x for x, ss in at.items() if len(ss) * 2 > len(staves))
-        merged = []
-        for x in xs:  # double, final and repeat barlines are one
-            if merged and x - merged[-1] < 1.2 * sp:
-                merged[-1] = x
-            else:
-                merged.append(x)
-        left = min(st["left"] for st in staves)
-        right = max(st["right"] for st in staves)
         prev = facts["systems"][si - 1] if si > 0 else None
         band_lo = (
             staves[0]["top"] - 2.5 * sp if prev and prev["page"] == s["page"] else staves[0]["top"] - 8 * sp
@@ -109,15 +119,20 @@ def pdf_layout(facts):
                     best = (d, i)
             return best[1]
 
-        edges = [left] + merged
-        if right - merged[-1] > 2 * sp if merged else True:
-            edges.append(right + sp)
         bars = []
         for a, b in zip(edges, edges[1:], strict=False):
+            long_rest = next((r for r in s.get("long_rests", ()) if a < r[0] and r[1] < b), None)
             inside = [g for g in glyphs if a <= (g[1] + g[2]) / 2 < b]
-            if (a == left or b == right + sp) and not any(g[0] in HEAD_KIND or g[0] in REST for g in inside):
+            if (
+                (a == left or b == right + sp)
+                and not long_rest
+                and not any(g[0] in HEAD_KIND or g[0] in REST for g in inside)
+            ):
                 continue  # clef and key before the first barline, a courtesy signature after the last
-            bars.append((a, b))
+            # a long rest's bars, each with its share of the sign (long_rests.py)
+            x0, x1, n = long_rest or (a, b, 1)
+            cuts = [a, *(x0 + k * (x1 - x0) / n for k in range(1, n)), b]
+            bars += zip(cuts, cuts[1:], strict=False)
         if "bar_spans" in s:
             bars = s["bar_spans"]
         heads = defaultdict(list)  # (bar, staff) -> [(step, kind, x)]

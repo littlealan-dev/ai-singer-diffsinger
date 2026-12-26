@@ -11,8 +11,8 @@ const SONG = "song-1";
 const IMPORT = "import-1";
 const BARS = 90;
 
-/** A voice (one staff) and a piano (two staves), `bars` bars long. */
-function scoreXml(bars: number): string {
+/** A voice (one staff) and a piano (two staves), `bars` bars long; every part rests from bar `restsFrom` on. */
+function scoreXml(bars: number, restsFrom = Infinity): string {
   const note = (step: string, octave: number, staff = 0) =>
     `<note><pitch><step>${step}</step><octave>${octave}</octave></pitch><duration>1</duration><type>quarter</type>${staff ? `<staff>${staff}</staff>` : ""}</note>`;
   const part = (id: string, staves: number) =>
@@ -21,6 +21,11 @@ function scoreXml(bars: number): string {
         staves === 2
           ? '<staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef>'
           : "<clef><sign>G</sign><line>2</line></clef>"}</attributes>`;
+      if (i + 1 >= restsFrom) {
+        const rests = Array.from({ length: staves }, (_v, s) =>
+          `${s ? "<backup><duration>4</duration></backup>" : ""}<note><rest measure="yes"/><duration>4</duration><voice>${s + 1}</voice><staff>${s + 1}</staff></note>`);
+        return `<measure number="${i + 1}">${rests.join("")}</measure>`;
+      }
       const upper = ["C", "E", "G", "E"].map((s) => note(s, 5, staves === 2 ? 1 : 0)).join("");
       const lower = staves === 2 ? `<backup><duration>4</duration></backup>${["C", "G", "C", "G"].map((s) => note(s, 3, 2)).join("")}` : "";
       return `<measure number="${i + 1}">${attributes}${upper}${lower}</measure>`;
@@ -72,6 +77,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     createAnswer: null as { status: number; body: Json } | null,
     repairAnswer: null as { status: number; body: Json } | null,
     price: 25,
+    draft: scoreXml(BARS),
     draftReads: 0,
     soFarReads: 0,
     hold: null as Promise<void> | null,
@@ -163,7 +169,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       backend.entry("stopped", backend.record!.round);
       return json(backend.record);
     }
-    if (at === `/pdf-imports/${IMPORT}/draft.musicxml`) { backend.draftReads += 1; return xml(scoreXml(BARS)); }
+    if (at === `/pdf-imports/${IMPORT}/draft.musicxml`) { backend.draftReads += 1; return xml(backend.draft); }
     if (at === `/pdf-imports/${IMPORT}/score-so-far.musicxml`) { backend.soFarReads += 1; return xml(scoreXml(20)); }
     if (at === `/pdf-imports/${IMPORT}`) {
       if (method === "DELETE") {
@@ -316,6 +322,35 @@ test("the viewer puts each circle on its bars, with the reader's own explanation
   await expect(page.getByRole("dialog", { name: "Page 2", exact: true })).toContainText("Nothing on this page looked doubtful.");
   await page.keyboard.press("Escape");
   await expect(page.locator(".pdf-viewer")).toHaveCount(0);
+});
+
+test("bars folded into one rest sign all count, and each has its own circle", async ({ page }) => {
+  const backend = await start(page, "folded");
+  // Every part rests in the last 3 bars, so OSMD draws them as one sign with a 3 over it.
+  backend.draft = scoreXml(BARS, BARS - 2);
+  backend.record = backend.choosing({ questions: [
+    circle("first", "ink", [BARS - 2], [VOICE], { why: "the first of them" }),
+    circle("last", "ink", [BARS], [VOICE], { why: "the last of them" }),
+  ] });
+  await addPdf(page);
+  await expect(fixIt(page)).toBeEnabled();
+  const bars = await pageBars(page);
+  expect(bars[bars.length - 1][1]).toBe(BARS);
+  expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
+  await expect(pages(page).last()).toContainText("2 bars to check");
+
+  await panel(page).getByRole("button", { name: `Open page ${bars.length}` }).click();
+  const viewer = page.getByRole("dialog", { name: `Page ${bars.length}`, exact: true });
+  const at = async (bar: number) => (await viewer.getByRole("button", { name: `Bar ${bar}, Voice` }).boundingBox())!;
+  await expect(viewer.getByRole("button", { name: `Bar ${BARS}, Voice` })).toBeVisible();
+  const [first, last] = [await at(BARS - 2), await at(BARS)];
+  expect(last.y).toBeCloseTo(first.y, 0);
+  expect(last.x).toBeGreaterThan(first.x + first.width / 2);
+  for (const [bar, text] of [[BARS - 2, "the first of them"], [BARS, "the last of them"]] as const) {
+    await viewer.getByRole("button", { name: `Bar ${bar}, Voice` }).click();
+    await expect(viewer.getByRole("dialog", { name: `Bar ${bar}, Voice` })).toContainText(text);
+    await page.keyboard.press("Escape");
+  }
 });
 
 for (const width of [980, 640, 375]) {

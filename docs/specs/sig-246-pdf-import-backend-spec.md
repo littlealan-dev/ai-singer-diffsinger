@@ -489,7 +489,7 @@ create_import(session, file, replace):
         FermataUnreadable  → refused pdf_unreadable
     review.refusal → refused: no vector music on any page → pdf_scanned, else pdf_unreadable
     draft = review.musicxml; parse it with FullScore (§12); fails → refused pdf_unreadable
-    facts = fermata.facts(pdf) → facts_full.json                 # C1, all pages
+    facts = long_rests.write_out(fermata.facts(pdf)) → facts_full.json   # C1, all pages; §9: long rests as bars
     gate = validate(draft, pdf, facts).p1 → draft_gate.json       # C6, §9; about 2 s for the largest score (Adam)
         a crash in the check → log it, and go on with Fermata's questions only (the price then counts only those)
     counts = musicPages, staffBars, unreadStaffBars from the review → fermata (telemetry)
@@ -785,7 +785,12 @@ Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
   order, like the agent's items, not by the file's own bar numbers: Fermata's Obradors draft numbers its first bar
   "0". A problem found on a whole lyric line names that system's bars; a word missing from the file names none.
   `detail` is for the agent and the logs only; the user never sees it (UI spec §5.4).
-- **The engraving** is made by Verovio with the PDF's own line breaks, so layout never counts.
+- **The engraving** is made by Verovio with the PDF's own line breaks, so layout never counts. A score of one line
+  stays on one line.
+- **A printed long rest counts as its number of bars** (Alan, 2026-12-26). The PDF prints several bars of rest as one
+  sign with a number; Fermata's draft holds that many bars. So the PDF's facts are written out the same way before
+  anything uses them. The rule for what is a long rest is the reader's own: on every staff of the line, a thick bar
+  along the middle line, or old-style rests that add up to the number, with a number centred on it.
 
 **Must be done before launch (phase B0):**
 1. Fix the crash on Matthews (an index error in `beam_counts`). A crash is P0, so today a correct file fails.

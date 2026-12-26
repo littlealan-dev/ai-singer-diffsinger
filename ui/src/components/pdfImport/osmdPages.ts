@@ -68,18 +68,26 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
     row.forEach((gm: any, s: number) => { // eslint-disable-line @typescript-eslint/no-explicit-any
       if (!gm?.PositionAndShape || !gm.parentSourceMeasure) return;
       const bar = gm.parentSourceMeasure.measureListIndex + 1;
-      labels[bar] = String(gm.parentSourceMeasure.getPrintedMeasureNumber?.() ?? bar);
+      // Bars where every part rests are drawn as one sign with their number over it, and only the first of them has
+      // a measure here. Each counts, and each gets its share of the sign, so a circle lands on its own bar.
+      const count = (gm.parentSourceMeasure.isReducedToMultiRest && gm.parentSourceMeasure.multipleRestMeasures) || 1;
       const pos = gm.PositionAndShape.AbsolutePosition; // within its own page
       const size = gm.PositionAndShape.Size;
       const sheet = Math.max(0, musicPages.indexOf(gm.ParentMusicSystem?.Parent));
       // the box's height follows the bar's content; the staff itself is its staff line's height, from the top line
       const staffHeight = gm.ParentStaffLine?.StaffHeight ?? 4;
       const r = { sheet, x: pos.x * unit, y: pos.y * unit, w: size.width * unit, h: staffHeight * unit };
-      cells[`${bar}:${s + 1}`] = r;
+      const before = count > 1 ? (gm.beginInstructionsWidth ?? 0) * unit : 0; // a clef or key before the sign
+      const after = count > 1 ? (gm.endInstructionsWidth ?? 0) * unit : 0;
+      const w = (r.w - before - after) / count;
       let k = systems.indexOf(gm.ParentMusicSystem);
       if (k < 0) k = systems.push(gm.ParentMusicSystem) - 1;
-      systemOf[bar] = k;
-      barRange[sheet] = [Math.min(barRange[sheet][0], bar), Math.max(barRange[sheet][1], bar)];
+      for (let i = 0; i < count; i++) {
+        cells[`${bar + i}:${s + 1}`] = { ...r, x: r.x + before + i * w, w };
+        labels[bar + i] = String(osmd.Sheet.SourceMeasures[bar - 1 + i]?.getPrintedMeasureNumber?.() ?? bar + i);
+        systemOf[bar + i] = k;
+      }
+      barRange[sheet] = [Math.min(barRange[sheet][0], bar), Math.max(barRange[sheet][1], bar + count - 1)];
       if (sheet === 0) top = Math.min(top, r.y);
       left = Math.min(left, r.x);
       right = Math.max(right, r.x + r.w);

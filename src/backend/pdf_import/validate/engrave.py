@@ -97,7 +97,8 @@ def render(xml_path, system_starts=None, page_height=60000):
     tk = verovio.toolkit()
     tk.setOptions(
         {
-            "breaks": "encoded" if system_starts is not None else "auto",
+            # one line: with no break to follow, "encoded" would wrap it where the renderer likes
+            "breaks": "auto" if system_starts is None else "encoded" if any(system_starts) else "none",
             "pageWidth": 2400,
             "pageHeight": page_height,
             "adjustPageHeight": True,

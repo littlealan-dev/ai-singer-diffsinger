@@ -365,6 +365,9 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
     `viewBox`, which carries the zoom), its first and last bar, and its bars' boxes (§5.4) are kept. The thumbnail
     is the page's SVG scaled down; the viewer shows it at the panel's width. Nothing is drawn again until the file
     changes (the next round).
+  - **Bars folded into one rest sign all count** (Alan, 2026-12-26). OSMD draws bars that rest in every part as one
+    sign with their number over it, and keeps a box for the first of them only. The page holds all of them, and each
+    gets its share of the sign's box, so a circle on the third of 3 bars sits on the sign's last third.
   - **OSMD draws some notation less well than the PDF** (cross-staff arpeggios, uncommon tuplets, trill lines).
     Finished Songs are already shown by OSMD, so the user sees the same drawing they'll get.
 - **No pdf.js.** The client never draws the PDF: the picker shows only OSMD's drawing, and no PDF page is chosen
