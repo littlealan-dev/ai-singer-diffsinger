@@ -27,7 +27,7 @@ this:
 - **On Fix It**, the score is converted and checked, in about 10 minutes. The user may close the app; an email
   follows.
 - **When it is done**, the score panel shows the new score, as if a MusicXML file had been uploaded. The chat asks
-  which part to sing first.
+  whether to Sing All, or which part and verse to sing first.
 - **If the budget runs out first,** the studio goes back to choosing pages, as a new round. The score panel shows the
   score so far, with the spots still left circled, and the same card's Fix It carries on where the AI stopped
   (§2.1).
@@ -45,7 +45,7 @@ this:
 | 5 | Edits the title (optional) | The title field in the card | – |
 | 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} circled bars. About {m} min left. You can close SightSinger; I'll email you when it's ready." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
 | 7 | Waits, or leaves and comes back | – | – |
-| 8 | – | The card shows "✓ Fixed · {N} cr". (If the budget ran out first, the studio goes back to step 2 as the next round, §2.1.) Below it, the chat model's message, e.g. "Your score is ready… Which part would you like me to sing first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
+| 8 | – | The card shows "✓ Fixed · {N} cr". (If the budget ran out first, the studio goes back to step 2 as the next round, §2.1.) Below it, the chat model's message, e.g. "Your score is ready… Shall I Sing All, or which part and verse would you like first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
 
 - **Cancel** (a link on the card while choosing): the import is deleted and the studio returns to what it was
   before the drop. From round 2, it asks first and reminds the user to download the score so far (§5.2).
@@ -74,8 +74,8 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 | | Round 1 | From round 2 |
 |---|---|---|
 | Score panel pages | Fermata's draft, drawn by OSMD in the app's page layout: OSMD's pages, as many as it needs, not the PDF's | the **score so far:** the agent's last file, drawn the same way. While no round has fixed anything, Fermata's draft again. |
-| Circles | the spots Fermata wasn't sure of, and the problems the check against the PDF found in Fermata's draft | the spots the agent reported as left, each one still to fix or not checked yet, and the problems the final check found in the score so far (still to fix). One with no bar (a missing subtitle) is circled in page 1's title area. |
-| Notes | worded by the UI from `kind`, and from `category` for the check's problems (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. The final check's problems are worded by the UI from their category. |
+| Circles | the spots Fermata wasn't sure of, and the problems the check against the PDF found in Fermata's draft | the spots the agent reported as left, each one still to fix or not checked yet. What the final check finds is only saved, not circled (Alan, 2026-12-25). One with no bar (a missing subtitle) is circled in page 1's title area. |
+| Notes | Fermata's own explanation, and worded by the UI from `category` for the check's problems (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. |
 | Ticks | every page, changeable | locked: the round carries on with round 1's bars (§5.3) |
 | Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
 | Price | 25 + 1 for every 3 circled bars | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 25 instead of 15 when the saved agent can't be resumed. |
@@ -89,7 +89,8 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 - "About {m} min left" counts down and stays at "About 1 min left" if the job runs long.
 - The wrap-up shows nothing new. `stage` is `checking` while the last file is checked, then `saving`.
 
-**Example: Obradors with a $1.50 budget** (the live tests of 2026-12-19, backend §2). In the product, Obradors would
+**Example: Obradors with a $1.50 budget** (the live tests of 2026-12-19, backend §2). It was written before
+2026-12-25, when the final check's problems were still circled and priced; they no longer are. In the product, Obradors would
 be quoted 44 credits with a $4.40 budget, and it normally costs about $3.05. So this shows what a user would see if a
 score like it ran out of budget.
 
@@ -252,7 +253,8 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   "Fix It · …" and is disabled.
 - **Not enough credits.** When `quote.credits > quote.balance`, the button becomes **Top up** and opens the existing
   top-up flow (as `SingAllCard`'s `onTopUp` does). The line reads "You have {balance} cr · {credits} needed".
-- **Fix It** sends `POST …/repair {quoteId, credits, title}`. The errors are handled as in §6.4.
+- **Fix It** sends `POST …/repair {quoteId, credits, title}`. A changed title renames the Song; an unchanged one is
+  only what Fermata read, so the repaired score's own title replaces it at the end (backend spec §8.8). The errors are handled as in §6.4.
 - **Cancel from round 2** asks first, over the page choice, which stays as it is behind the dialog:
   "Cancel this PDF import? The score fixed so far isn't in your Song. Download it first if you want to keep it."
   with **Download**, **Cancel import** and **Keep it**. Without a score so far, it asks "Cancel this PDF import?"
@@ -315,16 +317,11 @@ The title starts with the bar, then the staff when one staff is named:
 - then ", {partName}" when the question names one staff of a one-staff part;
 - or ", {partName}, upper staff" / ", lower staff" when the part has two staves.
 
-The UI words the note from `kind` only. It never shows Fermata's own `ask`/`why` text, which is technical and
-English-only (backend D5).
-
-| `kind` | Title (after the bar and staff) | Note |
-|---|---|---|
-| `part` | "which voice is this?" | "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after." |
-| `rest-or-longer` | "bar not filled" | "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which." |
-| `ink` | "something not read" | "Something printed here (a stem, a dot or a small sign) isn't in the first reading. The AI will look again at what's printed." |
-| `other` | "rhythm doesn't add up" | "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note." |
-| any new kind | "to check" | "The first reading wasn't sure about this spot. The AI will check it against the page." |
+That is the whole title. The note is Fermata's own explanation (`why`), word for word, so that we can't misread it
+(Alan, 2026-12-25; it replaces our own wording per `kind`, which was too broad: `other` is also Fermata's kind for
+anything that fits no other). It can sound technical, and it is English only. Fermata's `ask` isn't shown: it asks the
+user a question the card has no way to answer. If `why` is missing, the note says "The first reading wasn't sure about
+this spot. The AI will check it against the page."
 
 **From round 2,** the circles are the agent's items left (`kind: "agent"`):
 - The title is made the same way, from `bars` and `staves`, then ": still to fix" (`need: "fix"`) or ": not checked
@@ -332,19 +329,19 @@ English-only (backend D5).
 - The note shows `what`, then `why`, as the agent wrote them. The prompt asks for plain words a singer understands
   (backend C4). This is the only place the UI shows the agent's own text; it isn't translated in v1.
 
-**In every round,** the problems the check against the PDF found (`kind: "check"`, backend D15): in Fermata's draft
-in round 1, in the score so far later. They are always still to fix. The title is made from `bars` and `staves`,
-then ": still to fix". The UI words the note from `category`, starting "A check against your PDF found that":
+**In round 1** (and later, while no round has fixed anything), the problems the check against the PDF found in
+Fermata's draft (`kind: "check"`, backend D15). The title is only the place, made from `bars` and `staves`, as for Fermata's
+questions. The UI words the note from `category`, with "may", because the check has false alarms (Alan, 2026-12-25):
 
-| `category` | Note, after "A check against your PDF found that" |
+| `category` | Note |
 |---|---|
-| `bars` | "the bars here don't match the page: one is missing, extra, or the wrong length." |
-| `lyrics` | "the words sung here don't match the page." |
-| `words` | "some words on the page aren't in the score (a title, a credit or a direction)." Sits in page 1's title area when it names no bar. |
-| `signs` | "a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page." |
-| `notes` | "the notes here aren't where the page prints them." |
-| `stems` | "the stems or beams here don't match the page." |
-| any new category | "something here doesn't match the page." |
+| `bars` | "A bar may be missing or extra here." |
+| `lyrics` | "The lyrics here may not match your PDF." |
+| `words` | "Some words in your PDF may be missing from the score, such as lyrics, a title or a tempo marking." Sits in page 1's title area when it names no bar. |
+| `signs` | "Something here may not match your PDF: a note, rest, accidental, clef or other marking." |
+| `notes` | "The notes here may be in a different order from your PDF." |
+| `stems` | "The stems or beams here may not match your PDF." |
+| any new category | "Something here may not match your PDF." |
 
 The validator's own `detail` text is never shown: it is technical and English-only.
 
@@ -467,7 +464,7 @@ export type PdfQuestion = {
   need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet; kind "check": always "fix"
   category?: "bars" | "lyrics" | "words" | "signs" | "notes" | "stems" | (string & {});   // kind "check" only
   what?: string;                 // kind "agent" only: what's left, in the agent's words
-  why?: string;                  // kind "agent" only: why it wasn't done
+  why?: string;                  // kind "agent": why it wasn't done; the PDF reader's kinds: its own explanation, word for word
 };
 
 export type PdfDraftInfo = {
@@ -502,7 +499,7 @@ export type PdfRoundSummary = {
   fixed: boolean;                // the agent listed changes and its file opens
   charged: number;               // this round's credits; 0 when nothing was fixed
   chargedSoFar: number;          // all rounds so far
-  itemsLeft: number;             // the circles for this round
+  itemsLeft: number;             // what the agent says is left; the same circles when nothing was fixed
 };
 
 export type PdfImportQuote = {
@@ -510,7 +507,7 @@ export type PdfImportQuote = {
   barRanges: [number, number][]; // round 1: as sent; from round 2: round 1's
   bars: number;                  // how many bars are chosen
   circledBars: number;           // from round 2: fixBars + checkSpots
-  fixBars?: number;              // from round 2: staff-bars still to fix (the agent's and the final check's), plus 1
+  fixBars?: number;              // from round 2: staff-bars the agent says are still to fix, plus 1
                                  // for each fix with no bar
   checkSpots?: number;           // from round 2: 1 for each spot not checked yet
   credits: number;               // rule.baseCredits + ceil(circledBars / rule.circledBarsPerCredit)
@@ -521,7 +518,7 @@ export type PdfImportQuote = {
 };
 ```
 
-- **What the client doesn't get:** Fermata's `ask`/`why`/`choices`, the check's `detail` text, the agent's budget and
+- **What the client doesn't get:** Fermata's `ask`/`choices`, the check's `detail` text, the agent's budget and
   spend, the validation results, the saved agent, and the unread staff-bar counts (telemetry only; the price uses `circledBars`).
 - **One source for these types.** The backend's Pydantic models are the source. A contract test compares their
   exported JSON schema with these types (backend §15).
@@ -621,15 +618,14 @@ No file names and no titles are logged.
 - the drawing: OSMD's pages of the whole file at the fitted zoom on A4, each with its bars; no PDF page shown; the
   circled bars per page add up to the import's;
 - the quote request: the ticked pages' bars as merged ranges; `{}` from round 2;
-- the viewer opens, the circles sit on OSMD's bars and staves, one ellipse per system, the note opens with the copy
-  for each `kind` and each check `category`;
+- the viewer opens, the circles sit on OSMD's bars and staves, one ellipse per system, the note opens with
+  Fermata's `why`, and with the copy for each check `category`;
 - Fix It at 980 px and at 640 px;
 - Top up;
 - Cancel;
 - working → done → the score shown and the follow-up added once;
 - working → round 2, partly fixed and nothing fixed: the reason section, the score so far's pages or the draft's, the
-  agent's circles and notes ("still to fix" and "not checked yet"), the final check's circles with each category's
-  note, an item with no bar in page 1's title area, the
+  agent's circles and notes ("still to fix" and "not checked yet"), an item with no bar in page 1's title area, the
   locked ticks, the Bars to fix and Spots to check rows and the round-2 rule line, Download, Fix It →
   working; Cancel in round 2 with the download reminder; Stop in round 2 → back to round 2's start;
 - every refusal code;

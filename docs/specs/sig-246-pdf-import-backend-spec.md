@@ -22,7 +22,7 @@ safety rules, and the telemetry. What changed since then:
 A user drops a digitally engraved PDF into the studio. Within a few seconds the backend:
 
 1. reads the PDF with Fermata, a free rule-based reader;
-2. checks Fermata's draft against the PDF with our validator, the same check as the submit gate (D15);
+2. checks Fermata's draft against the PDF with our validator, the same check as at submit (D15);
 3. returns the draft, Fermata's doubtful spots ("questions") and the check's problems. The UI draws the draft with
    OSMD in the app's page layout, and circles both kinds of spot (D-U7);
 4. quotes a fixed credit price for the bars on the pages the user ticks (D-U9).
@@ -92,7 +92,9 @@ Three rules shape it:
   with no permissions and no storage.
 - **Untrusted code never runs where our credentials live.** The agent's commands run only in the sandbox. The job
   only copies two kinds of file out (a PNG to look at, MusicXML to check), and parses both as untrusted input.
-- **Code decides success and the charge.** The validator (C6) is the only judge. The agent's own view never is.
+- **The agent decides when the score is finished** (Alan, 2026-12-25). The validator (C6) only refuses a file that
+  can't be used (P0). What else it finds (P1, P2) can be a false alarm: it is saved with the job for our own study,
+  and blocks nothing. Code decides the charge.
 
 ## 5. Components
 
@@ -182,15 +184,16 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
 |---|---|---|
 | `run(command, timeout_s)` | Runs a shell command in the sandbox's `/workspace` | `timeout_s ≤ 120`; output cut to 16 KB with a note saying so |
 | `look(path)` | Copies a PNG out of the sandbox and adds it to the next model request only | PNG only, ≤ 2000 px on a side (scaled down if larger), ≤ 8 MB |
-| `check(path)` | Copies the file out and runs the validator (C6). Returns its P0, P1 and P2 lists. Never ends the run. | Output cut to 16 KB, the most important first |
-| `submit(path, changes[], doubts[], remaining[])` | Runs the validator as the gate (§8.7). Each `remaining` item is `{need, bars, staves, what, why}`. `need` is `fix` for something the agent knows is still wrong, or `check` for something it hasn't checked against the PDF yet. `bars` is a range such as "12–14", a list, "all", or empty for something about the whole score (a missing subtitle, the bar numbering, a final check of every bar); bars are counted from 1 in score order, as in Fermata's draft. `staves` is a list of staff numbers counted from the top of the system, or "all". The items become the next round's circles and its price (§8.10, §11). `what` and `why` are shown to the user in the circle's note. | Unlimited while budget remains |
+| `check(path)` | Copies the file out and runs the validator (C6). Returns its P0, P1 and P2 lists. Then the sandbox draws the same file as a PDF for the agent to look at (C5). Never ends the run. | Output cut to 16 KB, the most important first |
+| `submit(path, changes[], doubts[], remaining[])` | Runs the validator as the gate (§8.7). `doubts` are the agent's own: the places where, after looking at the PDF, it is still unsure what the PDF shows. The chat model passes them on to the user (§8.8). The check's findings are saved apart from them, in `checks`. Each `remaining` item is `{need, bars, staves, what, why}`. `need` is `fix` for something the agent knows is still wrong, or `check` for something it hasn't checked against the PDF yet. `bars` is a range such as "12–14", a list, "all", or empty for something about the whole score (a missing subtitle, the bar numbering, a final check of every bar); bars are counted from 1 in score order, as in Fermata's draft. `staves` is a list of staff numbers counted from the top of the system, or "all". The items become the next round's circles and its price (§8.10, §11). `what` and `why` are shown to the user in the circle's note. | Unlimited while budget remains |
 
 - **Each tool result** also carries `spent_usd`, `budget_usd` and `seconds_left`.
 - **Thought summaries** are logged (`include_thoughts=True`) and stripped from what goes back to the model, as in
   phase 0.
 - **Prompt:** the final phase 0 prompt (v2.5: goals only, "use the PDF's vectors", re-engrave before you submit,
   "partial wins count": write fixes into the working file in batches of the agent's choosing, and at the wrap-up
-  submit the working file as it is),
+  submit the working file as it is), plus one line (Alan, 2026-12-26): transcribe what the PDF shows, don't assume,
+  and zoom in on what isn't clear,
   in `src/backend/config/system_prompt_pdf_import_agent.txt`. It names no score, font or engraver. Paths are
   `/workspace/input/score.pdf` and `/workspace/input/score_by_fermata.musicxml`.
 - **When only part of the score is chosen** (D-U9), the agent still gets the whole PDF, and the draft holds only the
@@ -232,12 +235,33 @@ async def create_sandbox(settings, ttl_s) -> Sandbox           # picks the imple
   HTTP to its port fits behind this interface. Nothing else is built now (D3).
 
 **Sandbox image** (`docker/pdf-import-sandbox/Dockerfile`, from phase 0's `sandbox/Dockerfile`):
-- `python:3.11-slim-bookworm`, poppler-utils, librsvg2-bin, DejaVu fonts;
+- `python:3.11-slim-bookworm`, poppler-utils, librsvg2-bin;
+- fonts: DejaVu, Noto CJK (Chinese, Japanese, Korean), and Leipzig, Verovio's music font, taken from Verovio when
+  the image is built;
 - pinned with hashes: music21, verovio, pypdfium2, lxml, opencv-python-headless, pillow, numpy;
 - `runner.py`: about 100 lines of standard-library Python, serving `/exec`, `/put` and `/get`;
+- `picture.py` and a copy of the validator's `engrave.py`: they draw the agent's file (below);
 - `USER appuser` (uid 1000), `WORKDIR /workspace`.
 - Licences: pypdfium2 (Apache-2.0/BSD), verovio (LGPL, run as a separate program), music21 (BSD). No PyMuPDF
   (AGPL). The sandbox has no Fermata: phase 0 gave the agent Fermata's draft, and it never needed the reader.
+
+**The picture the agent looks at** (Alan, 2026-12-26). `check` does two separate things with the agent's file:
+
+```
+job:      MusicXML -> Verovio -> SVG -> compared with the PDF by rules -> the list of differences
+sandbox:  MusicXML -> Verovio -> SVG -> rsvg-convert -> /workspace/check/engraved.pdf
+```
+
+- **Why the sandbox draws it:** the file and the fonts are already there, so nothing large is sent in, and the
+  picture is the same on every machine. The comparison stays in the job, out of the agent's reach, and is the same
+  one `submit` runs.
+- **Same line breaks as the PDF:** the job passes the bars that begin a line.
+- **Verovio runs twice,** so both sides need the same version. A test compares the image's pin with the backend's.
+- **Fonts:** Verovio writes some signs as text (tempo notes, the flats and sharps of chord symbols, the tie between
+  two joined syllables). Without its font they came out as boxes, and the agent missed a wrong tempo.
+- **A character that no font has** still shows as a box. The agent is told which ones, and it is logged as
+  `pdf_import_picture_no_font`.
+- **If the picture can't be made,** the agent still gets the list of differences (`pdf_import_picture_failed`).
 
 ### C6. Validator
 
@@ -396,15 +420,17 @@ questions [{id, kind, bar, bars, barIndexes, staves:[{partId, partName, staff, s
           # OSMD's drawing. No boxes: the UI places every circle from OSMD's bar positions (UI spec §5.4).
           # Round 1: Fermata's questions, and the gate's P1 problems on the draft, kind "check", need "fix", with
           # their category (D15). Later rounds: the agent's items left, kind "agent", with its need (fix or check),
-          # what and why; and the gate's P1 problems on the score so far, kind "check" (§8.10)
+          # what and why (§8.10)
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
 repair    {attempt, quoteId, barRanges, title, credits, reservationId, execution, sandbox,
            budgetUsd, spentUsd, startedAt, heartbeatAt, stage, fraction, etaSeconds, stopRequested}
-rounds    [{round, credits, charged, spentUsd, ending, changes[], doubts[], remaining[], p1[]}]   # one per ended round
+rounds    [{round, credits, charged, spentUsd, ending, changes[], doubts[], remaining[]}]   # one per ended round
+checks    [{round, counts: {p0, p1, p2}, p0[], p1[], p2[]}]   # what the final check found, for our own study; at most
+          # 100 of each level, counts has the real numbers. Never sent to the UI or the chat model (Alan, 2026-12-25)
 scoreSoFar {round, musicxmlPath} | null                       # from the last round that fixed something
 resume    {round, sessionPath, workspacePath, workspaceBytes, model, promptVersion, conversationTokens} | null
 result    {scoreId, musicxmlPath, fullScorePath, bars, parts, charged,
-           changes[], doubts[], remaining[], warnings[]}          # set when done; charged = all rounds; warnings: P2 items
+           changes[], doubts[], remaining[]}          # set when done; charged = all rounds
 error     {code, detail}
 followUp  {id, role, content, timestamp} | null                 # the chat model's end message (§8.8)
 ```
@@ -419,8 +445,8 @@ followUp  {id, role, content, timestamp} | null                 # the chat model
   way Sing All's `singAllJobId` entries are. Their text is context for the chat model. The chat shows the card once,
   at the first of them.
 - **The API view.** `GET /pdf-imports/{id}` returns the UI spec §6.2 shape: the record minus `uid`, paths,
-  `fermata`, the quote and reservation ids, the budget and spend, `resume`, the paths in `scoreSoFar`, and the result's `changes`/`doubts`/`remaining`/
-  `warnings`. The workspace response adds `song.activePdfImportId` and `pdfImportId` on messages (UI spec §6.5).
+  `fermata`, the quote and reservation ids, the budget and spend, `resume`, the paths in `scoreSoFar`, `checks`, and the result's `changes`/`doubts`/
+  `remaining`. The workspace response adds `song.activePdfImportId` and `pdfImportId` on messages (UI spec §6.5).
   `GET /pdf-imports/availability` is in UI spec §6.1.
 
 ### 8.2 GCS: `users/{uid}/sessions/{sid}/pdf-imports/{importId}/`
@@ -477,8 +503,8 @@ create_import(session, file, replace):
     return the record
 ```
 
-- Fermata's `ask`, `why` and `choices` stay in `review.json` for the agent and for debugging. They are never sent to
-  the UI, which words each note itself from `kind` (UI spec §5.4). The gate's `detail` text stays in
+- Fermata's `why` is sent to the UI, which shows it word for word (UI spec §5.4). Its `ask` and `choices` stay in
+  `review.json` for the agent and for debugging. The gate's `detail` text stays in
   `draft_gate.json` the same way.
 - **The API image runs the validator** at the reading, so it gets the validator's dependencies (Verovio and the
   facts readers), not only the job image.
@@ -527,6 +553,7 @@ quote(import, barRanges):
 repair(import, quoteId, credits, title):
     the quote is this import's, unexpired (else 409 quote_expired), and credits == quote.credits (else 409 quote_changed)
     title: trimmed, 1–120 characters (else 400 title_invalid)
+           different from what the card showed → the user renamed the Song: title, titleEdited (in guard.write)
     reserve_credits_for_items(uid, [ReservationItem(f"pdf-import-{importId}-{round}", credits,
             billing_components=("pdf_import",), job_kind="pdf_import")],
             guard=ImportStartGuard, reservation_ttl_seconds=3 h)
@@ -609,15 +636,20 @@ validate(file, pdf_subset, facts) → {p0[], p1[], p2[]}         # C6, §9
 check(path):  copy out (≤ 5 MB) → validate → return all three lists to the agent; nothing ends
 submit(path, changes, doubts, remaining):
     copy out → validate
-    p0 or p1 non-empty → return them to the agent as errors; the run goes on (while budget lasts)
-    else → outcome = passed(file, changes, doubts, remaining, warnings = p2); end the run
+    p0 non-empty → return it to the agent as errors; the run goes on (while budget lasts)
+    else → end the run: finished if `remaining` is empty, else ran out (§8.8)
+    either way, the last submit's p0, p1 and p2 are saved in the record's `checks` (§8.1)
 ```
+
+- **P1 doesn't block** (Alan, 2026-12-25). The check has false alarms: on Stille Nacht it refused a correct score for
+  sixteenth-note flags that Fermata's font table lacks. The agent sees the same findings through `check` before it
+  submits, and its judgement stands. It isn't asked to accept or dispute them.
 
 ### 8.8 Finish (C8)
 
 | Outcome | Score | Credits | Status | Chat message (written by the chat model) | Email |
 |---|---|---|---|---|---|
-| passed: a submit passed P0 and P1, and its `remaining` is empty | commit | settle this round's quote | `done` | from the result payload: bars, parts, changes, doubts, P2 warnings | "Your score is ready" |
+| passed: a submit passed P0, and its `remaining` is empty | commit | settle this round's quote | `done` | from the result payload: bars, parts, changes, doubts | "Your score is ready" |
 | **ran out, partly fixed:** the run ended any other way (budget, wall cap, the agent stopped without a passing submit, or a passing submit still listed `remaining`); the last submit listed `changes`; the candidate passes P0 | **none:** the Song's score doesn't change (Alan, 2026-12-19); the candidate becomes the score so far | settle this round's quote | `choosing`, round + 1 (§8.10) | from the round payload | "Your score is partly fixed" |
 | **ran out, nothing fixed:** as above, but no `changes` were listed, the candidate fails P0, or there is no candidate | none; the score so far doesn't change | release | `choosing`, round + 1 (§8.10) | from the round payload, `charged: 0` | "Your score isn't fixed yet" |
 | stopped | none | release this round's | round 1: `stopped`; later: `choosing`, the same round | none (the user did it) | none |
@@ -633,14 +665,25 @@ submit(path, changes, doubts, remaining):
     count 1 each, from a base of 15 credits when the agent can be resumed (§11).
   - **Fix It resumes the same agent,** with its conversation and working files (§8.10).
   - **The chat payload** is `pdf_import_round_ended`: the round, `charged` this round and in all, the agent's last
-    answer (§8.6), the P1 list, the number of circles and the price of the default next round. The chat model says
+    answer (§8.6), the number of circles and the price of the default next round. The chat model says
     that the budget ran out, what was fixed, what's left (circled on the pages), that Fix It carries on, and, when
     something was fixed, that the score so far can be downloaded.
   - **What the user sees,** step by step, with the two Obradors test runs as examples: UI spec §2.1.
 - **Commit** happens only when a round passes. It goes through `commit_score_file(session_id, uid, path, display_name, extra_files)`, the second half of
   today's `/upload`, moved into one function. It has two callers today (upload and this job), and moving it keeps
   one path that stores, parses and commits.
-  - `display_name` is the user's title.
+  - `display_name` is the PDF's file name, ending in `.musicxml`: the import loads the repaired score exactly as if
+    the user had uploaded it.
+  - **The Song's title and Song Info** follow one rule for every field, the same for an upload and an import (Alan,
+    2026-12-25):
+
+    ```
+    if the user edited the field before:  keep it
+    else:                                 fill it again from the repaired score
+          (title: the score's, else the file name; producer: the user's account name)
+    ```
+
+    Changing the "Song title" box counts as an edit: Fix It then renames the Song at once, as the header does.
   - `extra_files` adds `pdf_import_id`.
 - **Commit check:** before committing, the job re-reads `session.activePdfImportId`. If it is no longer this import
   (the user replaced the score meanwhile), the job releases the credits and sets status `stopped`.
@@ -648,7 +691,10 @@ submit(path, changes, doubts, remaining):
 - **The chat message.** Per the rule that code never writes chat text, the job hands a payload
   (`pdf_import_result` or `pdf_import_failed`) to the chat model through the existing message-only follow-up
   (`_decide_message_only_followup_with_llm`). The model's reply is appended to the session as an assistant message.
-  On success the model asks which part to sing first.
+  On success (Alan, 2026-12-25) the message:
+  1. sums up what was fixed;
+  2. says the agent's `doubts`, if any, for the user to compare with their PDF;
+  3. asks whether to Sing All, or which part and verse to sing first.
 - **Order of the final writes:** commit (on success) → the chat model's message (30 s timeout, one retry) → **one**
   write that sets the terminal status (or the next round's `choosing` state), `result` or `error`, and `followUp`
 (`null` if the model failed) → the email.
@@ -688,12 +734,7 @@ save_round(sandbox, outcome):                                    # in the job, w
                      only the chosen bars, counted from 1
     items = the last submit's `remaining`; with no submit, the `remaining` of the last submit call the model made
             (§8.6); with none at all, the round's circles stay as they were
-    gate  = the validator's P1 problems on the score so far (D15): the candidate's, from the gate, when the round
-            fixed something; else the validator runs on the score so far as it stands (the trimmed draft if no
-            round has fixed anything), about 2 s. Both check only the chosen bars (`facts_for_bars`, §8.4)
-    items += one fix item per gate problem, `kind` "check", with its category; a problem on a staff-bar that an
-             agent fix item already covers adds no circle; the problems with no bar (words missing from the file)
-             make one item with no bar
+    the validator's findings add no circles: they are saved in `checks` (Alan, 2026-12-25)
     questions = one circle per item, with its bars in score order (barIndexes) and staves; the UI places it on
                 OSMD's drawing of the score so far; while no round has fixed anything, on Fermata's whole draft,
                 with the trimmed draft's bar i mapped back to the i-th chosen bar; an item with no bar → the title
@@ -735,8 +776,8 @@ Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
 | Category | Checks | Effect |
 |---|---|---|
 | **P0**, can't read or can't validate | G1 well-formed XML; G2 music21 reads it; E4 Verovio draws as many bars as the file has; the check itself crashing | blocks the file |
-| **P1**, doesn't match the PDF | E1 bars; E2 lyric lines; E3 other words; E5 every music-font sign; E6 noteheads; E7 stems and beams | blocks the file |
-| **P2**, a warning | G6 a voice longer than the time signature; G7 no voice fills a bar (first and last bar aside); E8+E9 lines and curves | shown to the agent and stored in `result.warnings` |
+| **P1**, doesn't match the PDF | E1 bars; E2 lyric lines; E3 other words; E5 every music-font sign; E6 noteheads; E7 stems and beams | shown to the agent by `check`; saved in the record's `checks`; doesn't block (Alan, 2026-12-25). In Fermata's draft they are circled (D15) |
+| **P2**, a warning | G6 a voice longer than the time signature; G7 no voice fills a bar (first and last bar aside); E8+E9 lines and curves | shown to the agent by `check`; saved in the record's `checks`; doesn't block |
 
 - **Nothing is compared with Fermata's draft.**
 - **Each problem is returned as data:** `{category, bars, staves, page, detail}`. `category` is the check: `bars`
@@ -875,10 +916,8 @@ error (`fix`) or a part it hasn't checked against the PDF yet (`check`) (C4). On
 a round that resumes the saved agent starts from a lower base, because the PDF has already been read:
 
 ```
-fixBars    = the staff-bars that fix items name, each counted once; fix items include the
-               gate's problems on the score so far (D15)
-             + 1 for each fix item with no bar (a missing subtitle, the bar numbering; the gate's missing words
-               together count 1)
+fixBars    = the staff-bars that fix items name, each counted once
+             + 1 for each fix item with no bar (a missing subtitle, the bar numbering)
 checkSpots = 1 for each check item, whatever bars it names
 base       = RESUME_BASE_CREDITS (15) when the saved agent can be resumed (§8.10)
              BASE_CREDITS (25) when it can't: a fresh agent reads the PDF again
@@ -922,7 +961,8 @@ A round that runs out has spent its budget, so its conversation size follows fro
   conversation from the cache ($0.15 per 1M tokens), so it costs about $0.01–0.03 more than an average call of
   round 1. B0's resume test measures this; if it matters, later rounds get their own rate, with a new `rateVersion`.
 
-**The Obradors tests** (UI spec §2.1), as if round 1 had been quoted 44 credits:
+**The Obradors tests** (UI spec §2.1), as if round 1 had been quoted 44 credits. The counts below still include the
+final check's problems, which are no longer circled or priced (Alan, 2026-12-25):
 - **After the v2.5 run: 17 credits.** The agent's 3 items left were checks (a final check of every bar, the piano's
   slurs and tuplet brackets, the trill lines and hairpins), and the gate found 1 problem, the notes of bar 20 on
   staff 3 (a clef change placed late): 15 + ceil((1 + 3) / 3). Its $1.70 budget leaves about $0.51 after the first
@@ -1022,7 +1062,7 @@ FullScore
 - **Only two kinds of file** leave the sandbox (PNG for `look`, MusicXML for `check`/`submit`). Both are
   size-checked and parsed as untrusted.
 - **Text printed in the PDF** can reach the model. It can at most spoil that one repair: the tools are fixed, and
-  the gate is code.
+  its file is only ever parsed as a score.
 - **Copyright:** an uploaded PDF is the user's material, handled like an uploaded MusicXML file.
 
 ## 14. Telemetry and daily report
@@ -1031,7 +1071,7 @@ FullScore
 - `created{pages, music_pages, questions, read_ms, producer}`, `refused{code, producer}`;
 - `quoted{bars, circled_bars, credits, budget_usd}`, `repair_started{credits, budget_usd, model}`;
 - `submit{n, p0, p1, p2}`, `check{n, p0, p1, p2}`;
-- `done{charged, spent_usd, budget_usd, wrapped_up, sandbox_s, wall_s, model_calls, tokens, changes, doubts, remaining, warnings}`;
+- `done{charged, spent_usd, budget_usd, wrapped_up, sandbox_s, wall_s, model_calls, tokens, changes, doubts, remaining, p0, p1, p2}`;
 - `round_ended{round, fixed, charged, changes, items_left, circled_bars, next_credits}`;
 - `round_started{round, start: resume|fresh, reason, conversation_tokens, workspace_bytes, first_call_usd}`;
 - `failed{reason, spent_usd}`, `stopped{spent_usd}`, `cancelled`, `expired`.
@@ -1049,7 +1089,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 - **margin per import** = credits × $0.130 ÷ (model + sandbox + job cost), by circled-bar band and by page count;
 - the share of jobs that reached the wrap-up;
 - the wrap-up call's cost and cached tokens, and the spend over budget, to tune the forced submit later (§8.6);
-- P2 warnings per done import;
+- P1 and P2 findings per done import (from `checks`);
 - sandbox create failures, as a count and a rate (the custom container sandbox is Preview, §6.3);
 - re-uploads or chat edits of that Song within 24 h, as a proxy for "still wrong".
 
@@ -1085,9 +1125,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
     after a round that fixed nothing (mapped back from the trimmed draft); an item with no bar; "all"; overlaps counted once; no items at all, so the circles stay;
   - the quote from round 2: no bars sent; fix items counted by the staff-bar, each once; a check or a fix with
     no bar counted 1; base 15 when the agent can be resumed, 25 when it can't;
-  - the gate's problems as circles: from the candidate when the round fixed something, else from the validator run
-    on the score so far; bars in score order from 1 on a draft that numbers its first bar "0"; a problem on a
-    staff-bar an agent fix already covers adds no circle and no price; missing words make one title-area item;
+  - the final check's findings: saved in `checks`, not circled, not in the API or the chat payload;
   - resume with a fake model: the session saved and loaded with its thought signatures, the workspace restored, the
     round-start note added once, spend and the wrap-up reset; the fresh start when the files are missing, the model
     or prompt changed, or the token or size cap is passed;
@@ -1107,7 +1145,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
   - a model API error: the error and traceback are kept, and the last `check`ed file is the candidate;
   - a wrap-up submit whose file can't be read: its arguments (`remaining`) are kept, then the hard stop;
   - phase 0's `harness/test_wrapup.py` covers the five cases above and can be the model for these tests;
-  - the budget end with a P1 failure (D4);
+  - a submit with P1 findings only: finished, committed and charged, with the findings saved;
   - a stop mid-run;
   - the sandbox always deleted, including after an exception.
 - **Sandbox runner contract (live, no model):** create a sandbox from the dev template; run one `/exec`, `/put` and
@@ -1136,7 +1174,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D2 | Offer "use Fermata's draft as is" for free? | **No, not in v1.** The agreed flow has one action, Fix It. A free draft is 2–9% wrong, and the user would find that out while singing. |
 | D3 | The sandbox at paid launch, while custom containers are Preview | **Decided (Alan, 2026-12-18): launch on the custom container sandbox in Preview.** How Preview risk is handled is under §6.3. |
 | D4 | The budget runs out before the agent finishes | **Decided (Alan, 2026-12-19):** the import goes back to page choosing as the next round: the same screen with the score so far and the agent's items left circled, the same card with a reason section, the same Fix It, which resumes the same agent (§8.8, §8.10). If the last submit listed `changes` and its file opens, this round's quote is charged; else nothing is. Nothing is committed to the Song until a round finishes; the user can download the score so far. This replaces "charged only for a checked score". |
-| D5 | Wording of the circle notes | **The UI words them from the question `kind`** (UI spec §5.4): instant, free and translatable. It isn't chat text, so the chat-text rule doesn't apply. |
+| D5 | Wording of the circle notes | **Fermata's own explanation (`why`), word for word** (UI spec §5.4; Alan, 2026-12-25). Before, the UI worded them from `kind`, which was too broad and could misstate the problem. The check's problems are still worded by the UI from `category`. |
 | D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
 | D7 | Email when the job ends | **Yes**, through Brevo, like Sing All. The UI promises it ("I'll email you when it's done"). |
 | D8 | Keep the source PDF after `done`? | **Keep it 30 days, not shown in the UI**, for support and a future re-check, then delete it. It is deleted with the Song before that. |
@@ -1146,6 +1184,6 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
 | D13 | The wrap-up call misses the prompt cache when the submit is forced | **Decided (Alan, 2026-12-19): force the submit and pay full price.** The quote doesn't change. Tune it later from the daily report (§8.6, §14). |
 | D14 | A later round counted every staff-bar the agent listed as left. In both Obradors tests, one item covered every bar, so round 2 would have cost 63–64 credits, more than round 1 (48). | **Decided (Alan, 2026-12-20):** each item is a `fix` or a `check`; fixes count by the staff-bar, a check or a fix with no bar counts 1; a round that resumes the saved agent starts from a lower base, measured from the run logs; no cap (§11). After the D15 refit: 15 credits + 1 for every 3 (it was 15 + 1 for every 2). Obradors' round 2: 17 credits (v2.5 run) or about 36 (v2.4 run). |
-| D15 | Circle the gate's P1 problems too? In the Obradors v2.5 run, the gate at the wrap-up found a clef change in bar 20 that the agent didn't list: the agent writes its list in the same call that submits, so it can't include what the gate then finds. | **Decided (Alan, 2026-12-20):** yes, and the quote counts them. At the reading, the gate's problems on Fermata's draft are circled with Fermata's questions (§8.4); at each round end, the gate's problems on the score so far (§8.10). Round 1's price was fitted again for this (§11, D1). |
+| D15 | Circle the gate's P1 problems too? In the Obradors v2.5 run, the gate at the wrap-up found a clef change in bar 20 that the agent didn't list: the agent writes its list in the same call that submits, so it can't include what the gate then finds. | **Decided (Alan, 2026-12-20):** yes, and the quote counts them. At the reading, the gate's problems on Fermata's draft are circled with Fermata's questions (§8.4); at each round end, the gate's problems on the score so far (§8.10). **Changed (Alan, 2026-12-25):** only at the reading. At a round's end they are saved in `checks` and not circled, because the check has false alarms. Round 1's price was fitted again for this (§11, D1). |
 | D16 | Round 1's quote: also run the gate on Fermata's draft at the reading, and circle and price its problems? | **Decided (Alan, 2026-12-20): yes,** as part of D15. Refit from the phase 0 runs and the current validator's results on the 10 drafts: 25 + 1 for every 3 circled bars (§11). Obradors: 57 circled bars, 44 credits. |
 | D17 | The 12-page cap on what is repaired. It was a cap on the PDF pages the user chose; the agent now gets the whole PDF (up to 40 pages), and the user chooses bars (D-U9). | **Decided (Alan, 2026-12-20): drop it.** The budget still caps the spend: a long PDF with a small part chosen reaches the wrap-up sooner, so it loses accuracy, not money. B0 measures one (a concert programme with one piece chosen); if reading the unchosen pages costs too much, the job gives the agent only the PDF pages that hold the chosen bars, worked out from the reading's line-up, with no page number in the API. |
