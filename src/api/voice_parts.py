@@ -7178,6 +7178,7 @@ def _normalize_timeline_sections(
 
     target_part_index = int(target_ref["part_index"])
     part_span = _resolve_part_measure_span(score, target_part_index)
+    first_bar = max(1, part_span[0]) if part_span is not None else 1
     max_measure = part_span[1] if part_span is not None else None
     normalized: List[Dict[str, Any]] = []
     prev_end = 0
@@ -7215,14 +7216,19 @@ def _normalize_timeline_sections(
                 "overlapping_sections",
                 f"{section_name} overlaps with the previous section.",
             )["error"]
-        expected_start = 1 if idx == 0 else prev_end + 1
-        if start_measure != expected_start:
+        if idx == 0:
+            if start_measure > first_bar:
+                return [], _plan_error(
+                    "non_contiguous_sections",
+                    (
+                        f"{section_name} must start at or before measure {first_bar} "
+                        "for contiguous coverage."
+                    ),
+                )["error"]
+        elif start_measure != prev_end + 1:
             return [], _plan_error(
                 "non_contiguous_sections",
-                (
-                    f"{section_name} must start at measure {expected_start} "
-                    "for contiguous coverage."
-                ),
+                f"{section_name} must start at measure {prev_end + 1} for contiguous coverage.",
             )["error"]
         mode = str(raw_section.get("mode") or "").strip().lower()
         if mode not in VALID_TIMELINE_SECTION_MODES:

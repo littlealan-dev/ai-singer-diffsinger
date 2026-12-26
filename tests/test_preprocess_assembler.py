@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 from random import Random
+import re
 
 import pytest
 
@@ -410,6 +411,19 @@ def _assert_schema(value, schema):
         assert value >= schema.get("minimum", value)
 
 
+def _satb_excerpt_score(tmp_path, *, hide_first_bar=False):
+    xml = re.sub(
+        r'<measure number="(\d+)"',
+        lambda match: f'<measure number="{int(match[1]) + 32}"',
+        SATB.read_text(encoding="utf-8"),
+    )
+    if hide_first_bar:
+        first_bar, end_measure, remaining = xml.partition("</measure>")
+        first_bar = first_bar.replace("<note>", '<note print-object="no">')
+        xml = first_bar + end_measure + remaining
+    return _parse_inline(tmp_path, xml)
+
+
 def _sheet(score, part_id):
     return build_sheet(score, {"target": {"part_id": part_id}})
 
@@ -469,6 +483,46 @@ def test_first_option_plan_is_public_valid_deterministic_and_executable(tmp_path
         )
         assert all(left["end_measure"] + 1 == right["start_measure"]
                    for left, right in zip(sections, sections[1:]))
+
+
+def test_bars_numbered_from_33_plan_from_the_parts_first_bar_and_a_missing_bar_still_fails(tmp_path):
+    score = _satb_excerpt_score(tmp_path)
+    sheet = _sheet(score, score["parts"][0]["part_id"])
+    choices = assembler.first_option_choices(sheet)
+    plan = assembler.assemble_plan(sheet, choices, score=score)
+
+    assert plan["targets"]
+    for target in plan["targets"]:
+        sections = target["sections"]
+        assert sections[0]["start_measure"] == 33
+        assert sections[-1]["end_measure"] == 34
+        assert all(
+            left["end_measure"] + 1 == right["start_measure"]
+            for left, right in zip(sections, sections[1:])
+        )
+    assert parse_voice_part_plan(plan, score=score)["ok"]
+    result = preprocess_voice_parts(score, request={"plan": plan})
+    assert result["status"] == "ready"
+    assert not any(
+        finding.get("rule_severity") == "P0" for finding in result.get("lint_findings", [])
+    )
+
+    missing_first_bar = replace(
+        sheet, segments=[segment for segment in sheet.segments if segment.start_measure != 33]
+    )
+    with pytest.raises(assembler.AssemblyError, match="Gap in target span"):
+        assembler.assemble_plan(missing_first_bar, choices, score=score)
+
+
+def test_plan_starts_at_the_first_visible_bar(tmp_path):
+    score = _satb_excerpt_score(tmp_path, hide_first_bar=True)
+    sheet = _sheet(score, score["parts"][0]["part_id"])
+    plan = assembler.assemble_plan(sheet, assembler.first_option_choices(sheet), score=score)
+
+    assert plan["targets"]
+    for target in plan["targets"]:
+        assert target["sections"][0]["start_measure"] == 34
+    assert parse_voice_part_plan(plan, score=score)["ok"]
 
 
 def test_chord_split_always_ranked_even_when_density_falls(tmp_path):
