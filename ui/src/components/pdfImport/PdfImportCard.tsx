@@ -84,6 +84,7 @@ function Choosing({ record, controls, onTopUp }: {
   const [confirming, setConfirming] = useState(false);
   const pages = views.map((_, i) => i + 1).filter((n) => ticked[n - 1]);
   const rule = quote?.rule;
+  const canContinue = record.canContinue !== false;
   return (
     <>
       {!locked && !record.error ? (
@@ -92,46 +93,52 @@ function Choosing({ record, controls, onTopUp }: {
       <div className="sing-all-card sing-all-inline pdf-import-card" data-testid="pdf-import-card">
         <Reason record={record} onDownload={() => void download()} />
         <div className="sing-all-title"><span className="sing-all-step">PDF to score</span></div>
-        <label className="pdf-field">
-          <span className="pdf-field-label">Song title</span>
-          <input value={title} maxLength={120} required onChange={(event) => setTitle(event.target.value)} />
-        </label>
-        {record.draft?.composer ? <span className="sing-all-muted">by {record.draft.composer}</span> : null}
-        <table className="sing-all-table pdf-fix-table">
-          <tbody>
-            <Row name="Pages" value={pages.length ? pageRanges(pages) : views.length ? "none" : "…"} />
-            <Row name="Bars" value={quote?.bars ?? "…"} />
-            {locked ? (
-              <>
-                <Row name="Bars to fix" value={quote?.fixBars ?? "…"} />
-                <Row name="Spots to check" value={quote?.checkSpots ?? "…"} />
-              </>
-            ) : (
-              <Row name="Circled bars" value={quote?.circledBars ?? "…"} />
-            )}
-            <Row name="Time" value={quote ? `~${minutes(quote.etaSeconds)} min` : "…"} />
-            <tr className="sing-all-total"><td>Fix total</td><td className="sing-all-num">{quote ? `${quote.credits} cr` : "…"}</td></tr>
-          </tbody>
-        </table>
-        {rule ? (
-          <span className="sing-all-muted pdf-small">
-            {rule.baseCredits} credits, plus 1 for every {rule.circledBarsPerCredit}{" "}
-            {locked ? "bars to fix or spots to check." : "circled bars."}
-          </span>
+        {canContinue ? (
+          <>
+            <label className="pdf-field">
+              <span className="pdf-field-label">Song title</span>
+              <input value={title} maxLength={120} required onChange={(event) => setTitle(event.target.value)} />
+            </label>
+            {record.draft?.composer ? <span className="sing-all-muted">by {record.draft.composer}</span> : null}
+            <table className="sing-all-table pdf-fix-table">
+              <tbody>
+                <Row name="Pages" value={pages.length ? pageRanges(pages) : views.length ? "none" : "…"} />
+                <Row name="Bars" value={quote?.bars ?? "…"} />
+                {locked ? (
+                  <>
+                    <Row name="Bars to fix" value={quote?.fixBars ?? "…"} />
+                    <Row name="Spots to check" value={quote?.checkSpots ?? "…"} />
+                  </>
+                ) : (
+                  <Row name="Circled bars" value={quote?.circledBars ?? "…"} />
+                )}
+                <Row name="Time" value={quote ? `~${minutes(quote.etaSeconds)} min` : "…"} />
+                <tr className="sing-all-total"><td>Fix total</td><td className="sing-all-num">{quote ? `${quote.credits} cr` : "…"}</td></tr>
+              </tbody>
+            </table>
+            {rule ? (
+              <span className="sing-all-muted pdf-small">
+                {rule.baseCredits} credits, plus 1 for every {rule.circledBarsPerCredit}{" "}
+                {locked ? "bars to fix or spots to check." : "circled bars."}
+              </span>
+            ) : null}
+            {problem ? <p className="pdf-problem" role="alert">{problem}</p> : null}
+            <div className="sing-all-total-line">
+              <span className="sing-all-muted">
+                {!quote
+                  ? null
+                  : quote.credits > quote.balance
+                    ? `You have ${quote.balance} cr · ${quote.credits} needed`
+                    : `You have ${quote.balance} cr · ${quote.balance - quote.credits} left after`}
+              </span>
+              <FixButton controls={controls} onTopUp={onTopUp} />
+            </div>
+          </>
         ) : null}
-        {problem ? <p className="pdf-problem" role="alert">{problem}</p> : null}
-        <div className="sing-all-total-line">
-          <span className="sing-all-muted">
-            {!quote
-              ? null
-              : quote.credits > quote.balance
-                ? `You have ${quote.balance} cr · ${quote.credits} needed`
-                : `You have ${quote.balance} cr · ${quote.balance - quote.credits} left after`}
-          </span>
-          <FixButton controls={controls} onTopUp={onTopUp} />
-        </div>
         <div className="pdf-card-actions">
-          <span className="sing-all-muted pdf-small">I'll email you when it's done. If you stop it, unused credits come back.</span>
+          <span className="sing-all-muted pdf-small">
+            {canContinue ? "I'll email you when it's done. If you stop it, unused credits come back." : null}
+          </span>
           <button
             type="button"
             className="sing-all-link"
@@ -165,6 +172,11 @@ const Row = ({ name, value }: { name: string; value: string | number }) => (
   <tr><td>{name}</td><td className="sing-all-num">{value}</td></tr>
 );
 
+const ranOut = (reason: string | undefined) =>
+  reason === "time" ? "I ran out of time before I finished."
+    : reason === "gave_up" ? "I stopped before everything was fixed."
+      : "I ran out of budget before I finished.";
+
 /** Why the card is back: a round ran out of budget, or crashed. */
 function Reason({ record, onDownload }: { record: PdfImport; onDownload: () => void }) {
   const last = record.lastRound;
@@ -177,13 +189,15 @@ function Reason({ record, onDownload }: { record: PdfImport; onDownload: () => v
         <p>Something went wrong while fixing your score. Nothing was charged for this round.</p>
       ) : last ? (
         <>
-          <p>I ran out of budget before I finished.</p>
+          <p>{ranOut(last.reason)}</p>
           <p>
             {last.fixed
               ? `Round ${last.round} fixed part of the score · ${last.charged} cr charged`
               : `Round ${last.round} fixed nothing, so nothing was charged.`}
           </p>
-          <p>{plural(left, "spot is", "spots are")} left. I've circled {left === 1 ? "it" : "them"} on the pages.</p>
+          {left ? (
+            <p>{plural(left, "spot is", "spots are")} left. I've circled {left === 1 ? "it" : "them"} on the pages.</p>
+          ) : null}
         </>
       ) : null}
       {record.scoreSoFar ? (

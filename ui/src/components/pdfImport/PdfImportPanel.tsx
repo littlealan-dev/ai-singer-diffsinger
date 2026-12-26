@@ -154,7 +154,8 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
 }
 
 function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls; index: number; onTopUp: () => void }) {
-  const { views, drawing, setViewer, locked } = controls;
+  const { views, drawing, setViewer, locked, active } = controls;
+  const canContinue = active?.canContinue !== false;
   const view = views[index];
   const [hover, setHover] = useState<string | null>(null);
   const [pinned, setPinned] = useState<string | null>(null);
@@ -250,11 +251,14 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
       <div className="pdf-viewer-bar">
         <span className="pdf-small">
           {view.marks.length
-            ? `${touch ? "Tap" : "Point at"} a circle to see what I'll check. You don't need to fix anything: the AI does.`
-            : "Nothing on this page looked doubtful. The AI still checks every bar."}
+            ? `${touch ? "Tap" : "Point at"} a circle to see what ${
+                canContinue ? "I'll check. You don't need to fix anything: the AI does." : "is left."}`
+            : canContinue ? "Nothing on this page looked doubtful. The AI still checks every bar." : "Nothing is circled on this page."}
         </span>
         {/* The chat's card has Fix It beside the panel; on a stacked layout the chat is out of view. */}
-        <span className="pdf-viewer-fix"><FixButton controls={controls} onTopUp={onTopUp} /></span>
+        {canContinue ? (
+          <span className="pdf-viewer-fix"><FixButton controls={controls} onTopUp={onTopUp} /></span>
+        ) : null}
       </div>
     </div>
   );

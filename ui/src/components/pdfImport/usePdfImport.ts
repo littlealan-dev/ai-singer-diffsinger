@@ -183,7 +183,8 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     () => mergeRanges(views.filter((_, i) => ticked[i]).map((v) => [...v.bars] as BarRange)),
     [views, ticked],
   );
-  const quoteKey = !choosing || !views.length || (!locked && !barRanges.length)
+  const canContinue = active?.canContinue !== false;
+  const quoteKey = !choosing || !canContinue || !views.length || (!locked && !barRanges.length)
     ? null
     : `${activeId}:${active?.round}:${locked ? "" : JSON.stringify(barRanges)}`;
   useEffect(() => {
@@ -262,7 +263,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
       const code = errorCode(error);
       if (code === "quote_expired" || code === "quote_changed" || code === "insufficient_credits") {
         setQuoteAttempt((n) => n + 1);
-      } else if (code === "title_invalid" || code === "repair_active" || code === "song_busy") {
+      } else if (["title_invalid", "repair_active", "song_busy", "whole_score_only"].includes(code ?? "")) {
         setProblem(errorCopy(code, limits));
       } else if (error instanceof ApiError && [404, 409, 410].includes(error.status)) {
         await refresh(active.id);

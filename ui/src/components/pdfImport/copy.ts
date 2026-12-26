@@ -1,36 +1,15 @@
 // The PDF import's fixed copy (UI spec §5.4, §6.4). The chat model writes everything that needs judgement.
 import { ApiError, type PdfImport, type PdfQuestion } from "../../api";
 
-const KIND_NOTES: Record<string, [title: string, note: string]> = {
-  part: [
-    "which voice is this?",
-    "This line shows only some of the singers' staves, and the page doesn't say which voice they belong to. The AI will work out which voice each staff is, from the lines before and after.",
-  ],
-  "rest-or-longer": [
-    "bar not filled",
-    "The notes here don't fill the whole bar. Usually a rest is printed small or hidden, or a note is held longer. The AI will check which.",
-  ],
-  ink: [
-    "something not read",
-    "Something printed here (a stem, a dot or a small sign) isn't in the first reading. The AI will look again at what's printed.",
-  ],
-  other: [
-    "rhythm doesn't add up",
-    "As first read, the notes in this bar add up to more or less than a full bar. The AI will read the rhythm again, note by note.",
-  ],
-};
-const UNKNOWN_KIND: [string, string] = [
-  "to check",
-  "The first reading wasn't sure about this spot. The AI will check it against the page.",
-];
+const NO_EXPLANATION = "The first reading wasn't sure about this spot. The AI will check it against the page.";
 
 const CHECK_NOTES: Record<string, string> = {
-  bars: "the bars here don't match the page: one is missing, extra, or the wrong length.",
-  lyrics: "the words sung here don't match the page.",
-  words: "some words on the page aren't in the score (a title, a credit or a direction).",
-  signs: "a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
-  notes: "the notes here aren't where the page prints them.",
-  stems: "the stems or beams here don't match the page.",
+  bars: "A bar may be missing or extra here.",
+  lyrics: "The lyrics here may not match your PDF.",
+  words: "Some words in your PDF may be missing from the score, such as lyrics, a title or a tempo marking.",
+  signs: "Something here may not match your PDF: a note, rest, accidental, clef or other marking.",
+  notes: "The notes here may be in a different order from your PDF.",
+  stems: "The stems or beams here may not match your PDF.",
 };
 
 function place(q: PdfQuestion): string {
@@ -43,7 +22,7 @@ function place(q: PdfQuestion): string {
   return `${bars}, ${partName}, staff ${staff}`;
 }
 
-/** What a circle's note says. The reader's and the check's own text never reaches the client. */
+/** What a circle's note says. The PDF reader's explanation is shown word for word; the check's own text never reaches the client. */
 export function noteFor(q: PdfQuestion): { title: string; paragraphs: string[] } {
   if (q.kind === "agent") {
     return {
@@ -52,11 +31,10 @@ export function noteFor(q: PdfQuestion): { title: string; paragraphs: string[] }
     };
   }
   if (q.kind === "check") {
-    const found = CHECK_NOTES[q.category ?? ""] ?? "something here doesn't match the page.";
-    return { title: `${place(q)}: still to fix`, paragraphs: [`A check against your PDF found that ${found}`] };
+    // "May": this check has false alarms.
+    return { title: place(q), paragraphs: [CHECK_NOTES[q.category ?? ""] ?? "Something here may not match your PDF."] };
   }
-  const [title, note] = KIND_NOTES[q.kind] ?? UNKNOWN_KIND;
-  return { title: `${place(q)}: ${title}`, paragraphs: [note] };
+  return { title: place(q), paragraphs: [q.why || NO_EXPLANATION] };
 }
 
 export type ImportLimits = { maxBytes: number; maxPages: number };
@@ -79,6 +57,8 @@ export function errorCopy(code: string | undefined, limits: ImportLimits): strin
       return `This PDF has more than ${limits.maxPages} pages. Try a PDF of just the piece you want.`;
     case "title_invalid":
       return "Give the score a title.";
+    case "whole_score_only":
+      return "I can only fix the whole score for now. Tick every page.";
     case "repair_active":
       return "You already have a score being fixed. You can fix this one when it's done.";
     case "import_expired":

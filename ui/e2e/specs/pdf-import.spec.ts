@@ -38,11 +38,11 @@ const circle = (id: string, kind: string, barIndexes: number[], staves: Json[], 
 });
 // Round 1: 2 bars × 3 staves + 1 + 1 + 1 on page 1's bars, 1 in the last bar, and 1 with no bar.
 const QUESTIONS = [
-  circle("0", "part", [2, 3], [VOICE, RIGHT, LEFT]),
-  circle("1", "rest-or-longer", [5], [VOICE]),
-  circle("2", "ink", [6], [RIGHT]),
-  circle("3", "other", [7], [LEFT]),
-  // Inside the first circle: it adds no circled bar, and its own note must still open.
+  circle("0", "part", [2, 3], [VOICE, RIGHT, LEFT], { why: "a system that leaves staves out" }),
+  circle("1", "rest-or-longer", [5], [VOICE], { why: "two voices that do not each fill the bar (a voice entering later, or an unseen rest)" }),
+  circle("2", "ink", [6], [RIGHT], { why: "a stem no head hangs from" }),
+  circle("3", "other", [7], [LEFT], { why: "a bar whose notes do not add up to the time" }),
+  // Inside the first circle: it adds no circled bar, and its own note must still open. The reader gave no reason.
   circle("6", "other", [2], [RIGHT]),
   circle("4", "check", [BARS], [VOICE], { need: "fix", category: "lyrics" }),
   circle("5", "check", [], [], { need: "fix", category: "words" }),
@@ -188,6 +188,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
         player: { score_id: null, revision: 0, repeats: false, vocals: [], instruments: [], bus: { muted: false, solo: false, level_db: 0 } },
       });
     }
+    if (at.endsWith("/chat")) return json({ type: "chat_text", message: "Hello!" });
     if (at.endsWith("/score")) return xml(scoreXml(4));
     if (at.endsWith("/synthesis-estimate")) return route.fulfill({ status: 503, json: {} });
     if (at.endsWith("/solfege-settings")) return json({ system: "movable_do", mode: "major", revision: 1 });
@@ -279,19 +280,19 @@ test("a PDF opens as OSMD's pages, all ticked, and the price follows the ticks",
   expect(backend.quotes.length).toBe(quoted + 1);
 });
 
-test("the viewer puts each circle on its bars, with the note for its kind", async ({ page }) => {
+test("the viewer puts each circle on its bars, with the reader's own explanation", async ({ page }) => {
   await start(page, "viewer");
   await addPdf(page);
   await panel(page).getByRole("button", { name: "Open page 1" }).click();
   const viewer = page.getByRole("dialog", { name: "Page 1", exact: true });
   await expect(viewer.getByRole("heading")).toContainText("Page 1 of ");
   const notes: [string, string][] = [
-    ["Bars 2–3: which voice is this?", "This line shows only some of the singers' staves"],
-    ["Bar 2, Piano, upper staff: rhythm doesn't add up", "As first read, the notes in this bar"],
-    ["Bar 5, Voice: bar not filled", "The notes here don't fill the whole bar."],
-    ["Bar 6, Piano, upper staff: something not read", "Something printed here"],
-    ["Bar 7, Piano, lower staff: rhythm doesn't add up", "As first read, the notes in this bar"],
-    ["The whole score: still to fix", "A check against your PDF found that some words on the page aren't in the score"],
+    ["Bars 2–3", "a system that leaves staves out"],
+    ["Bar 2, Piano, upper staff", "The first reading wasn't sure about this spot."],
+    ["Bar 5, Voice", "two voices that do not each fill the bar (a voice entering later, or an unseen rest)"],
+    ["Bar 6, Piano, upper staff", "a stem no head hangs from"],
+    ["Bar 7, Piano, lower staff", "a bar whose notes do not add up to the time"],
+    ["The whole score", "Some words in your PDF may be missing from the score"],
   ];
   for (const [title, text] of notes) {
     const spot = viewer.getByRole("button", { name: title }).first();
@@ -324,7 +325,7 @@ for (const width of [980, 640, 375]) {
     await addPdf(page);
     await panel(page).getByRole("button", { name: "Open page 1" }).click();
     const viewer = page.locator(".pdf-viewer");
-    await viewer.getByRole("button", { name: "Bar 5, Voice: bar not filled" }).first().click();
+    await viewer.getByRole("button", { name: "Bar 5, Voice" }).first().click();
     const note = viewer.getByRole("dialog");
     await expect(note).toHaveClass(width <= 640 ? /drawer/ : /floating/);
     await expect.poll(async () => {
@@ -452,6 +453,37 @@ test("round 2 after nothing was fixed: the draft again, with the chosen pages lo
   expect(backend.soFarReads).toBe(0);
 });
 
+test("a round nothing can carry on from: the reason and the download, without a price or Fix It", async ({ page }) => {
+  const backend = await start(page, "no-resume");
+  await addPdf(page);
+  await fixIt(page).click();
+  await expect(panel(page)).toContainText("Converting your PDF…");
+  const quotes = backend.quotes.length;
+  backend.says("I ran out of time before I could finish your score.");
+  backend.record = backend.choosing({
+    round: 2, chosenBars: [[1, 20]], scoreSoFar: { round: 1 }, canContinue: false,
+    lastRound: { round: 1, fixed: true, reason: "time", charged: 29, chargedSoFar: 29, itemsLeft: 1 },
+    questions: [circle("c", "check", [2], [LEFT], { need: "fix", category: "notes" })],
+  });
+  backend.entry("round_ended", 2);
+  await expect(card(page)).toContainText("I ran out of time before I finished.");
+  await expect(card(page)).toContainText("1 spot is left. I've circled it on the pages.");
+  await expect(pages(page).first()).toContainText("1 spot left");
+  await expect(fixIt(page)).toHaveCount(0);
+  await expect(card(page)).not.toContainText("Fix total");
+  await panel(page).getByRole("button", { name: "Open page 1" }).click();
+  await expect(page.getByRole("button", { name: /^Fix It/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  const downloading = page.waitForEvent("download");
+  await card(page).getByRole("button", { name: "Download the score so far" }).click();
+  expect((await downloading).suggestedFilename()).toBe("Test Hymn (not finished).musicxml");
+  expect(backend.quotes).toHaveLength(quotes);
+  await card(page).getByRole("button", { name: "Cancel", exact: true }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Cancel this PDF import?" });
+  await dialog.getByRole("button", { name: "Cancel import" }).click();
+  await expect(chat(page)).toContainText("Cancelled.");
+});
+
 test("a crash in round 1: the chat model explains, and the card under it tries again", async ({ page }) => {
   const backend = await start(page, "crash");
   await addPdf(page);
@@ -553,6 +585,7 @@ test("a PDF that can't be read says why under it", async ({ page }) => {
   // A chat message moves on from it.
   await page.getByTestId("chat-input").fill("hello");
   await page.getByTestId("send-message").click();
+  await expect(chat(page)).toContainText("Hello!");
   await expect(chat(page)).not.toContainText("I couldn't open PDFs just now.");
 });
 
@@ -567,14 +600,15 @@ test("an expired import says so when the tab is looked at again", async ({ page 
 });
 
 const CATEGORIES: Record<string, string> = {
-  bars: "the bars here don't match the page: one is missing, extra, or the wrong length.",
-  lyrics: "the words sung here don't match the page.",
-  words: "some words on the page aren't in the score (a title, a credit or a direction).",
-  signs: "a sign here (a clef, a key, an accidental, a rest or a mark) doesn't match the page.",
-  notes: "the notes here aren't where the page prints them.",
-  stems: "the stems or beams here don't match the page.",
+  bars: "A bar may be missing or extra here.",
+  lyrics: "The lyrics here may not match your PDF.",
+  words: "Some words in your PDF may be missing from the score, such as lyrics, a title or a tempo marking.",
+  signs: "Something here may not match your PDF: a note, rest, accidental, clef or other marking.",
+  notes: "The notes here may be in a different order from your PDF.",
+  stems: "The stems or beams here may not match your PDF.",
+  something_new: "Something here may not match your PDF.",
 };
-test("each kind of difference the final check finds has its own note", async ({ page }) => {
+test("each kind of difference the check finds has its own note", async ({ page }) => {
   const backend = await start(page, "categories");
   backend.record = backend.choosing({
     questions: Object.keys(CATEGORIES).map((category, i) => circle(category, "check", [i + 1], [VOICE], { need: "fix", category })),
@@ -583,9 +617,9 @@ test("each kind of difference the final check finds has its own note", async ({ 
   await panel(page).getByRole("button", { name: "Open page 1" }).click();
   const viewer = page.locator(".pdf-viewer");
   for (const [i, text] of Object.values(CATEGORIES).entries()) {
-    const name = `Bar ${i + 1}, Voice: still to fix`;
+    const name = `Bar ${i + 1}, Voice`;
     await viewer.getByRole("button", { name }).first().click();
-    await expect(viewer.getByRole("dialog", { name })).toContainText(`A check against your PDF found that ${text}`);
+    await expect(viewer.getByRole("dialog", { name })).toContainText(text);
     await page.keyboard.press("Escape");
   }
 });

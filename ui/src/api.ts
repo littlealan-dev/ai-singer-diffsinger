@@ -1752,6 +1752,7 @@ export type PdfImport = {
   result: PdfResult | null;      // set when done
   error: { code: string } | null;   // set when refused, or back in choosing after a crash
   followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
+  canContinue?: boolean;         // false when no Fix It can carry on from this round
 };
 
 export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | "check" | (string & {});
@@ -1766,7 +1767,7 @@ export type PdfQuestion = {
   need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet; kind "check": always "fix"
   category?: "bars" | "lyrics" | "words" | "signs" | "notes" | "stems" | (string & {});   // kind "check" only
   what?: string;                 // kind "agent" only: what's left, in the agent's words
-  why?: string;                  // kind "agent" only: why it wasn't done
+  why?: string;                  // kind "agent": why it wasn't done; the PDF reader's kinds: its own explanation, word for word
 };
 
 export type PdfDraftInfo = {
@@ -1799,9 +1800,10 @@ export type PdfResult = {
 export type PdfRoundSummary = {
   round: number;                 // the round that ended
   fixed: boolean;                // the agent listed changes and its file opens
+  reason?: "budget" | "time" | "gave_up" | (string & {});   // why it ended before the score was finished
   charged: number;               // this round's credits; 0 when nothing was fixed
   chargedSoFar: number;          // all rounds so far
-  itemsLeft: number;             // the circles for this round
+  itemsLeft: number;             // what the agent says is left; the same circles when nothing was fixed
 };
 
 export type PdfImportQuote = {
