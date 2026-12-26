@@ -163,11 +163,15 @@ def test_upload_fills_song_info_and_replace_keeps_the_owners_edits(workspace):
         await _upload(store, sid, score_info={"composer": "New Composer", "subtitle": "Second",
                                               "arranger": "New Arranger"}, producer="Someone Else")
         info = (await store.get_snapshot(sid, OWNER))["song_info"]
-        # Unedited score fields refill; the owner's edits, the producer and the license stay.
+        # One rule for every field: the owner's edits stay, the rest is filled again.
         assert (info["subtitle"], info["arranger"]) == ("Second", "New Arranger")
         assert (info["composer"], info["description"]) == ("Own Composer", "Made-up notes.")
-        assert (info["producer"], info["license"]) == ("Pat Producer", "all_rights_reserved")
+        assert (info["producer"], info["license"]) == ("Someone Else", "all_rights_reserved")
         assert info["edited"] == ["composer", "description"]
+        await store.update_song(sid, OWNER, info={"producer": "Own Producer"})
+        await _upload(store, sid, producer="Someone Else")
+        info = (await store.get_snapshot(sid, OWNER))["song_info"]
+        assert (info["producer"], info["subtitle"]) == ("Own Producer", "")
         # The Share page reads the Song through read_shared: its info comes with it.
         shared = await store.read_shared(sid)
         assert (shared.song_info["composer"], shared.song_info["description"]) == (

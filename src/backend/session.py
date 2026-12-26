@@ -199,10 +199,9 @@ class WorkspacePersistence:
         def commit(data):
             song = songs.song_fields_at_upload(data, summary, file_name, self._now_value(),
                                                score_info=score_info, producer=producer)
-            if files.get("pdf_import_id"):
-                if data.get("activePdfImportId") != files["pdf_import_id"]:
-                    raise ValueError("PDF import was replaced before commit")
-                song.update(title=file_name, titleEdited=True)
+            imported = files.get("pdf_import_id")
+            if imported and data.get("activePdfImportId") != imported:
+                raise ValueError("PDF import was replaced before commit")
             player = songs.empty_player(snapshot["user_id"], score_id)
             return {
                 **song,

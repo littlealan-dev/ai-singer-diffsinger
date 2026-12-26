@@ -60,7 +60,7 @@ def test_phase_zero_parity(score, record_property):
     )
     assert actual == _expected(reference)
     assert not result.p0
-    assert result.passed == reference["passed"]
+    assert result.passed == (not reference["P0"])  # P1 no longer fails a file (Alan, 2026-12-25)
     assert "pieces" not in facts
     assert result.line_up
     assert all(1 <= b <= len(result.line_up) for p in result.p1 + result.p2 for b in p.bars)

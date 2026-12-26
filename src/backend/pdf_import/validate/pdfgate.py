@@ -55,7 +55,10 @@ def pdf_layout(facts):
         # several), with no notehead at either end (a stem ends at its note), at one x across
         # most staves. Some engravers draw them no wider than the stems.
         near = 0.2 * sp
-        heads_pg = [g for g in pg["glyphs"] if g[0] in HEAD_KIND]
+        # (only the heads of this line can be at the end of an upright line that spans its staves)
+        top = min(st["top"] for st in staves)
+        bottom = max(st["bottom"] for st in staves)
+        heads_pg = [g for g in pg["glyphs"] if g[0] in HEAD_KIND and top - sp < g[3] < bottom + sp]
         at = defaultdict(set)
         for x, y0, y1, _w in pg["vlines"]:
             if not any(abs(y0 - st["top"]) <= near for st in staves) or not any(

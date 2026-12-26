@@ -26,11 +26,15 @@ def now():
     return datetime.now(timezone.utc)
 
 
+def is_agent():
+    return os.getenv("PDF_IMPORT_REPAIR_MODE", "fake") == "agent"
+
+
 def event(record, name, **fields):
     context = dict(
         copyistRev=(record.get("fermata") or {}).get("copyistRev"),
         rateVersion=record.get("rateVersion", os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-20")),
-        sandboxImage="fake",
+        sandboxImage=os.getenv("PDF_IMPORT_SANDBOX", "docker") if is_agent() else "fake",
         execution=(record.get("repair") or {}).get("execution"),
     )
     logger.info("pdf_import_%s %s", name, json.dumps(context | fields))
@@ -58,8 +62,8 @@ def read(ref, tx=None):
     return _ranges(ref.get(transaction=tx).to_dict() or {}, False)
 
 
-def history(record, action):
-    # The client replaces this context entry with the PDF card.
+def history(record, action, message=None):
+    # The client replaces this context entry with the PDF card. The chat model's message is a normal entry.
     entry = dict(
         id=uuid4().hex,
         role="user" if action in ("created", "repair_started") else "assistant",
@@ -68,7 +72,9 @@ def history(record, action):
         pdfImportId=record["id"],
         pdfImportRound=record["round"],
     )
-    return firestore.ArrayUnion([entry])
+    # A finished score's card comes first. Any other card comes after the message that explains it.
+    entries = [entry] if message is None else [entry, message] if action == "done" else [message, entry]
+    return firestore.ArrayUnion(entries)
 
 
 def busy(db, tx, record, user):

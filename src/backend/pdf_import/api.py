@@ -9,6 +9,7 @@ import logging
 import os
 from dataclasses import asdict
 from datetime import timedelta
+from functools import partial
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 from pathlib import Path
@@ -83,6 +84,7 @@ class PdfResult(BaseModel):
 class PdfRoundSummary(BaseModel):
     round: int
     fixed: bool
+    reason: Literal["budget", "time", "gave_up"]
     charged: int
     chargedSoFar: int
     itemsLeft: int
@@ -94,6 +96,15 @@ class ScoreSoFar(BaseModel):
 
 class PdfError(BaseModel):
     code: str
+
+
+class FollowUp(BaseModel):
+    """The chat model's message at the end. The Song's history holds it too."""
+
+    id: str
+    role: Literal["assistant"]
+    content: str
+    timestamp: str
 
 
 class PdfImport(BaseModel):
@@ -113,14 +124,16 @@ class PdfImport(BaseModel):
     scoreSoFar: ScoreSoFar | None
     result: PdfResult | None
     error: PdfError | None
-    # Fake repair does not generate a chat-model message.
-    followUp: None
+    # Null for a fake repair, and when the chat model could not answer.
+    followUp: FollowUp | None
+    # False when no Fix It can carry on from here: resuming the agent isn't built yet.
+    canContinue: bool = True
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         value = handler(self)
         for question in value.get("questions", []):
-            for optional in ("need", "category"):
+            for optional in ("need", "category", "why"):
                 if question.get(optional) is None:
                     question.pop(optional, None)
         return value
@@ -179,11 +192,6 @@ def _inspect(path, max_pages):
 
 def _gate(facts, draft, path):
     try:
-        # Verovio initializes its resource path only on the importing thread.
-        # An earlier thumbnail may have imported it on another worker.
-        import verovio
-
-        verovio.setDefaultResourcePath(str(Path(verovio.__file__).resolve().parent / "data"))
         checked = validate(facts, draft, path)
         if not checked.p0:
             return checked
@@ -308,7 +316,7 @@ async def _body(request, code):
     return data
 
 
-def register(app, authenticate, require_credits, get_session, stop_work, commit):
+def register(app, authenticate, require_credits, get_session, stop_work, commit, explain):
     router = APIRouter()
 
     @app.exception_handler(ImportErrorCode)
@@ -442,8 +450,9 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit)
     @router.post("/pdf-imports/{identifier}/repair")
     async def repair(request: Request, identifier: str) -> PdfImport:
         store, record = await load(request, identifier)
+        save = partial(commit, producer=getattr(request.state, "user_display_name", ""))
         return PdfImport.model_validate(
-            await job.start(store, record, await _body(request, "title_invalid"), commit)
+            await job.start(store, record, await _body(request, "title_invalid"), save, explain)
         )
 
     @router.get("/pdf-imports/{identifier}/draft.musicxml")
@@ -459,8 +468,16 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit)
 
     @router.get("/pdf-imports/{identifier}/score-so-far.musicxml")
     async def score_so_far(request: Request, identifier: str):
-        await load(request, identifier)
-        raise ImportErrorCode(409, "nothing_to_download")
+        store, record = await load(request, identifier)
+        if record["status"] in ("expired", "cancelled"):
+            raise ImportErrorCode(410, "import_expired")
+        if not record.get("scoreSoFar"):
+            raise ImportErrorCode(409, "nothing_to_download")
+        try:
+            xml = await asyncio.to_thread(store.download, record, "score_so_far.musicxml")
+        except (FileNotFoundError, NotFound) as exc:
+            raise ImportErrorCode(410, "import_expired") from exc
+        return Response(xml, media_type="application/vnd.recordare.musicxml+xml")
 
     @router.post("/pdf-imports/{identifier}/stop")
     async def stop(request: Request, identifier: str) -> PdfImport:

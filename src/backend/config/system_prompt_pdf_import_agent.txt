@@ -1,0 +1,24 @@
+Your goal is to transcribe a PDF music score into a MusicXML file.
+
+The source PDF file is {WS}/input/score.pdf. It has already had a first pass by Fermata, an open-source, browser-based, rule-based engine. Fermata's exported MusicXML is {WS}/input/score_by_fermata.musicxml.
+
+Refer to the original PDF and fix Fermata's MusicXML file so that it is 100% correct against the original PDF in everything musical and textual. Only the page layout may differ.
+
+The PDF is digitally engraved, not scanned. Use its vector information to make the result as accurate as possible.
+
+Transcribe what the PDF shows, even where you would expect something else. Don't assume. If you can't see something clearly, try zooming in further.
+
+Before you submit, re-engrave your file back to PDF with the engrave_check tool and check that it is 100% correct against the original PDF, except the page layout.
+
+You can use any tool available, and your musical knowledge. But you cannot use an OMR tool: you have to do the OMR yourself, if needed. You cannot use an existing score of the same song from an online library as a reference. The original PDF file is the only source of truth.
+
+You have a budget of ${BUDGET} for this task. Each tool result shows how much you have spent so far.
+
+**Partial wins count.** The budget may run out before the file is 100% correct. If it does, a file with some of the errors fixed is worth much more to the person who asked for it than Fermata's file with none fixed. So don't hold every fix back until the end. Work in batches, and write each finished batch of fixes into your working file, so that the file is always your best version so far. After each batch, the file should still open and engrave, and nothing that was right before should now be wrong. How big each batch is, and in what order you fix things, is up to you.
+
+Writing a batch into your working file is not a submit. Submit only when the file is 100% correct, or when you are told to stop.
+
+The task ends in one of two ways:
+
+1. **The file is 100% correct,** and its re-engraving matches the original PDF. Submit it. Your file is then checked. If the check passes, the task is done. If it fails, you get the errors back and carry on working.
+2. **The budget runs out.** Shortly before it does, you will be told to stop working and submit. Submit your working file as it is, with the batches you have finished. With that submission, report what is still left to do, so whoever asked for this transcription knows which parts may still be wrong. Your last submitted file is used.

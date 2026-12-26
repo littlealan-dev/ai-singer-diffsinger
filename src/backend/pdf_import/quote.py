@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from src.musicxml.full_score import FullScore
 
+from .budget import expected_seconds
 from .fermata import FermataReview
 from .validate import Validation
 
@@ -40,6 +41,7 @@ class PdfQuestion(BaseModel):
     staves: list[Staff]
     need: Literal["fix", "check"] | None = None
     category: str | None = None
+    why: str | None = None  # the PDF reader's own explanation, word for word
 
 
 class Rule(BaseModel):
@@ -102,22 +104,28 @@ def _missing_bars(gate):
         yield previous_file
 
 
+def _staves(score: FullScore) -> list[Staff]:
+    return [
+        Staff(partId=part["id"], partName=part["name"], staff=num, staffCount=part["staves"])
+        for part in score.parts
+        for num in range(1, part["staves"] + 1)
+    ]
+
+
 def reading_questions(score: FullScore, review: FermataReview, gate: Validation) -> list[dict]:
-    """Only return card fields. Reader explanations and gate details stay private."""
-    numbers = {m["index"]: m["number"] for m in score.measures}
+    """Only return card fields. Gate details stay private."""
     indexes = defaultdict(list)
-    for i, n in numbers.items():
-        indexes[n].append(i)
-    staves = []
+    for m in score.measures:
+        indexes[m["number"]].append(m["index"])
+    staves = _staves(score)
     aliases = {}
-    for part in score.parts:
-        for num in range(1, part["staves"] + 1):
-            staff = Staff(partId=part["id"], partName=part["name"], staff=num, staffCount=part["staves"])
-            staves.append(staff)
-            for name in (part["id"], part["name"], part["abbreviation"]):
-                if name:
-                    aliases.setdefault(name, staff)
-                    aliases[f"{name}.{num}"] = staff
+    parts = {part["id"]: part for part in score.parts}
+    for staff in staves:
+        part = parts[staff.partId]
+        for name in (part["id"], part["name"], part["abbreviation"]):
+            if name:
+                aliases.setdefault(name, staff)
+                aliases[f"{name}.{staff.staff}"] = staff
 
     systems = _system_bars(review)
     # Reader labels can differ from MusicXML ids. Infer unknown names
@@ -146,10 +154,21 @@ def reading_questions(score: FullScore, review: FermataReview, gate: Validation)
             bars=labels,
             barIndexes=bars,
             staves=staves if q.kind == "part" else named or staves,
+            why=q.why or None,
         )
         questions.append(item)
         covered.update(_staff_bars(item))
+    return _dump(questions + _gate_questions(score, gate, covered))
 
+
+def _dump(questions):
+    return [q.model_dump(exclude_none=True) | {"bar": q.bar} for q in questions]
+
+
+def _gate_questions(score, gate, covered):
+    numbers = {m["index"]: m["number"] for m in score.measures}
+    staves = _staves(score)
+    questions = []
     outside = False
     for j, p in enumerate(gate.p1):
         if p.category == "bars" and not p.bars:
@@ -187,7 +206,7 @@ def reading_questions(score: FullScore, review: FermataReview, gate: Validation)
                 staves=[],
             )
         )
-    return [q.model_dump(exclude_none=True) | {"bar": q.bar} for q in questions]
+    return questions
 
 
 def _chosen(ranges, count):
@@ -238,6 +257,7 @@ def make_quote(record: dict, body: dict, quote_id: str, balance: int, now: datet
     )
     credits = rule.baseCredits + math.ceil(count / rule.circledBarsPerCredit)
     budget = Decimal(os.getenv("PDF_IMPORT_BUDGET_USD_PER_CREDIT", "0.10")) * credits
+    fake = os.getenv("PDF_IMPORT_REPAIR_MODE", "fake") == "fake"
     quote = PdfImportQuote(
         quoteId=quote_id,
         barRanges=ranges,
@@ -246,7 +266,7 @@ def make_quote(record: dict, body: dict, quote_id: str, balance: int, now: datet
         credits=credits,
         rule=rule,
         balance=balance,
-        etaSeconds=20,
+        etaSeconds=20 if fake else expected_seconds(float(budget)),
         expiresAt=(now + timedelta(minutes=30)).isoformat(),
     )
     return dict(
