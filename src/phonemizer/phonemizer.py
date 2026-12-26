@@ -82,6 +82,14 @@ class UnsupportedLyricTokenError(ValueError):
                 f"Token '{self.token}' contains non-Latin text that cannot be "
                 f"phonemized by the '{self.language}' G2P fallback."
             )
+        if self.reason == "missing_from_voicebank_dictionary":
+            return (
+                f"Token '{self.token}' is not in the selected voicebank's "
+                f"'{self.language}' pronunciation dictionary, and this voicebank "
+                f"cannot guess pronunciations for '{self.language}'. Replace it "
+                "with lyric text in that language that the dictionary covers, or "
+                "choose a voicebank or language that can sing it."
+            )
         return (
             f"Token '{self.token}' has no usable letters for the "
             f"'{self.language}' G2P fallback."
@@ -247,17 +255,13 @@ class Phonemizer:
         )
         if fallback_phonemes is not None:
             return fallback_phonemes
-        if not self.allow_g2p:
-            raise KeyError(
-                f"No dictionary entry for token '{raw}' in {self.dictionary_path}. "
-                "Update the voicebank dsdict.yaml to include this grapheme, or enable G2P."
-            )
-        g2p_fallback = self._pronunciation_pipeline.g2p_fallback
+        g2p_fallback = self._pronunciation_pipeline.g2p_fallback if self.allow_g2p else None
         if g2p_fallback is None:
-            raise KeyError(
-                f"No dictionary entry for token '{raw}' in {self.dictionary_path}. "
-                f"G2P fallback is not available for language '{self.language}'; "
-                "the selected voicebank dictionary must include this grapheme."
+            raise UnsupportedLyricTokenError(
+                token=raw,
+                language=self.language,
+                reason="missing_from_voicebank_dictionary",
+                normalized_token=normalized,
             )
         try:
             bare_phonemes = g2p_fallback.phonemize(normalized)

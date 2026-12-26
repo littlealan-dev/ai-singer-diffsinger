@@ -159,7 +159,7 @@ class PhonemizerClassTests(unittest.TestCase):
             self.assertEqual(result.phonemes, ["hh"])
 
     def test_missing_token_without_g2p_raises(self) -> None:
-        """Unknown token without G2P should raise KeyError."""
+        """Unknown tokens without G2P should raise a lyric error."""
         phonemizer = Phonemizer(
             phonemes_path=PHONEMES_PATH,
             dictionary_path=DICTIONARY_PATH,
@@ -167,8 +167,31 @@ class PhonemizerClassTests(unittest.TestCase):
             language="en",
             allow_g2p=False,
         )
-        with self.assertRaises(KeyError):
+        with self.assertRaises(UnsupportedLyricTokenError) as caught:
             phonemizer.phonemize_tokens(["zzzzzz"])
+
+        self.assertEqual(caught.exception.reason, "missing_from_voicebank_dictionary")
+        self.assertEqual(caught.exception.code, "invalid_lyric_token")
+        self.assertEqual(caught.exception.token, "zzzzzz")
+
+    def test_dictionary_miss_message_names_token_and_language_without_path(self) -> None:
+        phonemizer = Phonemizer(
+            phonemes_path=PHONEMES_PATH,
+            dictionary_path=DICTIONARY_PATH,
+            languages_path=LANGUAGES_PATH,
+            language="en",
+            allow_g2p=False,
+        )
+        with self.assertRaises(UnsupportedLyricTokenError) as caught:
+            phonemizer.phonemize_tokens(["Zzzzzz"])
+
+        self.assertEqual(caught.exception.normalized_token, "zzzzzz")
+        message = caught.exception.error_message
+        self.assertIn("Token 'Zzzzzz'", message)
+        self.assertIn("'en' pronunciation dictionary", message)
+        self.assertIn("Replace it with lyric text", message)
+        self.assertNotIn("/", message)
+        self.assertNotIn("dsdict", message)
 
     def test_non_english_dictionary_preserves_unicode_and_language_ids(self) -> None:
         """Dictionary-backed lyrics should work for non-English language codes."""
@@ -224,8 +247,12 @@ class PhonemizerClassTests(unittest.TestCase):
                 allow_g2p=True,
             )
 
-            with self.assertRaisesRegex(KeyError, "G2P fallback is not available"):
+            with self.assertRaises(UnsupportedLyricTokenError) as caught:
                 phonemizer.phonemize_tokens(["未知"])
+
+        self.assertEqual(caught.exception.reason, "missing_from_voicebank_dictionary")
+        self.assertEqual(caught.exception.language, "ja")
+        self.assertEqual(caught.exception.token, "未知")
 
     def test_spanish_missing_dictionary_entry_uses_openutau_fallback(self) -> None:
         """OpenUtau's Spanish G2P handles ordinary words absent from dsdict-es."""

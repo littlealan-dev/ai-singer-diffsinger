@@ -821,6 +821,44 @@ class TestSynthesizeActions(unittest.TestCase):
         self.assertEqual(diagnostics.get("token"), "Прийдіте")
         self.assertEqual(diagnostics.get("unsupported_script"), "Cyrillic")
 
+    def test_dictionary_miss_returns_invalid_lyric_action_required(self):
+        """A real alignment miss should identify the lyric in the synthesis result."""
+        synthesize_module = importlib.import_module("src.api.synthesize")
+        token = "未知"
+        score = {
+            "parts": [
+                {
+                    "part_id": "P_DERIVED_SOLO",
+                    "part_name": "Solo",
+                    "notes": [
+                        {
+                            "offset_beats": 0,
+                            "duration_beats": 1,
+                            "pitch_midi": 60,
+                            "lyric": token,
+                            "syllabic": "single",
+                        }
+                    ],
+                }
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            voicebank = Path(tmp_dir)
+            (voicebank / "dsconfig.yaml").write_text("use_lang_id: false\n", encoding="utf-8")
+            (voicebank / "phonemes.json").write_text('{"SP": 0, "AP": 1}', encoding="utf-8")
+            duration_dir = voicebank / "dsdur"
+            duration_dir.mkdir()
+            (duration_dir / "dsdict-ja.yaml").write_text("entries: []\n", encoding="utf-8")
+
+            result = synthesize_module.synthesize(score, voicebank, language="ja")
+
+        self.assertEqual(result["status"], "action_required")
+        self.assertEqual(result["action"], "invalid_lyric_token")
+        self.assertEqual(result["reason"], "missing_from_voicebank_dictionary")
+        self.assertEqual(result["diagnostics"]["token"], token)
+        self.assertEqual(result["diagnostics"]["language"], "ja")
+
 
 class TestVoicebankAPIs(unittest.TestCase):
     """Tests for list_voicebanks and get_voicebank_info APIs."""
