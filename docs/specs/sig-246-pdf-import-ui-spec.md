@@ -285,6 +285,8 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.
 - **The default selection** is every page.
+  - a ticked page has a purple outline. An unticked one only loses the tick and the outline: its picture stays as
+    clear as the others (Alan, 2026-12-27).
 - **From round 2:**
   - the thumbnails are the score so far's pages when `scoreSoFar` is set, all ticked: it holds only the chosen bars.
     Otherwise Fermata's draft's pages again, with the pages holding `chosenBars` ticked;
