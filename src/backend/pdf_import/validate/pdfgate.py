@@ -86,6 +86,30 @@ def bar_edges(s, pg):
     return staves, left, right, edges
 
 
+def _opening_rest(staves, page, left, right):
+    """Some fonts leave only the short support line of a hanging whole rest in the vector facts."""
+    # Require a common rest column on every staff, on its second line from
+    # the top. Full staff lines, ledger lines and isolated strokes don't qualify.
+    columns = []
+    for staff in staves:
+        sp = staff["sp"]
+        centers = [
+            (x0 + x1) / 2
+            for x0, x1, y, _ in page.get("hlines", ())
+            if left < x0 < x1 < right
+            and 1.2 * sp <= x1 - x0 <= 2.15 * sp
+            and abs(y - staff["top"] - sp) <= 0.15 * sp
+        ]
+        if not centers:
+            return False
+        columns.append(centers)
+    tolerance = 0.5 * staves[0]["sp"]
+    return any(
+        all(any(abs(x - other) <= tolerance for other in row) for row in columns[1:])
+        for x in columns[0]
+    )
+
+
 def pdf_layout(facts):
     pages = {p["page"]: p for p in facts["pages"]}
     systems = []
@@ -120,6 +144,7 @@ def pdf_layout(facts):
             return best[1]
 
         bars = []
+        opening_rest = False
         for a, b in zip(edges, edges[1:], strict=False):
             long_rest = next((r for r in s.get("long_rests", ()) if a < r[0] and r[1] < b), None)
             inside = [g for g in glyphs if a <= (g[1] + g[2]) / 2 < b]
@@ -128,7 +153,9 @@ def pdf_layout(facts):
                 and not long_rest
                 and not any(g[0] in HEAD_KIND or g[0] in REST for g in inside)
             ):
-                continue  # clef and key before the first barline, a courtesy signature after the last
+                if a != left or b == right + sp or not _opening_rest(staves, pg, a, b):
+                    continue  # opening signatures only, or a courtesy signature after the last barline
+                opening_rest = True
             # a long rest's bars, each with its share of the sign (long_rests.py)
             x0, x1, n = long_rest or (a, b, 1)
             cuts = [a, *(x0 + k * (x1 - x0) / n for k in range(1, n)), b]
@@ -171,6 +198,7 @@ def pdf_layout(facts):
                 "page": s["page"],
                 "staves": staves,
                 "bars": bars,
+                "opening_rest": opening_rest,
                 "heads": heads,
                 "words": words,
                 "curves": curves,

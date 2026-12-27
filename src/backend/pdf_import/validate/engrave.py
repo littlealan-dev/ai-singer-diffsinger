@@ -15,6 +15,7 @@ imports nothing else of ours. After a change here, build that image again.
 """
 
 import re
+from fractions import Fraction
 from pathlib import Path
 
 from lxml import etree
@@ -25,6 +26,49 @@ SVG = "{http://www.w3.org/2000/svg}"
 REPEAT_DOT = 0xE044
 AUG_DOT = 0xE1E7
 ELISION = 0xE551
+
+
+def _meter_quarters(time):
+    """Length in quarters, including additive meters. An unmetered bar has no fixed length."""
+    beats = time.findall("beats")
+    units = time.findall("beat-type")
+    if not beats or len(beats) != len(units):
+        return None
+    try:
+        return sum(
+            Fraction(4 * sum(map(int, count.text.split("+"))), int(unit.text))
+            for count, unit in zip(beats, units, strict=True)
+        )
+    except (AttributeError, ValueError, TypeError, ZeroDivisionError):
+        return None
+
+
+def _measure_rests(part):
+    # A whole-rest sign can fill any meter. Drop the optional written type
+    # only for an explicitly marked rest whose duration fills its staff's bar.
+    divisions = 1
+    meters = {}
+    for measure in part.findall("measure"):
+        for el in measure:
+            if el.tag == "attributes":
+                divisions = Fraction(el.findtext("divisions") or divisions)
+                for time in el.findall("time"):
+                    staff = time.get("number")
+                    if staff is None:
+                        meters.clear()
+                    meters[staff] = _meter_quarters(time)
+            elif el.tag == "note" and el.find('rest[@measure="yes"]') is not None:
+                written = el.find("type")
+                if written is None:
+                    continue
+                length = meters.get(el.findtext("staff") or "1", meters.get(None))
+                if length and Fraction(el.findtext("duration") or 0) == divisions * length:
+                    el.remove(written)
+                    for dot in el.findall("dot"):
+                        el.remove(dot)
+                else:
+                    # Keep a short or uncertain rest visible at its written length.
+                    del el.find("rest").attrib["measure"]
 
 
 def _breaks(xml_path, starts):
@@ -46,17 +90,13 @@ def _breaks(xml_path, starts):
     ):  # house style: the engraver chooses stem directions (two voices: up and down)
         if st.text in ("up", "down"):
             st.getparent().remove(st)
-    for r in root.iter(
-        "rest"
-    ):  # a full-bar rest drawn as the rest its type names (the renderer would choose)
-        if r.get("measure") == "yes" and r.getparent().find("type") is not None:
-            del r.attrib["measure"]
     for a in root.iter("accidental"):  # house style: an editorial accidental in brackets beside its note
         if a.get("editorial") == "yes":
             del a.attrib["editorial"]
             a.set("parentheses", "yes")
     # house style: a clef, key or time that restates the one in force isn't printed
     for part in root.findall("part"):
+        _measure_rests(part)
         now = {}
         for m in part.findall("measure"):
             for at in m.findall("attributes"):

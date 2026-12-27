@@ -63,6 +63,12 @@ def test_phase_zero_parity(score, record_property):
     redrawn = [("p1", "signs"), ("p1", "stems")]
     fewer = [expected.pop(k, 0) - actual.pop(k, 0) for k in redrawn]
     assert min(fewer) >= 0 and bool(max(fewer)) == bool(actual.pop(("p2", "flags"), 0))
+    if score == "03":
+        # Six aligned whole rests drawn as shapes open the score. The
+        # reference harness skipped them, as did the 74-measure draft.
+        assert actual.pop(("p1", "bars")) == 2
+        assert result.line_up == {i: i + 1 for i in range(1, 75)}
+        assert not any(p.category == "signs" for p in result.p1)  # no displaced signatures
     if score == "15":
         # Phase 0 matched bars by their number of notes. 21 bars of this score found no partner, though both
         # sides have the same number: they were called missing, and the words of two whole lines went unread.

@@ -1081,13 +1081,19 @@ def check(facts, xml_path, pdf_path, result):
             rr = [(o, x) for o, x in rr if comparable(o)]
             sp_ = s["staves"][0]["sp"]
             missing, extra = match(unison(ps, sp_), unison(rr, rsm["staves"][0]["sp"]))
-            if jj in pfacts.get("range_starts", ()):
+            # If the draft skipped a silent opening bar, its system signatures
+            # move to the next bar. Only cancel signs actually printed there
+            # in the omitted opening, never accidentals belonging to notes.
+            skipped_opening = s["opening_rest"] and bi > 0 and bi == bars[0][0]
+            if skipped_opening or jj in pfacts.get("range_starts", ()):
                 # Verovio restates the signature at a selection boundary.
                 # Exempt only surplus rendered signature glyphs. Accidentals
                 # attached to notes, and missing printed signs, still count.
                 implied = Counter(
                     opts[0] for opts, x in rr if (r[1], x, *opts[0][:2]) in rsm["signature_glyphs"]
                 )
+                if skipped_opening and jj not in pfacts.get("range_starts", ()):
+                    implied &= Counter(opts[0] for opts, _ in bar_signs(s, 0, pmap))
                 extra -= implied
             # house style: a dot or a rest shared by two voices, or printed for each
             for k in list(missing):

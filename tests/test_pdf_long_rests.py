@@ -189,3 +189,80 @@ def test_multirest_display_does_not_hide_written_measures_from_e4(tmp_path):
     result = validate(facts, path)
     assert result.passed
     assert any(p.category == "bars" for p in result.p1)
+
+
+def _breve_rests():
+    first, rests = _score(1).split('<measure number="2">')
+    return (
+        first + '<measure number="2"><attributes><time><beats>4</beats><beat-type>2</beat-type>'
+        '</time></attributes>' + rests.replace("<duration>4", "<duration>8")
+    )
+
+
+def test_full_measure_rest_type_is_only_normalized_when_the_duration_fills_the_meter(tmp_path):
+    from lxml import etree
+
+    from src.backend.pdf_import.validate.engrave import _breaks
+
+    # Two staves in 4/2. A breve fills the bar on either staff. In the next
+    # bar only the upper staff changes to 4/4, so a breve there is too long.
+    xml = _breve_rests().replace("</voice><staff>", "</voice><type>breve</type><staff>")
+    xml = xml.replace(
+        '<measure number="3">',
+        '<measure number="3"><attributes><time number="1"><beats>4</beats><beat-type>4</beat-type>'
+        '</time></attributes>',
+    )
+    path = tmp_path / "rest.musicxml"
+    path.write_text(xml)
+    tree = etree.fromstring(_breaks(path, {0}).encode())
+    rests = tree.xpath("//note[rest]")
+    assert [(n.find("rest").get("measure"), n.findtext("type")) for n in rests] == [
+        ("yes", None), ("yes", None), (None, "breve"), ("yes", None),
+    ]
+    assert [n.findtext("duration") for n in rests] == ["8"] * 4
+    assert path.read_text() == xml
+
+
+def test_typed_breve_and_untyped_whole_measure_rest_compare_equally(tmp_path):
+    from src.backend.pdf_import.validate.engrave import render, svg_facts
+
+    path = tmp_path / "breve.musicxml"
+    xml = _breve_rests()
+    path.write_text(xml)
+    printed = svg_facts(render(path, {0}))
+    printed.pop("rendered")
+    # The source uses a conventional whole-rest glyph, even in 4/2.
+    for g in printed["pages"][0]["glyphs"]:
+        if "mRest" in g[6]:
+            g[0] = 0xE4E3
+    path.write_text(xml.replace("</voice><staff>", "</voice><type>breve</type><staff>"))
+    result = validate(printed, path)
+    assert result.passed and not result.p1
+
+
+def _opening_shapes():
+    facts = _facts(lambda *_: {})
+    page = facts["pages"][0]
+    page["glyphs"] = [g for g in page["glyphs"] if g[1] > 110]
+    for top in TOPS:
+        page["glyphs"].append([0xE050, 18, 25, top + 15, 20])
+        page["hlines"].append([65, 73, top + 5, 0.4])
+    return facts
+
+
+def test_opening_rest_supports_on_all_staves_keep_the_first_bar():
+    facts = _opening_shapes()
+    assert _bars(facts) == [3]
+    cut = facts_for_bars(facts, {1: 1, 2: 2, 3: 3}, [(1, 1)])
+    assert _bars(cut) == [1]
+    assert cut["pages"][0]["hlines"] == facts["pages"][0]["hlines"]
+
+
+@pytest.mark.parametrize("stroke", [None, [85, 93, 165, 0.4], [65, 73, 155, 0.4], [30, 98, 165, 0.4]])
+def test_isolated_misaligned_ledger_or_long_lines_do_not_create_an_opening_rest(stroke):
+    facts = _opening_shapes()
+    lines = facts["pages"][0]["hlines"]
+    lines.pop()
+    if stroke:
+        lines.append(stroke)
+    assert _bars(facts) == [2]

@@ -133,7 +133,7 @@ class PdfImport(BaseModel):
     def _serialize(self, handler):
         value = handler(self)
         for question in value.get("questions", []):
-            for optional in ("need", "category", "why"):
+            for optional in ("need", "category", "why", "beforeBar"):
                 if question.get(optional) is None:
                     question.pop(optional, None)
         return value

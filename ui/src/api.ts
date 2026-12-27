@@ -1762,6 +1762,7 @@ export type PdfQuestion = {
   kind: PdfQuestionKind;
   bar: string | null;            // the first bar, as printed; null for an agent item about the whole score
   bars: string[];                // as printed, for the note's title
+  beforeBar?: boolean;           // insertion before the first matched bar
   barIndexes: number[];          // score order from 1, for placing the circle on OSMD's drawing (§5.4)
   staves: { partId: string; partName: string; staff: number; staffCount: number }[];
   need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet; kind "check": always "fix"
