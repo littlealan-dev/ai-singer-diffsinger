@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 
 MODEL = "gemini-4-neon"
-# USD per million tokens, Gemini API list price. Thinking is billed as output.
-INPUT_USD, CACHED_USD, OUTPUT_USD = 3.00, 0.15, 15.00
+# USD per million tokens, Gemini API list price from 12 January 2027, used from launch (Alan, 2026-12-27).
+# Thinking is billed as output.
+INPUT_USD, CACHED_USD, OUTPUT_USD = 3.75, 0.15, 15.00
 # Kept back so that the agent can always hand in its file (Alan, 2026-12-17).
 WRAP_RESERVE_USD = 0.50
-# The high-reasoning test runs took 360 s per dollar at the median (19 runs, 2026-12).
-SECONDS_PER_USD = 360
+# The high-reasoning test runs took 341 s per dollar at the median, at the prices above (17 runs, 2026-12).
+SECONDS_PER_USD = 340
 
 
 def expected_cost(budget_usd: float) -> float:

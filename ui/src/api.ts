@@ -1815,8 +1815,14 @@ export type PdfImportQuote = {
   fixBars?: number;              // from round 2: staff-bars still to fix (the agent's and the final check's), plus 1
                                  // for each fix with no bar
   checkSpots?: number;           // from round 2: 1 for each spot not checked yet
-  credits: number;               // rule.baseCredits + ceil(circledBars / rule.circledBarsPerCredit)
-  rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
+  credits: number;               // rule.baseCredits + ceil(bars / rule.barsPerCredit)
+                                 // + ceil(circledBars / rule.circledBarsPerCredit)
+  rule: {
+    baseCredits: number;
+    barsPerCredit?: number;      // round 1 only: later rounds don't charge for length
+    circledBarsPerCredit: number;
+    rateVersion: string;
+  };
   balance: number;               // the user's spendable credits now
   etaSeconds: number;
   expiresAt: string;

@@ -27,7 +27,7 @@ The agent is the one we tested last (prompt v2.5, 2026-12-19). What changes is w
 | Prompt | v2.5 | the same, plus one line (Alan, 2026-12-26): transcribe what the PDF shows, don't assume, zoom in | v2.6 (adds rounds) |
 | Tools | `run`, `look`, `engrave_check`, `submit` | the same | the same |
 | Validator | `harness/validate.py` | the backend's port (SIG-252, merged) | the same |
-| Budget | set by hand | from the quote: credits × $0.10 | the same |
+| Budget | set by hand | from the quote: credits × $0.11 | the same |
 
 None of the tests ran in Cloud Run. They used Google's sandbox, with the loop on the Mac.
 

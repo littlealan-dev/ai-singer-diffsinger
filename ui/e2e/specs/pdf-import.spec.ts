@@ -76,7 +76,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     creates: [] as string[],
     createAnswer: null as { status: number; body: Json } | null,
     repairAnswer: null as { status: number; body: Json } | null,
-    price: 25,
+    price: 20,
     draft: scoreXml(BARS),
     draftReads: 0,
     soFarReads: 0,
@@ -139,11 +139,13 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       const ranges = later ? backend.record!.chosenBars : body.barRanges;
       const circledBars = later ? 4 : counted(backend.record!.questions, ranges);
       const baseCredits = later ? 15 : backend.price;
+      const bars = ranges.reduce((n: number, [a, b]: number[]) => n + b - a + 1, 0);
       return json({
         quoteId: `quote-${backend.quotes.length}`, barRanges: ranges,
-        bars: ranges.reduce((n: number, [a, b]: number[]) => n + b - a + 1, 0),
-        circledBars, ...(later ? { fixBars: 1, checkSpots: 3 } : {}), credits: baseCredits + Math.ceil(circledBars / 3),
-        rule: { baseCredits, circledBarsPerCredit: 3, rateVersion: "test" }, balance: backend.balance, etaSeconds: 600,
+        bars, circledBars, ...(later ? { fixBars: 1, checkSpots: 3 } : {}),
+        credits: baseCredits + (later ? 0 : Math.ceil(bars / 5)) + Math.ceil(circledBars / 3),
+        rule: { baseCredits, ...(later ? {} : { barsPerCredit: 5 }), circledBarsPerCredit: 3, rateVersion: "test" },
+        balance: backend.balance, etaSeconds: 600,
         expiresAt: "2026-12-23T10:30:00Z",
       });
     }
@@ -301,9 +303,9 @@ test("a PDF opens as OSMD's pages, all ticked, and the price follows the ticks",
   expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
   await expect(cell(page, "Bars")).toHaveText(String(BARS));
   await expect(cell(page, "Circled bars")).toHaveText("11");
-  await expect(cell(page, "Fix total")).toHaveText("29 cr");
-  await expect(card(page)).toContainText("25 credits, plus 1 for every 3 circled bars.");
-  await expect(card(page)).toContainText("You have 120 cr · 91 left after");
+  await expect(cell(page, "Fix total")).toHaveText("60 cr");
+  await expect(card(page)).toContainText("20 credits, plus 1 for every 5 bars and 1 for every 3 circled bars.");
+  await expect(card(page)).toContainText("You have 120 cr · 60 left after");
   await expect(pages(page).first()).toContainText("10 bars to check");
   await expect(pages(page).last()).toContainText("1 bar to check");
   await expect(page.locator(".score-header")).toBeHidden();
@@ -317,13 +319,15 @@ test("a PDF opens as OSMD's pages, all ticked, and the price follows the ticks",
   await panel(page).getByRole("checkbox", { name: "Page 1", exact: true }).uncheck({ force: true });
   await expect(cell(page, "Circled bars")).toHaveText("2");
   await expect(panel(page)).toContainText("2 circled bars to check on the ticked pages");
-  await expect(fixIt(page)).toHaveText("Fix It · 26 cr");
+  const left = BARS - bars[1][1];
+  await expect(cell(page, "Bars")).toHaveText(String(left));
+  await expect(fixIt(page)).toHaveText(`Fix It · ${20 + Math.ceil(left / 5) + 1} cr`);
   await panel(page).getByRole("button", { name: "Select none" }).click();
   await expect(card(page).getByRole("button", { name: "Fix It" })).toBeDisabled();
   await expect(cell(page, "Pages")).toHaveText("none");
   const quoted = backend.quotes.length;
   await panel(page).getByRole("button", { name: "Select all" }).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 29 cr");
+  await expect(fixIt(page)).toHaveText("Fix It · 60 cr");
   expect(backend.quotes.length).toBe(quoted + 1);
 });
 
@@ -470,8 +474,8 @@ for (const width of [980, 640, 375]) {
     }).toBe(true);
     await note.getByRole("button", { name: "Close" }).click();
     await expect(note).toHaveCount(0);
-    await viewer.getByRole("button", { name: "Fix It · 29 cr" }).click();
-    await expect.poll(() => backend.repairs).toEqual([{ quoteId: "quote-1", credits: 29, title: "Test Hymn" }]);
+    await viewer.getByRole("button", { name: "Fix It · 60 cr" }).click();
+    await expect.poll(() => backend.repairs).toEqual([{ quoteId: "quote-1", credits: 60, title: "Test Hymn" }]);
     await expect(panel(page)).toContainText("Converting your PDF…");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
@@ -490,7 +494,7 @@ test("Fix It to done: progress, a reload, then the score and the chat model's me
   await expect(card(page)).toContainText("Fixing your score");
   await expect(panel(page)).toContainText("Converting your PDF…");
   backend.finish();
-  await expect(chat(page)).toContainText("Fixed · 29 cr");
+  await expect(chat(page)).toContainText("Fixed · 60 cr");
   await expect(chat(page).getByText("Your score is ready.")).toHaveCount(1);
   await expect(chat(page).getByText("Added hymn.pdf")).toHaveCount(1);
   await expect(panel(page)).toHaveCount(0);
@@ -514,7 +518,7 @@ test("out of budget: round 2 shows the score so far, the spots left and the lowe
   await addPdf(page);
   await fixIt(page).click();
   await expect(panel(page)).toContainText("Converting your PDF…");
-  const lastRound = { round: 1, fixed: true, charged: 29, chargedSoFar: 29, itemsLeft: 3 };
+  const lastRound = { round: 1, fixed: true, charged: 60, chargedSoFar: 60, itemsLeft: 3 };
   backend.says("I ran out of budget before I could finish your score.");
   backend.record = backend.choosing({
     round: 2, chosenBars: [[1, 20]], scoreSoFar: { round: 1 }, lastRound,
@@ -526,9 +530,9 @@ test("out of budget: round 2 shows the score so far, the spots left and the lowe
   });
   backend.entry("round_ended", 2);
   await expect(card(page)).toContainText("Not finished yet");
-  await expect(card(page)).toContainText("Round 1 fixed part of the score · 29 cr charged");
+  await expect(card(page)).toContainText("Round 1 fixed part of the score · 60 cr charged");
   await expect(card(page)).toContainText("3 spots are left. I've circled them on the pages.");
-  await expect(chat(page)).toContainText("Round 1 · partly fixed · 29 cr");
+  await expect(chat(page)).toContainText("Round 1 · partly fixed · 60 cr");
   await expect(cell(page, "Bars to fix")).toHaveText("1");
   await expect(cell(page, "Spots to check")).toHaveText("3");
   await expect(fixIt(page)).toHaveText("Fix It · 17 cr");
@@ -596,7 +600,7 @@ test("a round nothing can carry on from: the reason and the download, without a 
   backend.says("I ran out of time before I could finish your score.");
   backend.record = backend.choosing({
     round: 2, chosenBars: [[1, 20]], scoreSoFar: { round: 1 }, canContinue: false,
-    lastRound: { round: 1, fixed: true, reason: "time", charged: 29, chargedSoFar: 29, itemsLeft: 1 },
+    lastRound: { round: 1, fixed: true, reason: "time", charged: 60, chargedSoFar: 60, itemsLeft: 1 },
     questions: [circle("c", "check", [2], [LEFT], { need: "fix", category: "notes" })],
   });
   backend.entry("round_ended", 2);
@@ -666,7 +670,7 @@ test("New song from an open Song reads the PDF into a Song of its own", async ({
 test("too few credits: Top up opens the paywall", async ({ page }) => {
   await start(page, "topup", { balance: 10 });
   await addPdf(page);
-  await expect(card(page)).toContainText("You have 10 cr · 29 needed");
+  await expect(card(page)).toContainText("You have 10 cr · 60 needed");
   await card(page).getByRole("button", { name: "Top up" }).click();
   await expect(page.locator(".billing-modal-overlay")).toBeVisible();
 });
@@ -674,11 +678,11 @@ test("too few credits: Top up opens the paywall", async ({ page }) => {
 test("a changed quote is read again, and never charged silently", async ({ page }) => {
   const backend = await start(page, "requote");
   await addPdf(page);
-  await expect(fixIt(page)).toHaveText("Fix It · 29 cr");
-  backend.price = 30;
+  await expect(fixIt(page)).toHaveText("Fix It · 60 cr");
+  backend.price = 25;
   backend.repairAnswer = { status: 409, body: { code: "quote_changed" } };
   await fixIt(page).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 34 cr");
+  await expect(fixIt(page)).toHaveText("Fix It · 65 cr");
   await expect(card(page)).toHaveCount(1);
   expect(backend.repairs).toHaveLength(1);
 });

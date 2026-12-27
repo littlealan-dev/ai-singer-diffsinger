@@ -98,10 +98,10 @@ def test_circles_use_score_order_and_hide_private_details():
     assert "private" not in str(questions)
     record = _record(questions=questions)
     # Four staff-bars on the first system, two on the second and one title.
-    for ranges, spots, cost in [([[1, 4]], 7, 28), ([[2, 2], [4, 4]], 4, 27), ([[3, 3]], 2, 26)]:
+    for ranges, spots, cost in [([[1, 4]], 7, 24), ([[2, 2], [4, 4]], 4, 23), ([[3, 3]], 2, 22)]:
         quote = make_quote(record, {"barRanges": ranges}, "example", 50, NOW)
         assert quote["circledBars"] == spots and quote["credits"] == cost
-        assert quote["budgetUsd"] == cost / 10
+        assert quote["budgetUsd"] == round(cost * 0.11, 2)
         assert quote["bars"] == sum(b - a + 1 for a, b in ranges)
         assert set(PdfImportQuote.model_validate(quote).model_dump(mode="json")) == {
             "quoteId",
@@ -114,7 +114,21 @@ def test_circles_use_score_order_and_hide_private_details():
             "etaSeconds",
             "expiresAt",
         }
-        assert quote["rule"] == dict(baseCredits=25, circledBarsPerCredit=3, rateVersion="2026-12-20")
+        assert quote["rule"] == dict(
+            baseCredits=20, barsPerCredit=5, circledBarsPerCredit=3, rateVersion="2026-12-27"
+        )
+
+
+@pytest.mark.parametrize("chosen, credits", [(1, 21), (5, 21), (6, 22), (76, 36), (332, 87)])
+def test_quote_grows_with_the_chosen_bars(chosen, credits):
+    """No circles: 20 credits, plus 1 for every 5 bars that are chosen, however long the score is."""
+    record = _record(barCount=332)
+    quote = make_quote(record, {"barRanges": [[1, chosen]]}, "example", 50, NOW)
+    assert (quote["bars"], quote["circledBars"], quote["credits"]) == (chosen, 0, credits)
+    assert quote["budgetUsd"] == round(credits * 0.11, 2)
+    if chosen > 2:  # ranges with a gap: only their own bars count
+        split = make_quote(record, {"barRanges": [[1, 1], [333 - chosen + 1, 332]]}, "example", 50, NOW)
+        assert (split["bars"], split["credits"]) == (chosen, credits)
 
 
 def test_extra_file_bar_does_not_cancel_independent_pdf_gaps():
@@ -132,7 +146,7 @@ def test_extra_file_bar_does_not_cancel_independent_pdf_gaps():
     questions = reading_questions(_score(), review, gate)
     assert [(q["barIndexes"], len(q["staves"])) for q in questions] == [([2], 2), ([1], 0), ([3], 0)]
     record = _record(questions=questions)
-    for ranges, spots, credits in [([[1, 4]], 4, 27), ([[2, 2]], 2, 26), ([[3, 4]], 1, 26)]:
+    for ranges, spots, credits in [([[1, 4]], 4, 23), ([[2, 2]], 2, 22), ([[3, 4]], 1, 22)]:
         quote = make_quote(record, {"barRanges": ranges}, "example", 50, NOW)
         assert (quote["circledBars"], quote["credits"]) == (spots, credits)
 
@@ -177,15 +191,15 @@ def test_round_two_does_not_accept_round_one_quotes():
 def test_repair_requires_current_quote_matching_credits_and_title():
     record = _record()
     quote = make_quote(record, {"barRanges": [[1, 2]]}, "example", 40, NOW)
-    assert quote["credits"] == 25
-    body = dict(quoteId="example", credits=25, title="  Example  ")
+    assert quote["credits"] == 21
+    body = dict(quoteId="example", credits=21, title="  Example  ")
     assert check_quote(record, quote, body, NOW) == "Example"
     with pytest.raises(ImportErrorCode, match="quote_expired"):
         check_quote(record, quote, body, NOW + timedelta(minutes=30))
     with pytest.raises(ImportErrorCode, match="quote_expired"):
         check_quote(dict(record, id="another"), quote, body, NOW)
     with pytest.raises(ImportErrorCode, match="quote_changed"):
-        check_quote(record, quote, dict(body, credits=24), NOW)
+        check_quote(record, quote, dict(body, credits=20), NOW)
     for title in ("   ", "a" * 121, None):
         with pytest.raises(ImportErrorCode, match="title_invalid"):
             check_quote(record, quote, dict(body, title=title), NOW)

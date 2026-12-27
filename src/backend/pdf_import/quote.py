@@ -48,6 +48,7 @@ class PdfQuestion(BaseModel):
 
 class Rule(BaseModel):
     baseCredits: int
+    barsPerCredit: int
     circledBarsPerCredit: int
     rateVersion: str
 
@@ -240,12 +241,17 @@ def make_quote(record: dict, body: dict, quote_id: str, balance: int, now: datet
             spots.update(spot for spot in _staff_bars(q) if spot[0] in chosen)
     count = len(spots) + missing + int(outside)
     rule = Rule(
-        baseCredits=int(os.getenv("PDF_IMPORT_BASE_CREDITS", "25")),
+        baseCredits=int(os.getenv("PDF_IMPORT_BASE_CREDITS", "20")),
+        barsPerCredit=int(os.getenv("PDF_IMPORT_BARS_PER_CREDIT", "5")),
         circledBarsPerCredit=int(os.getenv("PDF_IMPORT_CIRCLED_BARS_PER_CREDIT", "3")),
-        rateVersion=os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-20"),
+        rateVersion=os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-27"),
     )
-    credits = rule.baseCredits + math.ceil(count / rule.circledBarsPerCredit)
-    budget = Decimal(os.getenv("PDF_IMPORT_BUDGET_USD_PER_CREDIT", "0.10")) * credits
+    credits = (
+        rule.baseCredits
+        + math.ceil(len(chosen) / rule.barsPerCredit)
+        + math.ceil(count / rule.circledBarsPerCredit)
+    )
+    budget = Decimal(os.getenv("PDF_IMPORT_BUDGET_USD_PER_CREDIT", "0.11")) * credits
     fake = os.getenv("PDF_IMPORT_REPAIR_MODE", "fake") == "fake"
     quote = PdfImportQuote(
         quoteId=quote_id,

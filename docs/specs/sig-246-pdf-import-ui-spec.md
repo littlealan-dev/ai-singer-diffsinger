@@ -78,7 +78,7 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 | Notes | Fermata's own explanation, and worded by the UI from `category` for the check's problems (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. |
 | Ticks | every page, changeable | locked: the round carries on with round 1's bars (§5.3) |
 | Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
-| Price | 25 + 1 for every 3 circled bars | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 25 instead of 15 when the saved agent can't be resumed. |
+| Price | 20 + 1 for every 5 bars + 1 for every 3 circled bars | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 20 instead of 15 when the saved agent can't be resumed. |
 | Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
 | Cancel | deletes the import | asks first, and reminds the user to download the score so far (§5.2) |
 | Expires | 24 h after the drop | 7 days after the round ended |
@@ -90,7 +90,8 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 - The wrap-up shows nothing new. `stage` is `checking` while the last file is checked, then `saving`.
 
 **Example: Obradors with a $1.50 budget** (the live tests of 2026-12-19, backend §2). It was written before
-2026-12-25, when the final check's problems were still circled and priced; they no longer are. In the product, Obradors would
+2026-12-25, when the final check's problems were still circled and priced; they no longer are. Its prices are those of
+2026-12-20 (25 + 1 for every 3 circled bars); at today's, Obradors is 41 credits. In the product, Obradors would
 be quoted 44 credits with a $4.40 budget, and it normally costs about $3.05. So this shows what a user would see if a
 score like it ran out of budget.
 
@@ -133,7 +134,7 @@ With prompt v2.4 (run b1p5):
 - The reason section reads "Round 1 fixed nothing, so nothing was charged.", with no Download.
 - Fix It resumes the agent, which has already read the PDF's vectors ($1.00 of work in that run).
 
-**Round 2 starts from 15 credits, not 25,** because the resumed agent doesn't read the PDF again: the base is set from
+**Round 2 starts from 15 credits, not 20,** because the resumed agent doesn't read the PDF again: the base is set from
 the run logs (backend §11, D14). There is no cap: a round with more left to fix than round 1 costs more.
 
 ## 3. UI states
@@ -224,12 +225,12 @@ PDF to score
                                                        # from round 2, two rows instead: Bars to fix (quote.fixBars)
                                                        # and Spots to check (quote.checkSpots)
 │ Time              │ ~10 min  │                       # quote.etaSeconds
-│ Fix total         │ 42 cr    │                       # quote.credits
+│ Fix total         │ 46 cr    │                       # quote.credits
 └───────────────────┴──────────┘
-25 credits, plus 1 for every 3 circled bars.           # from quote.rule (§6.2), never hard-coded
-                                                       # from round 2: "15 credits, plus 1 for every 3 bars to fix
+20 credits, plus 1 for every 5 bars and                # from quote.rule (§6.2), never hard-coded
+1 for every 3 circled bars.                            # from round 2: "15 credits, plus 1 for every 3 bars to fix
                                                        # or spots to check."
-You have 120 cr · 78 left after      [ Fix It · 42 cr ]
+You have 120 cr · 74 left after      [ Fix It · 46 cr ]
 I'll email you when it's done. If you stop it, unused credits come back.      Cancel
 ```
 
@@ -238,7 +239,7 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   line from §6.4 instead.
 - **Download the score so far** fetches `GET …/score-so-far.musicxml` and saves it as "{title} (not finished).musicxml".
 - **The price rule line** shows how the price is made: "{baseCredits} credits, plus 1 for every
-  {circledBarsPerCredit} circled bars." The numbers come from `quote.rule`, so the line always agrees with the
+  {barsPerCredit} bars and 1 for every {circledBarsPerCredit} circled bars." The numbers come from `quote.rule`, so the line always agrees with the
   server. A **circled bar** is one bar on one staff inside a red circle. A circle around a whole system counts every
   bar on every staff in it (backend §11).
 - **From round 2,** the table shows **Bars to fix** and **Spots to check** instead of Circled bars, and the rule line
@@ -284,9 +285,9 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   - **Select all / Select none**;
   - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.
-- **The default selection** is every page.
   - a ticked page has a purple outline. An unticked one only loses the tick and the outline: its picture stays as
     clear as the others (Alan, 2026-12-27).
+- **The default selection** is every page.
 - **From round 2:**
   - the thumbnails are the score so far's pages when `scoreSoFar` is set, all ticked: it holds only the chosen bars.
     Otherwise Fermata's draft's pages again, with the pages holding `chosenBars` ticked;
@@ -520,8 +521,14 @@ export type PdfImportQuote = {
   fixBars?: number;              // from round 2: staff-bars the agent says are still to fix, plus 1
                                  // for each fix with no bar
   checkSpots?: number;           // from round 2: 1 for each spot not checked yet
-  credits: number;               // rule.baseCredits + ceil(circledBars / rule.circledBarsPerCredit)
-  rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
+  credits: number;               // rule.baseCredits + ceil(bars / rule.barsPerCredit)
+                                 // + ceil(circledBars / rule.circledBarsPerCredit)
+  rule: {
+    baseCredits: number;
+    barsPerCredit?: number;      // round 1 only: later rounds don't charge for length
+    circledBarsPerCredit: number;
+    rateVersion: string;
+  };
   balance: number;               // the user's spendable credits now
   etaSeconds: number;
   expiresAt: string;

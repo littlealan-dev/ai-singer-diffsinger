@@ -118,7 +118,9 @@ function Choosing({ record, controls, onTopUp }: {
             </table>
             {rule ? (
               <span className="sing-all-muted pdf-small">
-                {rule.baseCredits} credits, plus 1 for every {rule.circledBarsPerCredit}{" "}
+                {rule.baseCredits} credits, plus{" "}
+                {rule.barsPerCredit ? `1 for every ${rule.barsPerCredit} bars and ` : null}
+                1 for every {rule.circledBarsPerCredit}{" "}
                 {locked ? "bars to fix or spots to check." : "circled bars."}
               </span>
             ) : null}

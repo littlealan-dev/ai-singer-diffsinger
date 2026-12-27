@@ -20,7 +20,7 @@ pytest.importorskip("google.adk", reason="pip install --no-deps -r requirements-
 from google.adk.models import BaseLlm, LlmResponse
 from google.genai import types
 
-from src.backend.pdf_import import agent, job, sandbox
+from src.backend.pdf_import import agent, budget, job, sandbox
 from src.backend.pdf_import.validate import Problem, Validation
 from tests.test_pdf_import import (  # noqa: F401 - fixtures
     _create,
@@ -96,7 +96,7 @@ class ScriptedModel(BaseLlm):
             part = types.Part.from_text(text=what)
         else:
             part = types.Part(function_call=types.FunctionCall(name=what[0], args=what[1]))
-        tokens = round(usd / 3 * 1e6)
+        tokens = round(usd / budget.INPUT_USD * 1e6)
         usage = types.GenerateContentResponseUsageMetadata(prompt_token_count=tokens, total_token_count=tokens)
         yield LlmResponse(content=types.Content(role="model", parts=[part]), usage_metadata=usage)
 
@@ -189,6 +189,17 @@ def song(go, record):
     return go.store.session(record).get().to_dict()
 
 
+def test_a_reply_costs_the_price_from_12_january_2027():
+    """$3.75 a million new input tokens, $0.15 cached and $15 output, thinking included."""
+    usage = types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=3_000_000,
+        cached_content_token_count=2_000_000,
+        candidates_token_count=60_000,
+        thoughts_token_count=40_000,
+    )
+    assert budget.cost_usd(usage) == pytest.approx(3.75 + 0.30 + 1.50)
+
+
 def test_a_file_that_does_not_open_goes_back_to_the_agent_and_a_good_one_ends_it(scripted):
     broken = f"{COPY}; echo broken > broken.musicxml"
     done, path, price = scripted(
@@ -242,7 +253,7 @@ def test_differences_from_the_pdf_are_saved_and_do_not_block(scripted, monkeypat
 
 
 def test_budget_runs_out_partly_fixed(scripted):
-    # Every circle in the example costs little: the budget is $2.70 or so, and $2.30 leaves under $0.50.
+    # Every circle in the example costs little: the budget is $2.50 or so, and $2.30 leaves under $0.50.
     ended, path, price = scripted(
         [(run_step(PART), 2.3), (submit_step(remaining=["bar 3: not checked"]), 0.1)]
     )
