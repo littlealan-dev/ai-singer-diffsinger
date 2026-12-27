@@ -171,6 +171,29 @@ MESSAGE_ONLY_FOLLOWUP_INSTRUCTIONS = (
     "this response, so return tool_calls as [] and do not claim that you are "
     "starting or completing further work."
 )
+PDF_IMPORT_ENDED_INSTRUCTIONS = (
+    "The user uploaded a PDF score, and SightSinger was fixing its conversion into a score it can "
+    "sing. That repair has just ended; the payload says how. Tell the user in a short message, in "
+    "the language of the conversation, using only what the payload says. No tools will be executed "
+    "from this response, so return tool_calls as [] and do not claim that you are starting or "
+    "completing further work.\n"
+    "- pdf_import_result: the score is ready in the song. In this order:\n"
+    "  1. Sum up what was fixed, from changes.\n"
+    "  2. Say the doubts, if any: the places the repair is still unsure of, for the user to compare "
+    "with their PDF. For each, the bar, the part and what to look at.\n"
+    "  3. Ask whether to Sing All, or which part to sing first, and which verse when the score "
+    "summary lists several.\n"
+    "  Call the parts by their names in parts.\n"
+    "- pdf_import_round_ended: the repair stopped before the score was finished. Say what it ran out "
+    "of (budget, time; gave_up means it stopped by itself). If fixed_something, say what was fixed "
+    "and what is still to do, that credits_charged credits were charged, that the score was not added "
+    "to the song, and that the unfinished MusicXML can be downloaded from the card. Otherwise say "
+    "that nothing was fixed and nothing was charged. When can_carry_on is false, do not say that the "
+    "repair can be continued.\n"
+    "- pdf_import_failed: something went wrong on our side. Say that nothing was charged and suggest "
+    "adding the PDF again, or a MusicXML file if they have one.\n"
+    "Write plainly for a musician: name bars and parts, not files, tools, checks or internal terms."
+)
 QUOTE_PRESENTATION_REJECTION_DETAIL = (
     "Your quote_presentation did not match the quote payload, so nothing was shown "
     "to the user. Return quote_presentation again, copying the ids and numbers "
@@ -6672,6 +6695,27 @@ class Orchestrator:
         if response is None:
             return "", None
         return self._format_followup_message_text(response.final_message), None
+
+    async def explain_pdf_import(
+        self, session_id: str, user_id: str, payload: Dict[str, Any]
+    ) -> Optional[str]:
+        """The chat model's message about how a PDF repair ended, or None when it gave none."""
+        snapshot = await self._sessions.get_snapshot(session_id, user_id)
+        score = (snapshot.get("current_score") or {}).get("score")
+        if payload.get("type") != "pdf_import_result":
+            # Until a repair finishes, a score the song still holds is the one being replaced.
+            snapshot = {**snapshot, "current_score": None, "score_summary": None, "last_preprocess_plan": None}
+            score = None
+        response, error = await self._decide_message_only_followup_with_llm(
+            snapshot,
+            json.dumps(payload, sort_keys=True, ensure_ascii=False),
+            score,
+            user_id=user_id,
+            instructions=PDF_IMPORT_ENDED_INSTRUCTIONS,
+        )
+        if error or response is None or not response.final_message:
+            return None
+        return self._format_followup_message_text(response.final_message)
 
     async def _render_repair_start_message(
         self,

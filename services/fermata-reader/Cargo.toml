@@ -1,6 +1,6 @@
 [package]
 name = "fermata-reader"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2021"
 publish = false
 
@@ -12,3 +12,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync",
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+
+# The published crate with one function added (see CREDITS.md).
+[patch.crates-io]
+hayro-font = { path = "vendor/hayro-font" }

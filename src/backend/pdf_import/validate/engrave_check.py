@@ -12,6 +12,9 @@ rendering) and then through pdfgate.pdf_layout, so both are seen the same way. C
            fermatas, dynamics, ornaments, tuplet numbers, repeat dots, segno and coda by kind.
            The same staff positions in the same left-to-right order.
 - beams:   per bar and staff, the number of beam lines.
+- flags:   a flag on one page and a beam on the other, on notes of the same length, are the same
+           notes drawn another way: one P2 finding names every such bar. Lengths are compared by
+           the tails on each stem (its beam lines and its flag's strokes).
 - stems:   per bar, staff and note column, the number of stems (not their direction).
 - marks:   per line and staff, every other drawn line and curve, none named (hairpins, slurs,
            ties, octave lines, brackets...): the same rough shape (curved or straight; where a
@@ -25,8 +28,9 @@ or dynamic sits up or down, a sign drawn above or below, one head or two for a u
 
 """
 
-import itertools
 from collections import Counter, defaultdict
+from fractions import Fraction
+from functools import cache
 
 from . import engrave, marks as mk, pdfgate
 from .models import Problem
@@ -194,6 +198,8 @@ def read(facts):
             for st in s["staves"]
         )
 
+    # (remembered: every line asks it of the same signs, and our own drawing is one page of all the lines)
+    @cache
     def owner(page, y):  # the line whose staves are nearest: a sign far above a staff is still its own
         cands = [s for s in systems if s["page"] == page]
         return min(cands, key=lambda s: dist(s, y))["i"] if cands else None
@@ -271,6 +277,8 @@ def read(facts):
                 near.append(k + 1)
             return near
 
+        top = min(st["top"] for st in staves)
+        bottom = max(st["bottom"] for st in staves)
         s["signature_glyphs"] = set()
         items = defaultdict(list)  # bar -> [(kind, code, positioned, x, y, [staves])]
         ott = Counter()
@@ -293,7 +301,10 @@ def read(facts):
         for g in pg["glyphs"]:
             if id(g) in gap_of:
                 continue  # compared per gap between lines
-            if not (owner_of(g) == s["i"] and left - sp <= g[1] <= right + sp and dist(s, g[3]) < 12 * sp):
+            # (the cheap test first: most of the page is too far from this line to be its own)
+            if not (top - 12 * sp < g[3] < bottom + 12 * sp and left - sp <= g[1] <= right + sp):
+                continue
+            if not (dist(s, g[3]) < 12 * sp and owner_of(g) == s["i"]):
                 continue
             hint = None  # where a sign is drawn decides its staff, on both pages (cross-staff notes)
             sg = sign(g[0])
@@ -486,15 +497,43 @@ def bar_signs(sysm, bi, mapping):
     with the staves it may belong to: [(key options)]."""
     out = []
     for kind, code, positioned, x, y, sts in sysm["signs"].get(bi, []):
+        if sts[0] not in mapping:
+            continue
         opts = []
         for k in sts:
-            if k >= len(mapping):
+            if k not in mapping:
                 continue
             st = sysm["staves"][k]
             opts.append((kind, code, step_on(st, y) if positioned else None, mapping[k]))
         if opts:
             out.append((opts, x))
     return out
+
+
+def _without_equivalent_rests(printed, rendered, lengths):
+    """Match a bar rest printed at its literal duration, including its own dots.
+
+    Only a lone rest on a silent staff owns the dots unambiguously. Leave
+    mixed voices and conventional whole-rest signs for the usual comparison.
+    """
+    if not lengths:
+        return printed
+    candidates = {o[0][3] for o, _ in rendered if o[0][0] == "bar rest"} & lengths.keys()
+    matched = set()
+    for staff in candidates:
+        signs = [(o[0][0], o[0][1], x) for o, x in printed if o[0][3] == staff]
+        rests = [(code, x) for kind, code, x in signs if kind == "rest"]
+        if len(rests) != 1 or any(kind in ("head", "breve head") for kind, _, _ in signs):
+            continue
+        code, x = rests[0]
+        dots = [dx for kind, _, dx in signs if kind == "dot"]
+        if not 0xE4E0 <= code <= 0xE4ED or any(dx <= x for dx in dots):
+            continue
+        # SMuFL rests run from maxima to 1024th, halving at each step.
+        value = Fraction(32, 2 ** (code - 0xE4E0)) * (2 - Fraction(1, 2 ** len(dots)))
+        if value == lengths[staff]:
+            matched.add(staff)
+    return [(o, x) for o, x in printed if o[0][3] not in matched or o[0][0] not in ("rest", "dot")]
 
 
 def match(printed, rendered):
@@ -588,6 +627,40 @@ def beam_counts(sysm, bi, p):
             levels.append(y)
         out.append(len(levels))
     return out
+
+
+def tail_counts(sysm, bi):
+    """{staff: for each note column with short notes, left to right, the tails of its stems}. A stem's
+    tails are the beam lines it meets and its flag's strokes: 1 for an eighth and 2 for a 16th,
+    whichever way they are drawn. None if a flag is on no stem: the lengths can't be compared."""
+    sp = sysm["staves"][0]["sp"]
+    stems = []  # [x, tip, up, staff, x of its head, tails]
+    for vx, y0, y1, hx, st, up in sysm["stems_at"].get(bi, []):
+        if any(abs(o[0] - vx) < 0.2 * sp and o[2:4] == [up, st] for o in stems):
+            continue  # one stem drawn twice, or in two pieces
+        ys = []
+        for x0, x1, _sts, yl, yr in sysm["beam_boxes"].get(bi, []):
+            if x0 - 0.2 * sp <= vx <= x1 + 0.2 * sp:
+                y = yl + (yr - yl) * min(1, max(0, (vx - x0) / max(x1 - x0, 1e-6)))
+                # a beam over a neighbour's stem doesn't meet this one; pieces of one line are one
+                if y0 - 0.6 * sp <= y <= y1 + 0.6 * sp and all(abs(y - o) >= 0.4 * sp for o in ys):
+                    ys.append(y)
+        stems.append([vx, y0 if up else y1, up, st, hx, len(ys)])
+    for kind, code, _pos, x, y, _sts in sysm["signs"].get(bi, []):
+        if kind != "flag":
+            continue
+        off = [(abs(x - 0.5 * sp - o[0]), abs(o[1] - y)) for o in stems]  # a flag is a space wide
+        near = [(dx + dy, n) for n, (dx, dy) in enumerate(off) if dx < 0.6 * sp and dy < 2 * sp]
+        if not near:
+            return None
+        stems[min(near)[1]][5] += (code - 0xE240) // 2 + 1
+    cols = {p: [] for p in range(len(sysm["staves"]))}
+    for _x, _tip, _up, st, hx, n in sorted(stems, key=lambda o: o[4]):
+        if n and cols[st] and hx - cols[st][-1][0] < 1.3 * sp:
+            cols[st][-1][1].append(n)
+        elif n:
+            cols[st].append([hx, [n]])
+    return {p: [sorted(tails) for _, tails in c] for p, c in cols.items()}
 
 
 STRUCTURE = {
@@ -875,8 +948,45 @@ def head_order(sysm, bi, p, staff_idx):
     return [frozenset(c[1]) for c in cols]
 
 
+def _staff_pairs(printed, rendered, bars, staff_ids, nstaff):
+    """PDF-local -> SVG-local staff, in order, for one pair of systems."""
+    np, nr = len(printed["staves"]), len(rendered["staves"])
+    if np == nr:
+        return {p: p for p in range(np)}
+    if np == nstaff and nr < np and staff_ids is not None:
+        # The PDF shows every staff. Verovio kept their original numbers even
+        # where it hid a silent staff in the middle of this system.
+        return {staff: r for r, staff in enumerate(staff_ids)}
+
+    # Either side may have fewer visible staves. Pair the smaller set with
+    # the ordered subset of the larger one sharing the most noteheads.
+    def heads(system, side):
+        rows = [Counter() for _ in system["staves"]]
+        for i, pair in enumerate(bars):
+            for kind, code, _, _, y, sts in system["signs"].get(pair[side], []):
+                if kind == "head":
+                    k = sts[0]
+                    rows[k][i, code, step_on(system["staves"][k], y)] += 1
+        return rows
+
+    small, large = heads(printed, 0), heads(rendered, 1)
+    if np > nr:
+        small, large = large, small
+    # best[i] holds the best match for the first i small rows so far.
+    best = [(0, ())] + [None] * len(small)
+    for j, row in enumerate(large):
+        for i in range(min(j + 1, len(small)), 0, -1):
+            score, indices = best[i - 1]
+            score += (small[i - 1] & row).total()
+            if best[i] is None or score > best[i][0]:
+                best[i] = (score, (*indices, j))
+    chosen = best[-1][1]
+    return dict(enumerate(chosen)) if np < nr else {p: r for r, p in enumerate(chosen)}
+
+
 def check(facts, xml_path, pdf_path, result):
-    pairs, measures = pdfgate.check(facts, xml_path, result)
+    """Adds what differs to result. Returns the bars (0-based, file order) that begin a line in the PDF."""
+    pairs, measures, nstaff = pdfgate.check(facts, xml_path, result)
     pfacts = facts
     if pdf_path:
         pfacts = dict(facts, pieces=mk.pdf_pieces(pdf_path))
@@ -904,6 +1014,8 @@ def check(facts, xml_path, pdf_path, result):
 
     bar_diffs = []  # (line, where, staff, missing, extra): emitted at the end
     gap_diffs = {}  # gap index -> (where, missing, extra)
+    flagged = defaultdict(set)  # staff -> measures where the PDF has flags and the file beams
+    beamed = defaultdict(set)  # and the other way round
 
     def gap_cmp(k, where, pc, rc):
         pc = Counter({key: n for key, n in pc.items() if comparable([key])})
@@ -944,50 +1056,72 @@ def check(facts, xml_path, pdf_path, result):
                 f"the comparison may be off",
             )
         )
-    m_to_r = {v: k for k, v in rbar_of.items()}
+    m_to_r = {}
+    for r, jj in rbar_of.items():
+        m_to_r.setdefault(jj, r)  # the bar itself, not the next line's signature printed after its barline
     for s in psys:
         bars = pairs.get(s["i"], [])
         if not bars:
             continue
-        # which rendered staves this line shows: the order-kept choice whose heads agree best
+        # A PDF line may span several rendered systems with different hidden
+        # staves. Keep local geometry indices separate from score staff IDs.
         rs_list = [m_to_r.get(jj) for bi, jj in bars]
-        ns = len(s["staves"])
-        nr = max((len(rsys[r[0]]["staves"]) for r in rs_list if r), default=ns)
-        best = None
-        for combo in itertools.combinations(range(nr), ns):
-            score = 0
-            for (bi, _jj), r in zip(bars, rs_list, strict=False):
-                if not r:
-                    continue
-                rsm = rsys[r[0]]
-                ident = list(range(len(rsm["staves"])))
-                pc = Counter(o[0] for o, x in bar_signs(s, bi, list(combo)) if o[0][0] == "head")
-                rc = Counter(o[0] for o, x in bar_signs(rsm, r[1], ident) if o[0][0] == "head")
-                score += sum((pc & rc).values())
-            if best is None or score > best[0]:
-                best = (score, combo)
-            if ns == nr:
-                break
-        pmap = list(best[1]) if best else list(range(ns))
-        shown = set(pmap)
-        for (bi, jj), r in zip(bars, rs_list, strict=False):
+        by_line = defaultdict(list)
+        for (bi, _), r in zip(bars, rs_list, strict=True):
+            if r:
+                by_line[r[0]].append((bi, r[1]))
+        mappings = {}
+        for line, aligned in by_line.items():
+            ids = rfacts["systems"][line]["staff_ids"]
+            # Fall back to local order and head matching if the renderer
+            # omitted staff numbers or did not give an ordered subset.
+            if any(k is None or not 0 <= k < nstaff for k in ids) or ids != sorted(set(ids)):
+                ids = None
+            matched = _staff_pairs(s, rsys[line], aligned, ids, nstaff)
+            rmap = dict(enumerate(ids if ids is not None else range(len(rsys[line]["staves"]))))
+            mappings[line] = matched, {p: rmap[rp] for p, rp in matched.items()}, rmap
+        for (bi, jj), r in zip(bars, rs_list, strict=True):
             if not r:
                 continue
             rsm = rsys[r[0]]
-            ident = list(range(len(rsm["staves"])))
+            matched, pmap, rmap = mappings[r[0]]
+            shown = set(pmap.values())
+            # A silent staff may disappear. Printed music on an unmatched
+            # staff is a discrepancy, not a reason to stop checking the file.
+            for p in range(len(s["staves"])):
+                if p not in matched and any(
+                    kind in ("head", "breve head") and sts[0] == p
+                    for kind, _, _, _, _, sts in s["signs"].get(bi, [])
+                ):
+                    result.p1.append(
+                        Problem(
+                            "notes",
+                            [jj + 1],
+                            [p + 1] if len(s["staves"]) == nstaff else [],
+                            s["page"],
+                            f"measure {measures[jj]['number']}: PDF staff {p + 1} has notes but no rendered staff",
+                        )
+                    )
             ps = bar_signs(s, bi, pmap)
-            rr = [(o, x) for o, x in bar_signs(rsm, r[1], ident) if o[0][3] in shown]
+            rr = [(o, x) for o, x in bar_signs(rsm, r[1], rmap) if o[0][3] in shown]
+            ps = _without_equivalent_rests(ps, rr, measures[jj]["rest_lengths"])
             ps = [(o, x) for o, x in ps if comparable(o)]
             rr = [(o, x) for o, x in rr if comparable(o)]
             sp_ = s["staves"][0]["sp"]
             missing, extra = match(unison(ps, sp_), unison(rr, rsm["staves"][0]["sp"]))
-            if jj in pfacts.get("range_starts", ()):
+            # If the draft skipped a silent opening bar, its system signatures
+            # move to the next bar. Only cancel signs actually printed there
+            # in the omitted opening, never accidentals belonging to notes.
+            skipped_opening = s["opening_rest"] and bi > 0 and bi == bars[0][0]
+            if skipped_opening or jj in pfacts.get("range_starts", ()):
                 # Verovio restates the signature at a selection boundary.
                 # Exempt only surplus rendered signature glyphs. Accidentals
                 # attached to notes, and missing printed signs, still count.
                 implied = Counter(
                     opts[0] for opts, x in rr if (r[1], x, *opts[0][:2]) in rsm["signature_glyphs"]
                 )
+                if skipped_opening and jj not in pfacts.get("range_starts", ()):
+                    implied &= Counter(opts[0] for opts, _ in bar_signs(s, 0, pmap))
                 extra -= implied
             # house style: a dot or a rest shared by two voices, or printed for each
             for k in list(missing):
@@ -1015,6 +1149,14 @@ def check(facts, xml_path, pdf_path, result):
             for k in list(extra):
                 if k[0] == "head" and twin(rr, k, rsm["staves"][0]["sp"]) and any(o[0] == k for o, x in ps):
                     del extra[k]
+            # flags on one page, beams on the other, on notes of the same length
+            pt, rt = tail_counts(s, bi), tail_counts(rsm, r[1])
+            alike = {pmap[p] for p, rp in matched.items() if pt and rt and pt[p] == rt[rp]}
+            for side, drawn in ((missing, flagged), (extra, beamed)):
+                for k in list(side):
+                    if k[0] == "flag" and (k[3] in alike or alike == shown):
+                        drawn[k[3]].add(jj)
+                        del side[k]
             where = f"measure {measures[jj]['number']} (PDF page {s['page']} line {s['i'] + 1} bar {bi + 1})"
             by_staff = defaultdict(lambda: [Counter(), Counter()])
             for k, n in missing.items():
@@ -1024,11 +1166,11 @@ def check(facts, xml_path, pdf_path, result):
             for k, (mi, ex) in sorted(by_staff.items()):
                 bar_diffs.append((s["i"], jj, where, k, mi, ex))
             # order: the same heads, left to right
-            for p, k in enumerate(pmap):
+            for p, rp in matched.items():
+                k = pmap[p]
                 if any(kk[3] == k for kk in list(missing) + list(extra)):
                     continue
                 po = head_order(s, bi, p, k)
-                rp = k
                 ro = head_order(rsm, r[1], rp, k)
                 if po != ro and Counter(po) == Counter(ro):
                     result.p1.append(
@@ -1040,11 +1182,12 @@ def check(facts, xml_path, pdf_path, result):
                             f"{where} staff {k + 1}: the notes are in another order than printed",
                         )
                     )
-            for p, k in enumerate(pmap):
+            for p, rp in matched.items():
+                k = pmap[p]
                 bp = beam_counts(s, bi, p)
-                br = beam_counts(rsm, r[1], k)
-                same_heads = Counter(head_order(s, bi, p, k)) == Counter(head_order(rsm, r[1], k, k))
-                sp_s, sr = stem_counts(s, bi, p), stem_counts(rsm, r[1], k)
+                br = beam_counts(rsm, r[1], rp)
+                same_heads = Counter(head_order(s, bi, p, k)) == Counter(head_order(rsm, r[1], rp, k))
+                sp_s, sr = stem_counts(s, bi, p), stem_counts(rsm, r[1], rp)
                 if sp_s != sr and len(sp_s) == len(sr) and same_heads:
                     result.p1.append(
                         Problem(
@@ -1056,7 +1199,7 @@ def check(facts, xml_path, pdf_path, result):
                             f"bar {bi + 1}): stems per note printed {sp_s}, the file's {sr}",
                         )
                     )
-                if bp != br and len(bp) == len(br) and same_heads:
+                if bp != br and len(bp) == len(br) and same_heads and k not in alike:
                     result.p1.append(
                         Problem(
                             "stems",
@@ -1068,32 +1211,42 @@ def check(facts, xml_path, pdf_path, result):
                         )
                     )
         # per line: hairpins, curves, octave signs
-        rlines = sorted({r[0] for r in rs_list if r})
+        rlines = sorted(by_line)
         if len(rlines) == 1 and pdf_path:  # E8+E9: lines and curves, none named
+            rl = rlines[0]
+            matched, pmap, rmap = mappings[rl]
+            visible = set(matched.values())
             pj = dict(bars)  # both sides' bars as file measures
             to_j = lambda e, f: (f(e[0]), e[1], e[2])
             pm = [
                 dict(
                     m,
                     staff=pmap[m["staff"]],
-                    staves={pmap[k] for k in m["staves"] if k < len(pmap)},
+                    staves={pmap[k] for k in m["staves"] if k in pmap},
                     a=to_j(m["a"], pj.get),
                     b=to_j(m["b"], pj.get),
                     la=to_j(m["la"], pj.get),
                     lb=to_j(m["lb"], pj.get),
                 )
                 for m in s["marks"]
-                if m["staff"] < len(pmap)
+                if m["staff"] in pmap
             ]
-            rl = rlines[0]
 
             def rj(bi, rl=rl):
                 return rbar_of.get((rl, bi))
 
             rm = [
-                dict(m, a=to_j(m["a"], rj), b=to_j(m["b"], rj), la=to_j(m["la"], rj), lb=to_j(m["lb"], rj))
+                dict(
+                    m,
+                    staff=rmap[m["staff"]],
+                    staves={rmap[k] for k in m["staves"]},
+                    a=to_j(m["a"], rj),
+                    b=to_j(m["b"], rj),
+                    la=to_j(m["la"], rj),
+                    lb=to_j(m["lb"], rj),
+                )
                 for m in rsys[rl]["marks"]
-                if m["staves"] & set(shown)
+                if m["staves"] & visible
             ]
             miss, extra = match_marks(pm, rm)
             num = lambda e: measures[e[0]]["number"] if e[0] is not None else "?"
@@ -1163,6 +1316,19 @@ def check(facts, xml_path, pdf_path, result):
                     f"[{', '.join(_fmt(mi))}]; in the file but not printed [{', '.join(_fmt(ex))}]",
                 )
             )
+    ways = (("separate flags", "beams", flagged), ("beams", "separate flags", beamed))
+    result.p2[:0] = [  # first of the warnings: one line for the whole score
+        Problem(
+            "flags",
+            sorted({jj + 1 for js in drawn.values() for jj in js}),
+            sorted(k + 1 for k in drawn),
+            None,
+            f"the PDF prints {printed} where the file has {has}, on notes of the same length: "
+            + "; ".join(f"staff {k + 1} measures {_ranges(js, measures)}" for k, js in sorted(drawn.items())),
+        )
+        for printed, has, drawn in ways
+        if drawn
+    ]
     for g, (where, mi, ex) in sorted(gap_diffs.items()):
         if mi or ex:
             result.p1.append(
@@ -1175,6 +1341,19 @@ def check(facts, xml_path, pdf_path, result):
                     f"in the file but not printed [{', '.join(_fmt(ex))}]",
                 )
             )
+    return starts
+
+
+def _ranges(js, measures):
+    """The measures' own numbers: 2-3, 6, 9-15."""
+    runs = []
+    for j in sorted(js):
+        if runs and j == runs[-1][1] + 1:
+            runs[-1][1] = j
+        else:
+            runs.append([j, j])
+    name = lambda j: str(measures[j]["number"])
+    return ", ".join(name(a) if a == b else f"{name(a)}-{name(b)}" for a, b in runs)
 
 
 def _fmt(c):

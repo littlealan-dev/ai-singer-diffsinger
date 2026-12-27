@@ -1,13 +1,19 @@
-"""B1 background repair. No agent, model calls or mail."""
+"""Background repair: the fake one, and the real agent in local dev."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
+import re
+import threading
+from concurrent.futures import Future
+from dataclasses import asdict
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 from google.cloud import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
@@ -15,14 +21,29 @@ from google.cloud.firestore_v1.base_query import FieldFilter
 from src.backend import credits
 from src.musicxml.full_score import full_score_from_musicxml
 
-from .bars import trim_to_bars
-from .finish import finish
+from . import agent, sandbox
+from .bars import facts_for_bars, trim_to_bars
+from .budget import expected_cost, expected_seconds, max_seconds
+from .finish import end_round, finish
 from .quote import ImportErrorCode, check_quote
-from .store import busy, encoded, event, history, now, read
+from .store import busy, encoded, event, history, is_agent, now, read
 
 logger = logging.getLogger(__name__)
 _tasks = {}
 FAKE_SECONDS = 20
+HEARTBEAT_SECONDS = 5
+MESSAGE_SECONDS = 30
+MAX_LOGGED = 100
+
+
+def card_title(record):
+    """What the card's title box showed before any edit, as usePdfImport.ts fills it."""
+    title = (record.get("repair") or {}).get("title")
+    if title is None:
+        title = (record.get("draft") or {}).get("title")
+    if title is None:
+        title = re.sub(r"\.pdf$", "", record["file"]["name"], flags=re.IGNORECASE)
+    return title[:120].strip()
 
 
 class ImportStartGuard:
@@ -35,6 +56,7 @@ class ImportStartGuard:
         self.song = store.session(record)
         self.quote = quote
         self.title = title
+        self.shown_title = card_title(record)
         self.reservation_id = f"pdf-import-{record['id']}-{record['round']}"
 
     def read(self, transaction):
@@ -95,7 +117,10 @@ class ImportStartGuard:
         transaction.update(self.ref, encoded(patch))
         active = dict(activePdfImportId=self.record["id"])
         transaction.update(self.user, active)
-        transaction.update(self.song, dict(active, history=history(self.record, "repair_started")))
+        song = dict(active, history=history(self.record, "repair_started"))
+        if self.title != self.shown_title:  # the user renamed the Song on the card
+            song.update(title=self.title, titleEdited=True)
+        transaction.update(self.song, song)
 
 
 def reserve(store, record, body):
@@ -117,12 +142,16 @@ def reserve(store, record, body):
     if result.status != "reserved":
         raise RuntimeError("Could not reserve PDF import credits")
     event(
-        guard.record, "repair_started", credits=quote["credits"], budget_usd=quote["budgetUsd"], model="fake"
+        guard.record,
+        "repair_started",
+        credits=quote["credits"],
+        budget_usd=quote["budgetUsd"],
+        model=agent.model_name() if is_agent() else "fake",
     )
     return guard.record
 
 
-def _progress(store, record, stage, fraction, eta):
+def _progress(store, record, stage, fraction, eta, spent=0):
     ref = store.ref(record["id"])
 
     @firestore.transactional
@@ -140,6 +169,7 @@ def _progress(store, record, stage, fraction, eta):
                 "repair.stage": stage,
                 "repair.fraction": fraction,
                 "repair.etaSeconds": eta,
+                "repair.spentUsd": spent,
                 "repair.heartbeatAt": stamp,
             },
         )
@@ -148,30 +178,45 @@ def _progress(store, record, stage, fraction, eta):
     return update(store.db.transaction())
 
 
-def _prepare(store, record, path):
-    draft = store.download(record, "draft.musicxml").decode("utf-8")
-    xml = trim_to_bars(draft, record["chosenBars"])
-    path.write_text(xml, encoding="utf-8")
+def _draft(store, record):
+    return trim_to_bars(store.download(record, "draft.musicxml").decode("utf-8"), record["chosenBars"])
+
+
+def _result(store, record, path, xml: bytes, *, changes=(), doubts=()):
+    path.write_bytes(xml)
     score = full_score_from_musicxml(path)
     return dict(
         bars=len(score.measures),
         parts=[p["name"] for p in score.parts],
         rounds=record["round"],
         charged=record["repair"]["credits"],
-        musicxmlPath=store.put(record, "result.musicxml", xml.encode()),
+        musicxmlPath=store.put(record, "result.musicxml", xml),
         fullScorePath=store.put(record, "full_score.json", score.to_json().encode()),
-        changes=[],
-        doubts=[],
+        changes=list(changes),
+        doubts=list(doubts),
         remaining=[],
-        warnings=[],
     )
+
+
+async def _commit(commit, record, path, result):
+    response = await commit(
+        record["sessionId"],
+        record["uid"],
+        path,
+        # As if the user had uploaded this file: its name titles the Song when the score has no title.
+        f"{Path(record['file']['name']).stem}.musicxml",
+        {"pdf_import_id": record["id"], "full_score_path": result["fullScorePath"]},
+    )
+    result["scoreId"] = response["score_id"]
 
 
 async def run_fake(store, record, commit):
     try:
         with TemporaryDirectory(dir=store.root.parent) as directory:
             path = Path(directory) / "score.xml"
-            result = await asyncio.to_thread(_prepare, store, record, path)
+            result = await asyncio.to_thread(
+                lambda: _result(store, record, path, _draft(store, record).encode("utf-8"))
+            )
             for index in range(FAKE_SECONDS):
                 stage = "working" if index < FAKE_SECONDS * 0.85 else "checking"
                 if not await asyncio.to_thread(
@@ -183,19 +228,219 @@ async def run_fake(store, record, commit):
             if not await asyncio.to_thread(_progress, store, record, "saving", 0.95, 0):
                 await asyncio.to_thread(finish, store, record, "stopped")
                 return
-            response = await commit(
-                record["sessionId"],
-                record["uid"],
-                path,
-                record["repair"]["title"],
-                {"pdf_import_id": record["id"], "full_score_path": result["fullScorePath"]},
-            )
-            result["scoreId"] = response["score_id"]
+            await _commit(commit, record, path, result)
     except Exception as exc:
         logger.error("pdf_import_fake_error type=%s", type(exc).__name__)
         await asyncio.to_thread(finish, store, record, "failed", error="job_failed")
         return
     await asyncio.to_thread(finish, store, record, "done", result=result)
+
+
+# ---- the real agent ----------------------------------------------------------------------
+
+
+def _open_run(store, record, workdir):
+    """Everything the agent needs: the PDF, the draft, the facts to check against, and its sandbox."""
+    pdf = store.download(record, "source.pdf")
+    path = workdir / "score.pdf"
+    path.write_bytes(pdf)
+    line_up = json.loads(store.download(record, "draft_gate.json"))["line_up"]
+    facts = json.loads(store.download(record, "facts_full.json"))
+    if line_up:  # without one, the whole score is chosen: `check_agent` allows nothing else
+        facts = facts_for_bars(facts, line_up, record["chosenBars"])
+    draft = _draft(store, record).encode("utf-8")
+    model = agent.gemini()
+    box = sandbox.open_sandbox(f"{record['id']}-{record['round']}", max_seconds() + 600)
+    try:
+        agent.prepare(box, pdf, draft)
+        return agent.RepairRun(box, model, facts, path, workdir, record["repair"]["budgetUsd"])
+    except BaseException:
+        box.close()
+        raise
+
+
+def _on_thread(work):
+    """Run blocking work for up to an hour. A daemon thread, so that the backend can still shut down."""
+    future = Future()
+
+    def target():
+        try:
+            future.set_result(work())
+        except BaseException as exc:
+            future.set_exception(exc)
+
+    threading.Thread(target=target, name="pdf-repair", daemon=True).start()
+    return asyncio.wrap_future(future)
+
+
+async def _drive(store, record, run):
+    """Wait for the agent, reporting its progress. Raises agent.Stopped when the import has moved on."""
+    budget = record["repair"]["budgetUsd"]
+    expected = expected_seconds(budget)
+    work = _on_thread(run.run)
+    try:
+        while True:
+            fraction = min(0.95, max(run.spent / expected_cost(budget), run.seconds() / expected))
+            eta = max(30, round(expected - run.seconds()))
+            try:
+                live = await asyncio.to_thread(
+                    _progress, store, record, run.stage, round(fraction, 3), eta, round(run.spent, 4)
+                )
+            except Exception as exc:
+                # One missed heartbeat is no reason to throw away a paid run.
+                logger.warning("pdf_import_heartbeat_error type=%s", type(exc).__name__)
+                live = True
+            if not live:
+                await asyncio.to_thread(run.stop)
+                return await work
+            done, _ = await asyncio.wait({work}, timeout=HEARTBEAT_SECONDS)
+            if done:
+                return work.result()
+    finally:
+        if not work.done():
+            # The backend is shutting down, or this failed: end the model call and the sandbox.
+            run.stop()
+
+
+def _keep_log(store, record, workdir):
+    log = workdir / "agent_events.jsonl"
+    if log.exists():
+        store.put(record, f"agent_events_{record['round']}.json", log.read_bytes())
+
+
+def _run_stats(run):
+    if run is None:
+        return {}
+    return dict(
+        spent_usd=round(run.spent, 4),
+        model_calls=run.model_calls,
+        tokens=run.tokens,
+        wrapped_up=run.wrapping,
+    )
+
+
+async def _explain(explain, record, payload):
+    """The chat model's message about how the repair ended, or None. Code never writes it."""
+    for _ in range(2):
+        try:
+            text = await asyncio.wait_for(
+                explain(record["sessionId"], record["uid"], payload), MESSAGE_SECONDS
+            )
+        except Exception as exc:
+            logger.warning("pdf_import_message_error type=%s", type(exc).__name__)
+            continue
+        if text:
+            return dict(id=uuid4().hex, role="assistant", content=text, timestamp=now().isoformat())
+    return None
+
+
+def _round_payload(record, outcome):
+    repair = record["repair"]
+    return dict(
+        type="pdf_import_round_ended",
+        ran_out_of=outcome.reason,
+        fixed_something=outcome.fixed,
+        credits_charged=repair["credits"] if outcome.fixed else 0,
+        changes=outcome.changes[:40] if outcome.fixed else [],
+        doubts=outcome.doubts[:20] if outcome.fixed else [],
+        still_to_do=outcome.remaining[:40],
+        can_download_unfinished_score=outcome.fixed,
+        score_added_to_song=False,
+        can_carry_on=False,
+    )
+
+
+def _result_payload(result):
+    return dict(
+        type="pdf_import_result",
+        credits_charged=result["charged"],
+        score_added_to_song=True,
+        **{k: result[k][:40] if isinstance(result[k], list) else result[k]
+           for k in ("bars", "parts", "changes", "doubts")},
+    )
+
+
+def _check_log(validation):
+    """The final check's findings, saved with the job for our own study and shown to nobody.
+
+    The import's document holds at most 1 MiB, so long lists are cut there: `counts` has the real
+    numbers, and the round's agent_events file has every line.
+    """
+    if validation is None:
+        return None
+    levels = {level: getattr(validation, level) for level in ("p0", "p1", "p2")}
+    return dict(
+        counts={level: len(problems) for level, problems in levels.items()},
+        **{level: [asdict(p) for p in problems[:MAX_LOGGED]] for level, problems in levels.items()},
+    )
+
+
+async def run_agent(store, record, commit, explain):
+    run = None
+    try:
+        with TemporaryDirectory(dir=store.root.parent) as directory:
+            workdir = Path(directory)
+            opened = asyncio.ensure_future(asyncio.to_thread(_open_run, store, record, workdir))
+            try:
+                run = await asyncio.shield(opened)
+            except asyncio.CancelledError:
+                (await opened).sandbox.close()
+                raise
+            try:
+                outcome = await _drive(store, record, run)
+            finally:
+                await asyncio.to_thread(run.sandbox.close)
+                await asyncio.to_thread(_keep_log, store, record, workdir)
+                event(record, "agent_ended", **_run_stats(run))  # also when the user stopped it
+            stats = _run_stats(run)
+            # From here on, Stop is too late.
+            if not await asyncio.to_thread(_progress, store, record, "saving", 0.95, 0, stats["spent_usd"]):
+                raise agent.Stopped
+            if outcome.passed:
+                path = workdir / "score.xml"
+                result = await asyncio.to_thread(
+                    lambda: _result(
+                        store, record, path, outcome.file,
+                        changes=outcome.changes, doubts=outcome.doubts,
+                    )
+                )
+                await _commit(commit, record, path, result)
+            elif outcome.fixed:
+                await asyncio.to_thread(store.put, record, "score_so_far.musicxml", outcome.file)
+    except agent.Stopped:
+        await asyncio.to_thread(lambda: finish(store, record, "stopped", stats=_run_stats(run)))
+        return
+    except Exception as exc:
+        # The message can hold the score's text; the log keeps the type, and Docker's own reason.
+        reason = str(exc) if isinstance(exc, sandbox.SandboxError) else ""
+        logger.error("pdf_import_agent_error type=%s %s", type(exc).__name__, reason)
+        payload = dict(type="pdf_import_failed", code="job_failed", credits_charged=0, score_added_to_song=False)
+        message = await _explain(explain, record, payload)
+        await asyncio.to_thread(
+            lambda: finish(store, record, "failed", error="job_failed", message=message, stats=_run_stats(run))
+        )
+        return
+    check = _check_log(outcome.validation)
+    if outcome.passed:
+        message = await _explain(explain, record, _result_payload(result))
+        await asyncio.to_thread(
+            lambda: finish(store, record, "done", result=result, message=message, stats=stats, check=check)
+        )
+        return
+    message = await _explain(explain, record, _round_payload(record, outcome))
+    await asyncio.to_thread(
+        lambda: end_round(
+            store, record, fixed=outcome.fixed, reason=outcome.reason,
+            remaining=outcome.remaining, message=message, stats=stats, check=check,
+        )
+    )
+
+
+def _check_bars(record, quote):
+    """The agent's prompt has no wording yet for a part of the score, so real repairs need all of it."""
+    ranges = quote.get("barRanges") if quote else None
+    if ranges and sum(last - first + 1 for first, last in ranges) != record["barCount"]:
+        raise ImportErrorCode(400, "whole_score_only")
 
 
 def _finished(task):
@@ -204,19 +449,26 @@ def _finished(task):
         logger.error("pdf_import_completion_error type=%s", type(task.exception()).__name__)
 
 
-async def start(store, record, body, commit):
+async def start(store, record, body, commit, explain):
+    if is_agent():
+        _check_bars(record, await asyncio.to_thread(store.quote, body.get("quoteId")))
     running = await asyncio.to_thread(reserve, store, record, body)
     try:
-        if (
-            os.getenv("PDF_IMPORT_JOB_TRANSPORT", "inline") != "inline"
-            or os.getenv("PDF_IMPORT_REPAIR_MODE", "fake") != "fake"
-        ):
-            raise ValueError("Only inline fake repair is available until B2")
-        task = asyncio.create_task(run_fake(store, running, commit), name=record["id"])
+        if os.getenv("PDF_IMPORT_JOB_TRANSPORT", "inline") != "inline":
+            raise ValueError("only the inline transport is built")
+        if is_agent():
+            agent.api_key()
+            await asyncio.to_thread(sandbox.check_ready)
+            work = run_agent(store, running, commit, explain)
+        elif os.getenv("PDF_IMPORT_REPAIR_MODE", "fake") == "fake":
+            work = run_fake(store, running, commit)
+        else:
+            raise ValueError("PDF_IMPORT_REPAIR_MODE must be fake or agent")
+        task = asyncio.create_task(work, name=record["id"])
         _tasks[record["id"]] = task
         task.add_done_callback(_finished)
-    except Exception:
-        logger.error("pdf_import_start_error only inline fake transport is built until B2")
+    except Exception as exc:
+        logger.error("pdf_import_start_error %s", exc)
         return await asyncio.to_thread(finish, store, running, "failed", error="job_start_failed")
     return running
 

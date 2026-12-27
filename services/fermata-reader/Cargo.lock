@@ -154,7 +154,7 @@ checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
 name = "fermata-reader"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "axum",
  "fm-vector",
@@ -267,8 +267,6 @@ dependencies = [
 [[package]]
 name = "hayro-font"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ac7f0c78172573e9bd6eeb17f62c63f4d378b2a2d127c3ee9c2c7cc6fbdf78b"
 dependencies = [
  "bitflags",
  "hayro-cmap",

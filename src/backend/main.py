@@ -2806,7 +2806,7 @@ def create_app() -> FastAPI:
 
     from src.backend.pdf_import.api import register
     register(app, _get_user_context_or_401, _require_active_credits, _get_session_or_404,
-             _stop_song_work, commit_score_file)
+             _stop_song_work, commit_score_file, app.state.orchestrator.explain_pdf_import)
     return app
 
 

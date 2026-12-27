@@ -22,4 +22,5 @@ class Validation:
 
     @property
     def passed(self) -> bool:
-        return not (self.p0 or self.p1)
+        """Only P0 fails a file. P1 can be a false alarm, so the agent's judgement stands (Alan, 2026-12-25)."""
+        return not self.p0

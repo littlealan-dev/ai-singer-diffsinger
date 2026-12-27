@@ -533,21 +533,6 @@ fn capella_glyph(byte: u8) -> Option<Sym> {
     }
 }
 
-/// The SMuFL glyph of a byte of a Type 1 music font's glyphs, which are grouped by their size
-/// for want of the font's name: Sibelius's music font and Opus Special beside it at one size are
-/// one group. What the music font has not, Opus Special's dots (told from Finale's glyphs at
-/// those bytes by their height, `high` ems) and small noteheads are.
-pub fn merged_glyph(family: Family, byte: u8, high: f64) -> Option<Sym> {
-    let tall = high > 0.4;
-    let opus = matches!(family, Family::Opus | Family::Either);
-    let dot = matches!(byte, 0xAA | 0x99 | 0x00 | 0x24) && high < 0.15;
-    let small_head = matches!(byte, 0x65 | 0x66 | 0x45 | 0x46) && high < 0.3;
-    if opus && (dot || small_head) {
-        return special_glyph(byte, tall);
-    }
-    main_glyph(family, byte, tall)
-}
-
 /// The SMuFL glyph of a byte of Opus Special: grace noteheads and flags, dots, the brace.
 pub fn special_glyph(byte: u8, tall: bool) -> Option<Sym> {
     match byte {
@@ -630,27 +615,6 @@ mod tests {
         assert_eq!(g(Family::Maestro, 0x56), Some(0xE052));
         // and its flat in parentheses
         assert_eq!(g(Family::Maestro, 0x41), Some(0xE260));
-    }
-
-    #[test]
-    fn a_type_1_group_holds_the_music_font_and_its_companion() {
-        // Opus Special's dot (a tenth of an em high) among the music font's glyphs
-        let dot = merged_glyph(Family::Either, 0xAA, 0.09).unwrap();
-        assert_eq!(dot.code, DOT_BY_PLACE);
-        // Finale's italic 2 at that byte is no dot
-        assert!(merged_glyph(Family::Either, 0xAA, 0.3).is_none());
-        // a small notehead at F, where Finale has its mezzo forte
-        assert_eq!(merged_glyph(Family::Either, 0x46, 0.2).unwrap().scale, 0.6);
-        assert_eq!(
-            merged_glyph(Family::Either, 0x46, 0.6).unwrap().code,
-            0xE52D
-        );
-        // the music font's own glyphs as ever
-        assert_eq!(
-            merged_glyph(Family::Either, 0xCF, 0.26).unwrap().code,
-            0xE0A4
-        );
-        assert!(merged_glyph(Family::Doremi, 0xAA, 0.09).is_none());
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// SIG-246 prototype: draw a MusicXML file with OSMD as the app lays out a score's pages (UI spec §5.5), and keep
+// SIG-246: draw a MusicXML file with OSMD as the app lays out a score's pages (UI spec §5.5), and keep
 // each page. A4 pages, at the zoom the share page fits to the score (fitPageZoom: the largest zoom at which a
 // typical line holds 3 bars). The bars per line, the lines per page and the number of pages are OSMD's, not the
 // PDF's (Alan, 2026-12-20): the page picker shows these pages, however many there are.
@@ -15,6 +15,7 @@ export type SheetRect = Rect & { sheet: number }; // the A4 page it sits on, fro
 // 6 px down, in those coordinates. firstBar, lastBar: the bars on this page, in score order from 1.
 export type Sheet = {
   svg: string; width: number; height: number; padX: number; padY: number; firstBar: number; lastBar: number;
+  firstLabel: string; lastLabel: string; // the same bars' printed numbers
 };
 
 export type ScoreDrawing = {
@@ -26,23 +27,46 @@ export type ScoreDrawing = {
 };
 
 export async function drawScore(xml: string): Promise<ScoreDrawing> {
-  const { OpenSheetMusicDisplay } = await import("opensheetmusicdisplay");
+  const { OpenSheetMusicDisplay, FillEmptyMeasuresWithWholeRests } = await import("opensheetmusicdisplay");
   const host = document.createElement("div");
   host.style.cssText = `position:absolute;left:-20000px;top:0;width:${DRAW_WIDTH}px;visibility:hidden;`;
-  document.body.appendChild(host);
-  try {
-    // The same options as the app's page view (MainApp, PageScoreRenderer).
+  const load = async (fillEmptyMeasuresWithWholeRest: number) => {
     const osmd = new OpenSheetMusicDisplay(host, {
       autoResize: false,
       backend: "svg",
       drawTitle: true,
       pageFormat: "A4_P",
       renderSingleHorizontalStaffline: false,
+      fillEmptyMeasuresWithWholeRest,
     });
     await osmd.load(xml);
+    return osmd;
+  };
+  const render = (osmd: InstanceType<typeof OpenSheetMusicDisplay>) => {
     const zoom = fitPageZoom(osmd, xml, DRAW_WIDTH);
     applyPageLayoutZoom(osmd, zoom, SHARE_MIN_ZOOM);
     osmd.render();
+    return zoom;
+  };
+
+  document.body.appendChild(host);
+  try {
+    let osmd = await load(FillEmptyMeasuresWithWholeRests.No);
+    let zoom: number;
+    try {
+      zoom = render(osmd);
+    } catch (error) {
+      // A lyric dash spanning systems needs the next line's first staff entry.
+      // Forward-only measures lack that anchor. Invisible rests can change page
+      // breaks, so retry layout just once, on a fresh drawing of the same XML.
+      if (!(error instanceof TypeError) ||
+          !osmd.GraphicSheet.MeasureList.some((row) => row.some((m) => m?.staffEntries.length === 0))) {
+        throw error;
+      }
+      host.replaceChildren();
+      osmd = await load(FillEmptyMeasuresWithWholeRests.YesInvisible);
+      zoom = render(osmd);
+    }
     return snapshot(osmd, host, zoom);
   } finally {
     host.remove();
@@ -59,6 +83,7 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
   const systemOf: Record<number, number> = {};
   const systems: unknown[] = [];
   const barRange = musicPages.map(() => [Infinity, 0]);
+  const labels: Record<number, string> = {};
   let top = Infinity;
   let left = Infinity;
   let right = 0;
@@ -66,17 +91,26 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
     row.forEach((gm: any, s: number) => { // eslint-disable-line @typescript-eslint/no-explicit-any
       if (!gm?.PositionAndShape || !gm.parentSourceMeasure) return;
       const bar = gm.parentSourceMeasure.measureListIndex + 1;
+      // Bars where every part rests are drawn as one sign with their number over it, and only the first of them has
+      // a measure here. Each counts, and each gets its share of the sign, so a circle lands on its own bar.
+      const count = (gm.parentSourceMeasure.isReducedToMultiRest && gm.parentSourceMeasure.multipleRestMeasures) || 1;
       const pos = gm.PositionAndShape.AbsolutePosition; // within its own page
       const size = gm.PositionAndShape.Size;
       const sheet = Math.max(0, musicPages.indexOf(gm.ParentMusicSystem?.Parent));
       // the box's height follows the bar's content; the staff itself is its staff line's height, from the top line
       const staffHeight = gm.ParentStaffLine?.StaffHeight ?? 4;
       const r = { sheet, x: pos.x * unit, y: pos.y * unit, w: size.width * unit, h: staffHeight * unit };
-      cells[`${bar}:${s + 1}`] = r;
+      const before = count > 1 ? (gm.beginInstructionsWidth ?? 0) * unit : 0; // a clef or key before the sign
+      const after = count > 1 ? (gm.endInstructionsWidth ?? 0) * unit : 0;
+      const w = (r.w - before - after) / count;
       let k = systems.indexOf(gm.ParentMusicSystem);
       if (k < 0) k = systems.push(gm.ParentMusicSystem) - 1;
-      systemOf[bar] = k;
-      barRange[sheet] = [Math.min(barRange[sheet][0], bar), Math.max(barRange[sheet][1], bar)];
+      for (let i = 0; i < count; i++) {
+        cells[`${bar + i}:${s + 1}`] = { ...r, x: r.x + before + i * w, w };
+        labels[bar + i] = String(osmd.Sheet.SourceMeasures[bar - 1 + i]?.getPrintedMeasureNumber?.() ?? bar + i);
+        systemOf[bar + i] = k;
+      }
+      barRange[sheet] = [Math.min(barRange[sheet][0], bar), Math.max(barRange[sheet][1], bar + count - 1)];
       if (sheet === 0) top = Math.min(top, r.y);
       left = Math.min(left, r.x);
       right = Math.max(right, r.x + r.w);
@@ -95,7 +129,10 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
     svgEl.removeAttribute("style");
     const perPx = width / pxWidth;
     const [firstBar, lastBar] = barRange[k] ?? [0, 0];
-    return { svg: svgEl.outerHTML, width, height, padX: 8 * perPx, padY: 6 * perPx, firstBar, lastBar };
+    return {
+      svg: svgEl.outerHTML, width, height, padX: 8 * perPx, padY: 6 * perPx, firstBar, lastBar,
+      firstLabel: labels[firstBar] ?? "", lastLabel: labels[lastBar] ?? "",
+    };
   });
   const titleArea = Number.isFinite(top)
     ? { sheet: 0, x: left, y: 8, w: right - left, h: Math.max(20, top - 3 * unit - 8) }
@@ -103,24 +140,46 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
   return { sheets, zoom, cells, systemOf, titleArea };
 }
 
-// One rect per system the circle's bars sit on, padded 8 px left and right, 6 px above and below (UI spec §5.4),
-// in % of its page. A circle with no bar goes round the title area.
-export function circleRects(d: ScoreDrawing, bars: number[], staves: number[]): SheetRect[] {
+// Only adjacent staff-bars may share an ellipse. A missing opening bar
+// sits at the left edge of its anchor, other insertions at the right.
+export function circleRects(d: ScoreDrawing, bars: number[], staves: number[], beforeBar = false): SheetRect[] {
   const px: SheetRect[] = [];
   if (!bars.length) {
     if (d.titleArea) px.push(d.titleArea);
+  } else if (!staves.length) {
+    const all = Object.keys(d.cells).filter((key) => key.startsWith(`${bars[0]}:`)).map((key) => d.cells[key]);
+    if (all.length) {
+      const box = all.reduce<Rect>(union, all[0]);
+      const w = Math.min(20, box.w);
+      const edge = beforeBar ? box.x : box.x + box.w;
+      px.push({ ...box, sheet: all[0].sheet, x: edge - w / 2, w });
+    }
   } else {
-    const bySystem = new Map<number, SheetRect>();
-    for (const b of bars) {
-      for (const s of staves) {
-        const c = d.cells[`${b}:${s}`];
-        if (!c) continue;
-        const k = d.systemOf[b];
-        const r = bySystem.get(k);
-        bySystem.set(k, r ? { ...union(r, c), sheet: c.sheet } : c);
+    const ordered = [...new Set(bars)].sort((a, b) => a - b);
+    const previous = new Map<string, { staff: number; index: number }>();
+    for (const staff of [...new Set(staves)].sort((a, b) => a - b)) {
+      // A hidden cell, a skipped bar or a system break ends the run.
+      for (let i = 0; i < ordered.length;) {
+        const first = ordered[i++];
+        const cell = d.cells[`${first}:${staff}`];
+        if (!cell) continue;
+        let box: Rect = cell;
+        let last = first;
+        while (i < ordered.length && ordered[i] === last + 1 && d.systemOf[ordered[i]] === d.systemOf[first]) {
+          const next = d.cells[`${ordered[i]}:${staff}`];
+          if (!next || next.sheet !== cell.sheet) break;
+          box = union(box, next);
+          last = ordered[i++];
+        }
+        // A whole-system question still gets one ellipse when every row
+        // covers the same bars. Never span an intervening unmarked staff.
+        const key = `${cell.sheet}:${first}:${last}`;
+        const above = previous.get(key);
+        const index = above && above.staff === staff - 1 ? above.index : px.length;
+        px[index] = { ...(px[index] ? union(px[index], box) : box), sheet: cell.sheet };
+        previous.set(key, { staff, index });
       }
     }
-    px.push(...bySystem.values());
   }
   return px.map((r) => {
     const { width, height, padX, padY } = d.sheets[r.sheet] ?? d.sheets[0];

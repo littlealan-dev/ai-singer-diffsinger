@@ -8,9 +8,15 @@ of both pages can be compared.
 - svg_facts(svgs): {"pages": [...], "systems": [...]} with glyphs, vlines, curves, beams,
   diagonals and staves; each glyph also carries its staff (system-local index) when the
   renderer drew it inside a staff, and every system its measures' x ranges.
+- pages(svgs): the same drawing cut into page-shaped SVGs, for the picture the agent looks at.
+
+The sandbox image has a copy of this file (docker/pdf-import-sandbox/picture.py uses it), so it
+imports nothing else of ours. After a change here, build that image again.
 """
 
 import re
+from fractions import Fraction
+from pathlib import Path
 
 from lxml import etree
 
@@ -22,6 +28,54 @@ AUG_DOT = 0xE1E7
 ELISION = 0xE551
 
 
+def _meter_quarters(time):
+    """Length in quarters, including additive meters. An unmetered bar has no fixed length."""
+    beats = time.findall("beats")
+    units = time.findall("beat-type")
+    if not beats or len(beats) != len(units):
+        return None
+    try:
+        return sum(
+            Fraction(4 * sum(map(int, count.text.split("+"))), int(unit.text))
+            for count, unit in zip(beats, units, strict=True)
+        )
+    except (AttributeError, ValueError, TypeError, ZeroDivisionError):
+        return None
+
+
+def measure_rest_lengths(part):
+    """Yield marked rests and their verified length in quarters, or None for an uncertain length."""
+    divisions = 1
+    meters = {}
+    for measure in part.findall("measure"):
+        for el in measure:
+            if el.tag == "attributes":
+                divisions = Fraction(el.findtext("divisions") or divisions)
+                for time in el.findall("time"):
+                    staff = time.get("number")
+                    if staff is None:
+                        meters.clear()
+                    meters[staff] = _meter_quarters(time)
+            elif el.tag == "note" and el.find('rest[@measure="yes"]') is not None:
+                length = meters.get(el.findtext("staff") or "1", meters.get(None))
+                full = length and Fraction(el.findtext("duration") or 0) == divisions * length
+                yield el, length if full else None
+
+
+def _normalize_measure_rests(part):
+    for note, length in measure_rest_lengths(part):
+        written = note.find("type")
+        if written is None:
+            continue
+        if length is not None:
+            note.remove(written)
+            for dot in note.findall("dot"):
+                note.remove(dot)
+        else:
+            # Keep a short or uncertain rest visible at its written length.
+            del note.find("rest").attrib["measure"]
+
+
 def _breaks(xml_path, starts):
     tree = etree.parse(xml_path)
     root = tree.getroot()
@@ -29,22 +83,25 @@ def _breaks(xml_path, starts):
         for a in ("new-system", "new-page"):
             if a in pr.attrib:
                 del pr.attrib[a]
+    # E4 counts logical measures. Expand multirests only in the engraving copy,
+    # retaining every written measure and other measure-style instructions.
+    for rest in root.findall(".//measure-style/multiple-rest"):
+        style = rest.getparent()
+        style.remove(rest)
+        if not len(style):
+            style.getparent().remove(style)
     for st in list(
         root.iter("stem")
     ):  # house style: the engraver chooses stem directions (two voices: up and down)
         if st.text in ("up", "down"):
             st.getparent().remove(st)
-    for r in root.iter(
-        "rest"
-    ):  # a full-bar rest drawn as the rest its type names (the renderer would choose)
-        if r.get("measure") == "yes" and r.getparent().find("type") is not None:
-            del r.attrib["measure"]
     for a in root.iter("accidental"):  # house style: an editorial accidental in brackets beside its note
         if a.get("editorial") == "yes":
             del a.attrib["editorial"]
             a.set("parentheses", "yes")
     # house style: a clef, key or time that restates the one in force isn't printed
     for part in root.findall("part"):
+        _normalize_measure_rests(part)
         now = {}
         for m in part.findall("measure"):
             for at in m.findall("attributes"):
@@ -86,11 +143,16 @@ def _breaks(xml_path, starts):
 def render(xml_path, system_starts=None, page_height=60000):
     import verovio
 
+    # Importing it sets its resource path on that thread only, and another thread may have been first.
+    verovio.setDefaultResourcePath(str(Path(verovio.__file__).resolve().parent / "data"))
     verovio.enableLog(verovio.LOG_OFF)
     tk = verovio.toolkit()
     tk.setOptions(
         {
-            "breaks": "encoded" if system_starts is not None else "auto",
+            # one line: with no break to follow, "encoded" would wrap it where the renderer likes
+            "breaks": "auto" if system_starts is None else "encoded" if any(system_starts) else "none",
+            # Keep the original score staff numbers when silent staves disappear.
+            "svgAdditionalAttribute": ["staff@n"],
             "pageWidth": 2400,
             "pageHeight": page_height,
             "adjustPageHeight": True,
@@ -102,6 +164,41 @@ def render(xml_path, system_starts=None, page_height=60000):
     if not tk.loadData(_breaks(xml_path, system_starts)):
         raise ValueError("the renderer could not read the file")
     return [tk.renderToSVG(p) for p in range(1, tk.getPageCount() + 1)]
+
+
+def pages(svgs):
+    """The engraving on page-shaped pages, for the agent's picture: each long page is cut between lines of music."""
+    facts = svg_facts(svgs)
+    parts = []
+    for pno, svg in enumerate(svgs, 1):
+        outer_w = float(re.search(r'width="([\d.]+)px"', svg).group(1))
+        vb = re.search(r'class="definition-scale"[^>]*viewBox="0 0 ([\d.]+) ([\d.]+)"', svg)
+        width, height = float(vb.group(1)), float(vb.group(2))
+        tops = [
+            (st["staves"][0]["lines"][0] / SCALE, st["staves"][-1]["lines"][4] / SCALE)
+            for st in facts["systems"]
+            if st["page"] == pno
+        ]
+        cuts = [0.0] + [(tops[i][1] + tops[i + 1][0]) / 2 for i in range(len(tops) - 1)] + [height]
+        page_h = width * 1.414
+        start = 0
+        while start < len(cuts) - 1:
+            end = start + 1
+            while end < len(cuts) - 1 and cuts[end + 1] - cuts[start] <= page_h:
+                end += 1
+            y0, h = cuts[start], cuts[end] - cuts[start]
+            part = re.sub(
+                r'(class="definition-scale"[^>]*viewBox=")0 0 [\d.]+ [\d.]+"',
+                rf'\g<1>0 {y0} {width} {h}"',
+                svg,
+                count=1,
+            )
+            part = re.sub(
+                r'(<svg[^>]*?)height="[\d.]+px"', rf'\g<1>height="{h * outer_w / width}px"', part, count=1
+            )
+            parts.append(part)
+            start = end
+    return parts
 
 
 def _classes(el):
@@ -128,6 +225,7 @@ def svg_facts(svgs):
             if "system" not in _classes(sysg):
                 continue
             staff_lines = {}  # staff order in the measure -> (lines, left, right)
+            staff_numbers = {}
             measures = []
             for meas in sysg.iter(SVG + "g"):
                 if "measure" not in _classes(meas):
@@ -143,6 +241,8 @@ def svg_facts(svgs):
                     ys = [p[1] for p in pts]
                     x0, x1 = min(p[0] for p in pts), max(p[2] for p in pts)
                     mx0, mx1 = min(mx0, x0), max(mx1, x1)
+                    number = stg.get("data-n", "")
+                    staff_numbers[k] = int(number) - 1 if number.isdecimal() else None
                     old = staff_lines.get(k)
                     staff_lines[k] = (ys, min(x0, old[1]) if old else x0, max(x1, old[2]) if old else x1)
                     ys_all.append(ys)
@@ -178,7 +278,14 @@ def svg_facts(svgs):
                 ys, x0, x1 = staff_lines[k]
                 st.append({"lines": [y * SCALE for y in ys], "left": x0 * SCALE, "right": x1 * SCALE})
             if st:
-                systems.append({"page": pno, "staves": st, "measures": measures})
+                systems.append(
+                    dict(
+                        page=pno,
+                        staves=st,
+                        measures=measures,
+                        staff_ids=[staff_numbers[k] for k in sorted(staff_lines)],
+                    )
+                )
         pages.append(
             {
                 "page": pno,

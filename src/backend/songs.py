@@ -53,30 +53,23 @@ def song_fields_at_upload(
     session: Dict[str, Any], summary: Any, file_name: Optional[str], now: Any, *,
     score_info: Optional[Dict[str, str]] = None, producer: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Session updates for an upload: a first upload makes the session a Song.
+    """Session updates for a new score, uploaded or repaired from a PDF.
 
-    Song info is filled from the score at the first upload, with the producer's name.
-    A later upload refills only the score's fields the owner hasn't edited.
+    One rule for the title and all of Song info: what the owner edited stays, the rest is
+    filled again, from the score and with the producer's name. A first upload makes the
+    session a Song.
     """
-    from_score = {key: str((score_info or {}).get(key) or "")[:SONG_INFO_LIMITS[key]]
-                  for key in SCORE_INFO_FIELDS}
-    if not session.get("songCreatedAt"):
-        return {
-            "songCreatedAt": now, "songListed": True, "deletedAt": None,
-            "titleEdited": False, "title": song_title_from(summary, file_name),
-            "songInfo": {
-                **from_score,
-                "producer": str(producer or "").strip()[:SONG_INFO_LIMITS["producer"]],
-                "description": "", "license": DEFAULT_LICENSE, "edited": [],
-            },
-        }
     fields: Dict[str, Any] = {}
+    if not session.get("songCreatedAt"):
+        session = {}
+        fields = {"songCreatedAt": now, "songListed": True, "deletedAt": None, "titleEdited": False}
     if not session.get("titleEdited"):
         fields["title"] = song_title_from(summary, file_name)
-    info = dict(session.get("songInfo") or {})
-    edited = set(info.get("edited") or [])
-    info.update({key: value for key, value in from_score.items() if key not in edited})
-    fields["songInfo"] = stored_song_info(info)
+    info = stored_song_info(session.get("songInfo"))
+    fresh = {**{key: (score_info or {}).get(key) for key in SCORE_INFO_FIELDS}, "producer": producer}
+    info.update({key: str(value or "").strip()[:SONG_INFO_LIMITS[key]]
+                 for key, value in fresh.items() if key not in info["edited"]})
+    fields["songInfo"] = info
     return fields
 
 

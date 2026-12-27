@@ -317,7 +317,7 @@ pub fn read_pages(bytes: &[u8]) -> Result<Vec<Page>, String> {
 
 /// A glyph as drawn, before its font is known for a music font or one of words.
 struct Drawn {
-    /// The font's key (`TYPE1` and the size, or `TYPE3`, where the PDF library has none).
+    /// The font's key: its content's, or `TYPE3`.
     font: u128,
     code: u32,
     chars: Vec<char>,
@@ -425,15 +425,8 @@ fn shape_roles(by_font: &BTreeMap<u128, Vec<&Drawn>>, out: &mut Fonts) {
 /// What stands for the Unicode of a glyph that has none.
 const NO_UNICODE: char = '\0';
 
-/// The fonts with no key of their own: a Type 3 font's glyphs, and (plus four times the size) a
-/// Type 1 font's.
+/// The key of a Type 3 font's glyphs, which have none of their own.
 const TYPE3: u128 = 1;
-const TYPE1: u128 = 1 << 16;
-
-/// Whether a font's key is a Type 1 font's size, not a font's own key.
-fn is_type1(key: u128) -> bool {
-    (TYPE1..2 * TYPE1).contains(&key)
-}
 
 /// A font's part and how its glyphs name their bytes.
 type Fonts = HashMap<u128, (Role, Decoding)>;
@@ -515,7 +508,13 @@ fn font_roles<'d>(devs: impl Iterator<Item = &'d Collect> + Clone) -> Fonts {
             .map(|&d| (d, heads_of(gs, d, legacy::is_capella_head)))
             .max_by_key(|&(_, n)| n)
             .filter(|&(_, c)| named.is_none() && c > 2 * n);
-        if let Some((d, c)) = capella {
+        // nor one that sets more of NoteWorthy's (a printer driver renames the font it embeds)
+        let noteworthy = legacy::DECODINGS
+            .iter()
+            .map(|&d| (d, heads_of(gs, d, legacy::is_noteworthy_head)))
+            .max_by_key(|&(_, n)| n)
+            .filter(|&(_, c)| named.is_none() && capella.is_none() && c > 2 * n);
+        if let Some((d, c)) = capella.or(noteworthy) {
             (best, n) = (d, c);
         }
         let family = match named {
@@ -530,6 +529,8 @@ fn font_roles<'d>(devs: impl Iterator<Item = &'d Collect> + Clone) -> Fonts {
                 });
                 if capella.is_some() {
                     Family::Capella
+                } else if noteworthy.is_some() {
+                    Family::NoteWorthy
                 } else if doremi {
                     Family::Doremi
                 } else {
@@ -1091,7 +1092,6 @@ impl Collect {
             let tall = g.high > 0.4;
             let sym = match role {
                 Role::MScore(f, _) => mscore::glyph(f, c as u32),
-                Role::Main(f) if is_type1(g.font) => legacy::merged_glyph(f, byte, g.high),
                 Role::Main(f) => legacy::main_glyph(f, byte, tall),
                 Role::Special => legacy::special_glyph(byte, tall),
                 Role::Marks => legacy::marks_glyph(byte, tall),
@@ -1696,16 +1696,14 @@ impl<'a> Device<'a> for Collect {
                     if !self.named.is_empty() {
                         named = self.named.get(&og.identifier().cache_key()).copied();
                     }
-                    // (a Type 1 font has no key to be had: its glyphs of one size stand for one
-                    // font, which a music font's are)
-                    let font = og
-                        .font_data()
-                        .map_or(TYPE1 + (size * 4.0).round() as u128, |d| {
-                            self.font_names
-                                .entry(d.cache_key)
-                                .or_insert_with(|| d.postscript_name.unwrap_or_default());
-                            d.cache_key
-                        });
+                    // (a Type 1 font has no data to be had, so no name, but is known by its
+                    // content as any other: two fonts of one size are two)
+                    let font = og.font_key();
+                    if let Some(d) = og.font_data() {
+                        self.font_names
+                            .entry(font)
+                            .or_insert_with(|| d.postscript_name.unwrap_or_default());
+                    }
                     let outline = og.outline();
                     sig = signature(&outline);
                     (
@@ -2017,6 +2015,75 @@ mod tests {
         assert_eq!((c.ya, c.yb), (20.0, 20.0));
         assert!(!c.over());
         assert!(c.level(1.0));
+    }
+
+    /// The part of one font that sets `heads` of a notehead character and `letters` of a tall one.
+    fn role_of(name: Option<&str>, head: char, heads: usize, letters: usize) -> Option<Role> {
+        const KEY: u128 = 1 << 40;
+        let glyph = |c: char, high: f64| Drawn {
+            font: KEY,
+            code: 1,
+            chars: vec![c],
+            x0: 0.0,
+            x1_ink: 1.0,
+            x1_adv: None,
+            y: 0.0,
+            size: 1.0,
+            run: 0,
+            high,
+            sig: 0,
+            named: None,
+        };
+        let mut d = Collect::default();
+        d.drawn.extend((0..heads).map(|_| glyph(head, 0.2)));
+        d.drawn.extend((0..letters).map(|_| glyph('k', 0.7)));
+        if let Some(n) = name {
+            d.font_names.insert(KEY, n.to_string());
+        }
+        font_roles(std::iter::once(&d)).get(&KEY).map(|r| r.0)
+    }
+
+    #[test]
+    fn two_type_1_fonts_of_one_size_are_two_fonts() {
+        // the same letter 20 large in two of the PDF standard's Type 1 fonts
+        let objects = [
+            "<</Type/Catalog/Pages 2 0 R>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R\
+             /Resources<</Font<</A 5 0 R/B 6 0 R>>>>>>",
+            "<</Length 56>>stream\n\
+             BT /A 20 Tf 20 100 Td (H) Tj /B 20 Tf 40 0 Td (H) Tj ET \nendstream",
+            "<</Type/Font/Subtype/Type1/BaseFont/Times-Roman>>",
+            "<</Type/Font/Subtype/Type1/BaseFont/Courier>>",
+        ];
+        let mut pdf = "%PDF-1.4\n".to_string();
+        let mut table = "0000000000 65535 f \n".to_string();
+        for (i, o) in objects.iter().enumerate() {
+            table += &format!("{:010} 00000 n \n", pdf.len());
+            pdf += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+        }
+        let at = pdf.len();
+        pdf += &format!("xref\n0 7\n{table}trailer<</Size 7/Root 1 0 R>>\nstartxref\n{at}\n%%EOF");
+        let taken = fonts_as_taken(pdf.as_bytes()).unwrap();
+        let fonts: BTreeSet<&str> = taken.lines().filter_map(|l| l.split('\t').next()).collect();
+        assert_eq!(fonts.len(), 2, "{taken}");
+    }
+
+    #[test]
+    fn a_noteworthy_font_with_no_name_is_known_by_its_noteheads() {
+        let noteworthy = Some(Role::Main(Family::NoteWorthy));
+        assert_eq!(role_of(None, 'k', 8, 0), noteworthy);
+        assert_eq!(role_of(Some("TTC9o00"), 'k', 8, 56), noteworthy);
+        // too few noteheads, or too few among its glyphs
+        assert_eq!(role_of(None, 'k', 7, 0), None);
+        assert_eq!(role_of(None, 'k', 8, 57), None);
+        // the letters of a font of words stand too high for noteheads
+        assert_eq!(role_of(None, 'k', 0, 100), None);
+        // Sonata's black notehead, with no name and with one
+        assert_eq!(role_of(None, '\u{f0cf}', 8, 0), Some(Role::Main(Family::Either)));
+        assert_eq!(role_of(Some("Maestro"), '\u{f0cf}', 8, 0), Some(Role::Main(Family::Maestro)));
+        // capella's
+        assert_eq!(role_of(None, '\u{f0e5}', 8, 0), Some(Role::Main(Family::Capella)));
     }
 
     #[test]
@@ -2438,7 +2505,7 @@ mod tests {
     }
 
     fn named(code: u32, x0: f64, y: f64, size: f64) -> Drawn {
-        let mut g = drawn(TYPE1 + 80, 0, 0.26);
+        let mut g = drawn(80, 0, 0.26);
         (g.x0, g.x1_ink, g.y, g.size) = (x0, x0 + 0.33 * size, y, size);
         g.named = Some(Some(legacy::Sym {
             code,
@@ -2450,7 +2517,7 @@ mod tests {
     }
 
     fn letter(ch: char, x0: f64, base: f64, size: f64) -> Drawn {
-        let mut g = drawn(TYPE1 + 44, 0, 0.5);
+        let mut g = drawn(44, 0, 0.5);
         (g.chars, g.x0, g.y, g.size) = (vec![ch], x0, base, size);
         g.x1_adv = Some(x0 + 0.5 * size);
         g
@@ -2712,25 +2779,25 @@ mod tests {
         // capella's: black noteheads at 0xE5, a clef at `A`; beside it the same font smaller
         let mut dev = Collect::default();
         dev.drawn
-            .extend((0..20).map(|_| drawn(TYPE1 + 80, 0xE5, 0.26)));
-        dev.drawn.push(drawn(TYPE1 + 80, 0x41, 1.7));
-        dev.drawn.push(drawn(TYPE1 + 52, 0x70, 0.44));
+            .extend((0..20).map(|_| drawn(80, 0xE5, 0.26)));
+        dev.drawn.push(drawn(80, 0x41, 1.7));
+        dev.drawn.push(drawn(52, 0x70, 0.44));
         let fonts = font_roles([&dev].into_iter());
         let main = (Role::Main(Family::Capella), Decoding::Private);
-        assert_eq!(fonts.get(&(TYPE1 + 80)), Some(&main));
-        assert_eq!(fonts.get(&(TYPE1 + 52)), Some(&main));
+        assert_eq!(fonts.get(&80), Some(&main));
+        assert_eq!(fonts.get(&52), Some(&main));
         dev.sort_glyphs(&fonts);
         let codes: BTreeSet<u32> = dev.glyphs.iter().map(|g| g.code).collect();
         assert_eq!(codes, BTreeSet::from([0xE0A4, 0xE050, 0xE520]));
         // Sonata's layout: noteheads at 0xCF, where 0xE4 is an eighth rest
         let mut dev = Collect::default();
         dev.drawn
-            .extend((0..20).map(|_| drawn(TYPE1 + 80, 0xCF, 0.26)));
+            .extend((0..20).map(|_| drawn(80, 0xCF, 0.26)));
         dev.drawn
-            .extend((0..9).map(|_| drawn(TYPE1 + 80, 0xE4, 0.45)));
+            .extend((0..9).map(|_| drawn(80, 0xE4, 0.45)));
         let fonts = font_roles([&dev].into_iter());
         let either = (Role::Main(Family::Either), Decoding::Private);
-        assert_eq!(fonts.get(&(TYPE1 + 80)), Some(&either));
+        assert_eq!(fonts.get(&80), Some(&either));
     }
 
     #[test]

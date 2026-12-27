@@ -15,7 +15,7 @@ def part_bars(path):
         for index, m in enumerate(part.findall("measure"), 1):
             a = m.find("attributes")
             if a is not None:
-                divisions = int(a.findtext("divisions") or divisions)
+                divisions = Fraction(a.findtext("divisions") or divisions)
                 if a.find("time") is not None:
                     beats = int(a.findtext("time/beats"))
                     beat_type = int(a.findtext("time/beat-type"))
@@ -24,15 +24,15 @@ def part_bars(path):
             voices, t = {}, Fraction(0)
             for el in m:
                 if el.tag == "backup":
-                    t -= Fraction(int(el.findtext("duration")), divisions)
+                    t -= Fraction(el.findtext("duration")) / divisions
                 elif el.tag == "forward":
-                    t += Fraction(int(el.findtext("duration")), divisions)
+                    t += Fraction(el.findtext("duration")) / divisions
                     v = ("*", el.findtext("voice") or "1")
                     voices[v] = max(voices.get(v, 0), t)
                 elif el.tag == "note":
                     if el.find("chord") is not None or el.find("grace") is not None:
                         continue
-                    t += Fraction(int(el.findtext("duration") or 0), divisions)
+                    t += Fraction(el.findtext("duration") or 0) / divisions
                     v = (el.findtext("staff") or "1", el.findtext("voice") or "1")
                     voices[v] = max(voices.get(v, 0), t)
             # a <forward> belongs to its voice whatever the staff

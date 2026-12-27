@@ -16,6 +16,7 @@ from fractions import Fraction
 
 from lxml import etree
 
+from .engrave import measure_rest_lengths
 from .models import Problem
 
 HEAD_KIND = {0xE0A2: "whole", 0xE0A3: "half", 0xE0A4: "black"}
@@ -33,53 +34,90 @@ def norm(t):
 
 
 # ---------------------------------------------------------------- the PDF
+def bar_edges(s, pg):
+    """A line's staves, and the left and right of each stretch between its barlines."""
+    staves = []
+    for st in s["staves"]:
+        ln = st["lines"]
+        staves.append(
+            {
+                "top": ln[0],
+                "bottom": ln[4],
+                "sp": (ln[4] - ln[0]) / 4,
+                "left": st["left"],
+                "right": st["right"],
+            }
+        )
+    sp = staves[0]["sp"]
+    # barlines: upright lines from a staff's top line to a staff's bottom line (one staff or
+    # several), with no notehead at either end (a stem ends at its note), at one x across
+    # most staves. Some engravers draw them no wider than the stems.
+    near = 0.2 * sp
+    # (only the heads of this line can be at the end of an upright line that spans its staves)
+    top = min(st["top"] for st in staves)
+    bottom = max(st["bottom"] for st in staves)
+    heads_pg = [g for g in pg["glyphs"] if g[0] in HEAD_KIND and top - sp < g[3] < bottom + sp]
+    at = defaultdict(set)
+    for x, y0, y1, _w in pg["vlines"]:
+        if not any(abs(y0 - st["top"]) <= near for st in staves) or not any(
+            abs(y1 - st["bottom"]) <= near for st in staves
+        ):
+            continue
+        if any(
+            abs((g[1] + g[2]) / 2 - x) < 0.8 * sp
+            and (abs(g[3] - y0) < 0.6 * sp or abs(g[3] - y1) < 0.6 * sp)
+            for g in heads_pg
+        ):
+            continue
+        for i, st in enumerate(staves):
+            if y0 <= st["top"] + near and y1 >= st["bottom"] - near and x > st["left"] + 1.0 * sp:
+                at[round(x, 1)].add(i)
+    xs = sorted(x for x, ss in at.items() if len(ss) * 2 > len(staves))
+    merged = []
+    for x in xs:  # double, final and repeat barlines are one
+        if merged and x - merged[-1] < 1.2 * sp:
+            merged[-1] = x
+        else:
+            merged.append(x)
+    left = min(st["left"] for st in staves)
+    right = max(st["right"] for st in staves)
+    edges = [left] + merged
+    if right - merged[-1] > 2 * sp if merged else True:
+        edges.append(right + sp)
+    return staves, left, right, edges
+
+
+def _opening_rest(staves, page, left, right):
+    """Some fonts leave only the short support line of a hanging whole rest in the vector facts."""
+    # Require a common rest column on every staff, on its second line from
+    # the top. Full staff lines, ledger lines and isolated strokes don't qualify.
+    columns = []
+    for staff in staves:
+        sp = staff["sp"]
+        centers = [
+            (x0 + x1) / 2
+            for x0, x1, y, _ in page.get("hlines", ())
+            if left < x0 < x1 < right
+            and 1.2 * sp <= x1 - x0 <= 2.15 * sp
+            and abs(y - staff["top"] - sp) <= 0.15 * sp
+        ]
+        if not centers:
+            return False
+        columns.append(centers)
+    tolerance = 0.5 * staves[0]["sp"]
+    return any(
+        all(any(abs(x - other) <= tolerance for other in row) for row in columns[1:])
+        for x in columns[0]
+    )
+
+
 def pdf_layout(facts):
     pages = {p["page"]: p for p in facts["pages"]}
     systems = []
     for si, s in enumerate(facts["systems"]):
         pg = pages[s["page"]]
-        staves = []
-        for st in s["staves"]:
-            ln = st["lines"]
-            staves.append(
-                {
-                    "top": ln[0],
-                    "bottom": ln[4],
-                    "sp": (ln[4] - ln[0]) / 4,
-                    "left": st["left"],
-                    "right": st["right"],
-                }
-            )
+        staves, left, right, edges = bar_edges(s, pg)
         sp = staves[0]["sp"]
-        # barlines: upright lines from a staff's top line to a staff's bottom line (one staff or
-        # several), with no notehead at either end (a stem ends at its note), at one x across
-        # most staves. Some engravers draw them no wider than the stems.
-        near = 0.2 * sp
-        heads_pg = [g for g in pg["glyphs"] if g[0] in HEAD_KIND]
-        at = defaultdict(set)
-        for x, y0, y1, _w in pg["vlines"]:
-            if not any(abs(y0 - st["top"]) <= near for st in staves) or not any(
-                abs(y1 - st["bottom"]) <= near for st in staves
-            ):
-                continue
-            if any(
-                abs((g[1] + g[2]) / 2 - x) < 0.8 * sp
-                and (abs(g[3] - y0) < 0.6 * sp or abs(g[3] - y1) < 0.6 * sp)
-                for g in heads_pg
-            ):
-                continue
-            for i, st in enumerate(staves):
-                if y0 <= st["top"] + near and y1 >= st["bottom"] - near and x > st["left"] + 1.0 * sp:
-                    at[round(x, 1)].add(i)
-        xs = sorted(x for x, ss in at.items() if len(ss) * 2 > len(staves))
-        merged = []
-        for x in xs:  # double, final and repeat barlines are one
-            if merged and x - merged[-1] < 1.2 * sp:
-                merged[-1] = x
-            else:
-                merged.append(x)
-        left = min(st["left"] for st in staves)
-        right = max(st["right"] for st in staves)
         prev = facts["systems"][si - 1] if si > 0 else None
         band_lo = (
             staves[0]["top"] - 2.5 * sp if prev and prev["page"] == s["page"] else staves[0]["top"] - 8 * sp
@@ -106,17 +144,32 @@ def pdf_layout(facts):
                     best = (d, i)
             return best[1]
 
-        edges = [left] + merged
-        if right - merged[-1] > 2 * sp if merged else True:
-            edges.append(right + sp)
         bars = []
         for a, b in zip(edges, edges[1:], strict=False):
+            long_rest = next((r for r in s.get("long_rests", ()) if a < r[0] and r[1] < b), None)
             inside = [g for g in glyphs if a <= (g[1] + g[2]) / 2 < b]
-            if (a == left or b == right + sp) and not any(g[0] in HEAD_KIND or g[0] in REST for g in inside):
-                continue  # clef and key before the first barline, a courtesy signature after the last
-            bars.append((a, b))
+            if (
+                (a == left or b == right + sp)
+                and not long_rest
+                and not any(g[0] in HEAD_KIND or g[0] in REST for g in inside)
+                and (a != left or b == right + sp or not _opening_rest(staves, pg, a, b))
+            ):
+                continue  # opening signatures only, or a courtesy signature after the last barline
+            # a long rest's bars, each with its share of the sign (long_rests.py)
+            x0, x1, n = long_rest or (a, b, 1)
+            cuts = [a, *(x0 + k * (x1 - x0) / n for k in range(1, n)), b]
+            bars += zip(cuts, cuts[1:], strict=False)
         if "bar_spans" in s:
             bars = s["bar_spans"]
+        # The first actual bar can follow an initial barline. Use its final
+        # span, including after a partial selection, for both representations.
+        opening_rest = False
+        if bars:
+            a, b = bars[0]
+            codes = {g[0] for g in glyphs if a <= (g[1] + g[2]) / 2 < b}
+            opening_rest = not any(0xE0A0 <= code <= 0xE0FF for code in codes) and (
+                bool(codes & REST) or _opening_rest(staves, pg, a, b)
+            )
         heads = defaultdict(list)  # (bar, staff) -> [(step, kind, x)]
         ottavas = Counter()
         for g in glyphs:
@@ -153,6 +206,7 @@ def pdf_layout(facts):
                 "page": s["page"],
                 "staves": staves,
                 "bars": bars,
+                "opening_rest": opening_rest,
                 "heads": heads,
                 "words": words,
                 "curves": curves,
@@ -227,6 +281,7 @@ def file_model(path):
     corpus, directions = _text(root)
     g0 = 0
     for part in root.findall("part"):
+        full_rests = dict(measure_rest_lengths(part))
         divisions, nstaves = 1, 1
         clef = {}
         shift = defaultdict(int)
@@ -235,6 +290,7 @@ def file_model(path):
                 measures.append(
                     {
                         "notes": defaultdict(list),
+                        "rest_lengths": {},
                         "lyrics": defaultdict(list),
                         "elisions": 0,
                         "ottavas": Counter(),
@@ -247,7 +303,7 @@ def file_model(path):
             t, last = Fraction(0), Fraction(0)
             for el in m:
                 if el.tag == "attributes":
-                    divisions = int(el.findtext("divisions") or divisions)
+                    divisions = Fraction(el.findtext("divisions") or divisions)
                     nstaves = int(el.findtext("staves") or nstaves)
                     for c in el.findall("clef"):
                         n = int(c.get("number", "1"))
@@ -257,9 +313,9 @@ def file_model(path):
                             int(c.findtext("clef-octave-change") or 0),
                         )
                 elif el.tag == "backup":
-                    t -= Fraction(int(el.findtext("duration")), divisions)
+                    t -= Fraction(el.findtext("duration")) / divisions
                 elif el.tag == "forward":
-                    t += Fraction(int(el.findtext("duration")), divisions)
+                    t += Fraction(el.findtext("duration")) / divisions
                 elif el.tag == "direction":
                     n = int(el.findtext("staff") or 1)
                     for o in el.iter("octave-shift"):
@@ -275,7 +331,7 @@ def file_model(path):
                             shift[n] = 0
                 elif el.tag == "note":
                     n = int(el.findtext("staff") or 1)
-                    dur = Fraction(int(el.findtext("duration") or 0), divisions)
+                    dur = Fraction(el.findtext("duration") or 0) / divisions
                     if el.find("chord") is not None:
                         on = last
                     else:
@@ -288,6 +344,8 @@ def file_model(path):
                         texts = [x.text or "" for x in ly.findall("text")]
                         M["elisions"] += max(0, len(texts) - 1)  # an elision tie between texts
                         M["lyrics"][(gs, ly.get("number", "1"))].append((on, "".join(texts)))
+                    if full_rests.get(el) is not None:
+                        M["rest_lengths"][gs] = full_rests[el]
                     if el.find("rest") is not None or el.find("pitch") is None:
                         continue
                     p = el.find("pitch")
@@ -308,14 +366,47 @@ def file_model(path):
 
 
 # ---------------------------------------------------------------- the checks
+def line_up(printed, written):
+    """Which PDF bar (its place in `printed`) is which bar of the file: the first is the first, the
+    second the second, and so on, whatever notes are in them. Only when one side has more bars is a bar
+    missing or extra, and then the notes themselves (their places on the staff) say which one: the order
+    kept, the bars paired are those most alike."""
+    n, m = len(printed), len(written)
+    if n == m:
+        return [(i, i) for i in range(n)]
+
+    def unlike(a, b):  # 0: the same notes, 1: none in common
+        total = a.total() + b.total()
+        return 1 - 2 * (a & b).total() / total if total else 0
+
+    # the cheapest way through both, a bar left without a partner costing as much as two bars with
+    # nothing in common
+    apart = [[unlike(a, b) for b in written] for a in printed]
+    cost = [[i + j for j in range(m + 1)] for i in range(n + 1)]
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            paired = cost[i - 1][j - 1] + apart[i - 1][j - 1]
+            cost[i][j] = min(paired, cost[i - 1][j] + 1, cost[i][j - 1] + 1)
+    pairs = []
+    i, j = n, m
+    while i and j:
+        if cost[i][j] == cost[i - 1][j - 1] + apart[i - 1][j - 1]:
+            i, j = i - 1, j - 1
+            pairs.append((i, j))
+        elif cost[i][j] == cost[i - 1][j] + 1:
+            i -= 1
+        else:
+            j -= 1
+    return pairs[::-1]
+
+
 def check(facts, xml_path, result):
     systems, loose = pdf_layout(facts)
     measures, nstaff, corpus, directions = file_model(xml_path)
     ncorpus = norm(corpus)
     problems = result.p1
 
-    # bars: the PDF's bars in reading order against the file's measures, aligned by their
-    # head counts (all staves together, so systems that leave out resting staves align too)
+    # bars: the PDF's bars in reading order against the file's measures
     pdf_bars = [(s, bi) for s in systems for bi in range(len(s["bars"]))]
 
     def file_heads(M, k):
@@ -350,39 +441,37 @@ def check(facts, xml_path, result):
             return False
         return True
 
-    a = [sum(len(v) for kk, v in s["heads"].items() if kk[0] == bi) for s, bi in pdf_bars]
-    b = [sum(sum(c.values()) for c in fh) for fh in fheads]
     if len(pdf_bars) != len(measures):
         problems.append(
             Problem("bars", [], [], None, f"the PDF has {len(pdf_bars)} bars, the file {len(measures)}")
         )
-    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
-    pairs = []
-    for _tag, i1, i2, j1, j2 in sm.get_opcodes():
-        n = min(i2 - i1, j2 - j1)
-        pairs += list(zip(range(i1, i1 + n), range(j1, j1 + n), strict=False))
-        for i in range(i1 + n, i2):
-            s, bi = pdf_bars[i]
-            problems.append(
-                Problem(
-                    "bars",
-                    [],
-                    [],
-                    s["page"],
-                    f"PDF page {s['page']} system {s['i'] + 1} bar {bi + 1} has no measure in the file",
-                )
+    pairs = line_up(
+        # (all staves together: some lines leave out the staves that rest)
+        [
+            Counter(h[:2] for (b, _), heads in s["heads"].items() if b == bi for h in heads)
+            for s, bi in pdf_bars
+        ],
+        [sum(fh, Counter()) for fh in fheads],
+    )
+    for i in sorted(set(range(len(pdf_bars))) - {i for i, _ in pairs}):
+        s, bi = pdf_bars[i]
+        problems.append(
+            Problem(
+                "bars",
+                [],
+                [],
+                s["page"],
+                f"PDF page {s['page']} system {s['i'] + 1} bar {bi + 1} has no measure in the file",
             )
-        for j in range(j1 + n, j2):
-            problems.append(
-                Problem(
-                    "bars", [j + 1], [], None, f"file measure {measures[j]['number']} has no bar in the PDF"
-                )
-            )
+        )
+    for j in sorted(set(range(len(measures))) - {j for _, j in pairs}):
+        problems.append(
+            Problem("bars", [j + 1], [], None, f"file measure {measures[j]['number']} has no bar in the PDF")
+        )
     sys_pairs = defaultdict(list)
     for i, j in pairs:
         s, bi = pdf_bars[i]
         sys_pairs[s["i"]].append((bi, j))
-    sys_measures = {k: [j for bi, j in v] for k, v in sys_pairs.items()}
     result.line_up = dict.fromkeys(range(1, len(measures) + 1))
     result.line_up.update({j + 1: i + 1 for i, j in pairs})
 
@@ -403,21 +492,20 @@ def check(facts, xml_path, result):
         s["map"] = list(best[1]) if best else list(range(ns))
 
     for s in systems:
-        js = sys_measures.get(s["i"], [])
-        if not js:
+        spans = {j: s["bars"][bi] for bi, j in sys_pairs.get(s["i"], [])}
+        if not spans:
             continue
         if not s["cut"]:
-            _check_text(s, s["words"], js, measures, ncorpus, directions, problems)
+            _check_text(s, s["words"], spans, measures, ncorpus, directions, problems)
             continue
         # When a system is cut, compare the PDF and file over the same
         # individual bars, so words moved between bars cannot pass.
-        for bi, j in sys_pairs[s["i"]]:
-            left, right = s["bars"][bi]
+        for j, (left, right) in spans.items():
             words = [w for w in s["words"] if left <= (w[1] + w[2]) / 2 < right]
             parts = [_text(el) for el in measures[j]["elements"]]
             local_text = norm(" ".join(text for text, _ in parts))
             local_directions = set().union(*(dirs for _, dirs in parts))
-            _check_text(s, words, [j], measures, local_text, local_directions, problems)
+            _check_text(s, words, {j: (left, right)}, measures, local_text, local_directions, problems)
 
     word_pages = {id(w): p["page"] for p in facts["pages"] for w in p["words"]}
     for w in loose:
@@ -426,17 +514,22 @@ def check(facts, xml_path, result):
             problems.append(
                 Problem("words", [], [], word_pages[id(w)], f"PDF page text '{w[0]}' is not in the file")
             )
-    return dict(sys_pairs), measures
+    return dict(sys_pairs), measures, nstaff
 
 
-def _check_text(s, words, js, measures, ncorpus, directions, problems):
+def _check_text(s, words, spans, measures, ncorpus, directions, problems):
+    """spans: this system's bars, {file measure: (left, right) in the PDF}, in order."""
+
+    def sung(j, key):
+        items = measures[j]["lyrics"].get(key, [])
+        return "".join(txt for _on, txt in sorted(items, key=lambda x: x[0]))
+
     verses = defaultdict(str)  # (staff, number) -> text over this system's bars
-    for j in js:
-        for (gs, num), items in measures[j]["lyrics"].items():
-            for _on, txt in sorted(items, key=lambda x: x[0]):
-                verses[(gs, num)] += txt
+    for j in spans:
+        for key in measures[j]["lyrics"]:
+            verses[key] += sung(j, key)
     used = set()
-    pending = defaultdict(list)  # staff -> lyric errors, settled by the letters test below
+    pending = defaultdict(list)  # staff -> (bars, lyric error), settled by the letters test below
     printed = defaultdict(str)  # staff -> every lyric line printed under it, labels off
     lines = defaultdict(list)
     for w in words:
@@ -514,10 +607,16 @@ def _check_text(s, words, js, measures, ncorpus, directions, problems):
         )
         if best and difflib.SequenceMatcher(None, best[1], body).ratio() >= 0.6:
             used.add(best[0])
-            pending[above[-1]].append(
+            wrong = []  # the bars whose printed syllables aren't the file's
+            for j, (left, right) in spans.items():
+                here = "".join(w[0] for w in kept if left <= (w[1] + w[2]) / 2 < right)
+                if norm(own(here)) != norm(own(sung(j, best[0]))):
+                    wrong.append(j)
+            detail = (
                 f"PDF page {s['page']} system {s['i'] + 1}, lyric line '{text.strip()}' (label {label.group(0) if label else '-'}): "
                 f"the file's staff {best[0][0] + 1} verse {best[0][1]} reads '{verses[best[0]]}'"
             )
+            pending[above[-1]].append((wrong, detail))
         else:
             for w in ws:
                 nw = norm(w[0])
@@ -533,14 +632,14 @@ def _check_text(s, words, js, measures, ncorpus, directions, problems):
                     )
     for key, v in verses.items():
         if norm(v) and key not in used:
-            pending[key[0]].append(
-                f"PDF page {s['page']} system {s['i'] + 1}: the file's staff {key[0] + 1} verse {key[1]} '{v}' matches no printed line"
-            )
+            detail = f"PDF page {s['page']} system {s['i'] + 1}: the file's staff {key[0] + 1} verse {key[1]} '{v}' matches no printed line"
+            pending[key[0]].append(([j for j in spans if norm(sung(j, key))], detail))
     # a syllable printed between two verse lines can be read into either: where the lines
     # don't pair up one to one, the letters under the staff must still be the file's letters
     for st_, errs in pending.items():
         mine = "".join(norm(v) for key, v in verses.items() if key[0] == st_)
         if Counter(mine) != Counter(printed.get(st_, "")):
-            problems.extend(
-                Problem("lyrics", [j + 1 for j in js], [st_ + 1], s["page"], detail) for detail in errs
+            problems.extend(  # no bar to blame: the whole line
+                Problem("lyrics", [j + 1 for j in wrong or spans], [st_ + 1], s["page"], detail)
+                for wrong, detail in errs
             )

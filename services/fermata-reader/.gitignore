@@ -1,1 +1,3 @@
 /target/
+# (the repository ignores every folder of this name)
+!/vendor/hayro-font/assets/

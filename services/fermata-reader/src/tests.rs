@@ -66,6 +66,46 @@ async fn panic_is_a_json_error() {
     );
 }
 
+/// The draft of a PDF of ours (MuseScore's print of a few bars, see `testdata/`), with nothing
+/// left unread.
+async fn full_draft(pdf: &'static [u8]) -> String {
+    let body = post_pdf("/read", pdf, StatusCode::OK).await;
+    let result: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(result["refusal"], Value::Null);
+    assert_eq!(result["unread"], json!([]));
+    result["musicxml"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn long_rests_last_as_many_bars_as_the_number_over_them() {
+    // four bars' rests of 2, 5, 12 and 24 bars among five bars of notes, printed as thick lines
+    // and (up to 9 bars) as the old style's rest signs
+    for pdf in [
+        include_bytes!("../testdata/long_rests.pdf").as_slice(),
+        include_bytes!("../testdata/long_rests_old_style.pdf").as_slice(),
+    ] {
+        let xml = full_draft(pdf).await;
+        let sung: Vec<usize> = (xml.split("<measure ").skip(1).enumerate())
+            .filter(|(_, bar)| bar.contains("<pitch>"))
+            .map(|(i, _)| i + 1)
+            .collect();
+        assert_eq!(xml.matches("<measure ").count(), 48);
+        assert_eq!(sung, [1, 4, 10, 23, 48]);
+    }
+}
+
+#[tokio::test]
+async fn only_a_repeat_s_brackets_are_endings() {
+    // two endings; and boxed section numbers 1 and 2, the 2 right under the row above
+    let xml = full_draft(include_bytes!("../testdata/endings.pdf")).await;
+    let starts: Vec<(usize, &str)> = (xml.split("<measure ").skip(1).enumerate())
+        .flat_map(|(i, bar)| bar.split("<ending ").skip(1).map(move |e| (i + 1, e)))
+        .filter(|(_, e)| e.split('>').next().unwrap().contains("start"))
+        .map(|(bar, e)| (bar, e.split('"').nth(1).unwrap()))
+        .collect();
+    assert_eq!(starts, [(4, "1"), (6, "2")]);
+}
+
 #[tokio::test]
 async fn corpus_golden_reviews_and_facts() {
     let Some(root) = env::var_os("SIG246_CORPUS") else {
