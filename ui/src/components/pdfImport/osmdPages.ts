@@ -27,23 +27,46 @@ export type ScoreDrawing = {
 };
 
 export async function drawScore(xml: string): Promise<ScoreDrawing> {
-  const { OpenSheetMusicDisplay } = await import("opensheetmusicdisplay");
+  const { OpenSheetMusicDisplay, FillEmptyMeasuresWithWholeRests } = await import("opensheetmusicdisplay");
   const host = document.createElement("div");
   host.style.cssText = `position:absolute;left:-20000px;top:0;width:${DRAW_WIDTH}px;visibility:hidden;`;
-  document.body.appendChild(host);
-  try {
-    // The same options as the app's page view (MainApp, PageScoreRenderer).
+  const load = async (fillEmptyMeasuresWithWholeRest: number) => {
     const osmd = new OpenSheetMusicDisplay(host, {
       autoResize: false,
       backend: "svg",
       drawTitle: true,
       pageFormat: "A4_P",
       renderSingleHorizontalStaffline: false,
+      fillEmptyMeasuresWithWholeRest,
     });
     await osmd.load(xml);
+    return osmd;
+  };
+  const render = (osmd: InstanceType<typeof OpenSheetMusicDisplay>) => {
     const zoom = fitPageZoom(osmd, xml, DRAW_WIDTH);
     applyPageLayoutZoom(osmd, zoom, SHARE_MIN_ZOOM);
     osmd.render();
+    return zoom;
+  };
+
+  document.body.appendChild(host);
+  try {
+    let osmd = await load(FillEmptyMeasuresWithWholeRests.No);
+    let zoom: number;
+    try {
+      zoom = render(osmd);
+    } catch (error) {
+      // A lyric dash spanning systems needs the next line's first staff entry.
+      // Forward-only measures lack that anchor. Invisible rests can change page
+      // breaks, so retry layout just once, on a fresh drawing of the same XML.
+      if (!(error instanceof TypeError) ||
+          !osmd.GraphicSheet.MeasureList.some((row) => row.some((m) => m?.staffEntries.length === 0))) {
+        throw error;
+      }
+      host.replaceChildren();
+      osmd = await load(FillEmptyMeasuresWithWholeRests.YesInvisible);
+      zoom = render(osmd);
+    }
     return snapshot(osmd, host, zoom);
   } finally {
     host.remove();

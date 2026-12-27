@@ -238,6 +238,47 @@ async function pageBars(page: Page): Promise<[number, number][]> {
   });
 }
 
+test("a hyphen spanning empty vocal measures survives a system break in the page picker", async ({ page }) => {
+  // Load the actual drawing module without booting the app or contacting a backend.
+  await page.route("**/src/main.tsx*", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
+  await page.route("https://**/*", (route) => route.abort());
+  await page.goto("/app");
+  const bars = 16;
+  const result = await page.evaluate(async (xml) => {
+    const { drawScore } = await import("/src/components/pdfImport/osmdPages.ts");
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    const voice = doc.querySelectorAll('part[id="P1"] measure');
+    // The piano keeps playing. Every intermediate voice measure has time but no staff entry.
+    voice.forEach((measure, i) => {
+      if (i === 0 || i === voice.length - 1) {
+        const lyric = doc.createElement("lyric");
+        lyric.setAttribute("number", "1");
+        lyric.innerHTML = i === 0
+          ? "<syllabic>begin</syllabic><text>Sun</text>"
+          : "<syllabic>end</syllabic><text>rise</text>";
+        measure.querySelector("note")!.appendChild(lyric);
+      } else {
+        measure.innerHTML = "<forward><duration>4</duration></forward>";
+      }
+    });
+    const drawing = await drawScore(new XMLSerializer().serializeToString(doc));
+    const pages = drawing.sheets.map(({ svg }) => new DOMParser().parseFromString(svg, "image/svg+xml"));
+    const labels = pages.flatMap((svg) => Array.from(svg.querySelectorAll("text"), (el) => el.textContent));
+    return {
+      systems: new Set(Object.values(drawing.systemOf)).size,
+      cells: Object.keys(drawing.cells).length,
+      labels,
+      visibleHeads: pages.flatMap((svg) => Array.from(svg.querySelectorAll(".vf-notehead path")))
+        .filter((path) => path.getAttribute("fill") !== "#00000000").length,
+    };
+  }, scoreXml(bars));
+  expect(result.systems).toBeGreaterThan(1);
+  expect(result.cells).toBe(bars * 3);
+  expect(result.labels).toEqual(expect.arrayContaining(["Sun", "-", "rise"]));
+  // Eight piano notes per bar, four vocal notes at each end, no visible added rests.
+  expect(result.visibleHeads).toBe(bars * 8 + 8);
+});
+
 test("a PDF opens as OSMD's pages, all ticked, and the price follows the ticks", async ({ page }) => {
   const backend = await start(page, "ticks");
   let release = () => undefined as void;
