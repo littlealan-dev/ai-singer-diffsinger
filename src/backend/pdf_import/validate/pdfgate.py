@@ -16,6 +16,7 @@ from fractions import Fraction
 
 from lxml import etree
 
+from .engrave import measure_rest_lengths
 from .models import Problem
 
 HEAD_KIND = {0xE0A2: "whole", 0xE0A3: "half", 0xE0A4: "black"}
@@ -144,7 +145,6 @@ def pdf_layout(facts):
             return best[1]
 
         bars = []
-        opening_rest = False
         for a, b in zip(edges, edges[1:], strict=False):
             long_rest = next((r for r in s.get("long_rests", ()) if a < r[0] and r[1] < b), None)
             inside = [g for g in glyphs if a <= (g[1] + g[2]) / 2 < b]
@@ -152,16 +152,24 @@ def pdf_layout(facts):
                 (a == left or b == right + sp)
                 and not long_rest
                 and not any(g[0] in HEAD_KIND or g[0] in REST for g in inside)
+                and (a != left or b == right + sp or not _opening_rest(staves, pg, a, b))
             ):
-                if a != left or b == right + sp or not _opening_rest(staves, pg, a, b):
-                    continue  # opening signatures only, or a courtesy signature after the last barline
-                opening_rest = True
+                continue  # opening signatures only, or a courtesy signature after the last barline
             # a long rest's bars, each with its share of the sign (long_rests.py)
             x0, x1, n = long_rest or (a, b, 1)
             cuts = [a, *(x0 + k * (x1 - x0) / n for k in range(1, n)), b]
             bars += zip(cuts, cuts[1:], strict=False)
         if "bar_spans" in s:
             bars = s["bar_spans"]
+        # The first actual bar can follow an initial barline. Use its final
+        # span, including after a partial selection, for both representations.
+        opening_rest = False
+        if bars:
+            a, b = bars[0]
+            codes = {g[0] for g in glyphs if a <= (g[1] + g[2]) / 2 < b}
+            opening_rest = not any(0xE0A0 <= code <= 0xE0FF for code in codes) and (
+                bool(codes & REST) or _opening_rest(staves, pg, a, b)
+            )
         heads = defaultdict(list)  # (bar, staff) -> [(step, kind, x)]
         ottavas = Counter()
         for g in glyphs:
@@ -273,6 +281,7 @@ def file_model(path):
     corpus, directions = _text(root)
     g0 = 0
     for part in root.findall("part"):
+        full_rests = dict(measure_rest_lengths(part))
         divisions, nstaves = 1, 1
         clef = {}
         shift = defaultdict(int)
@@ -281,6 +290,7 @@ def file_model(path):
                 measures.append(
                     {
                         "notes": defaultdict(list),
+                        "rest_lengths": {},
                         "lyrics": defaultdict(list),
                         "elisions": 0,
                         "ottavas": Counter(),
@@ -334,6 +344,8 @@ def file_model(path):
                         texts = [x.text or "" for x in ly.findall("text")]
                         M["elisions"] += max(0, len(texts) - 1)  # an elision tie between texts
                         M["lyrics"][(gs, ly.get("number", "1"))].append((on, "".join(texts)))
+                    if full_rests.get(el) is not None:
+                        M["rest_lengths"][gs] = full_rests[el]
                     if el.find("rest") is not None or el.find("pitch") is None:
                         continue
                     p = el.find("pitch")

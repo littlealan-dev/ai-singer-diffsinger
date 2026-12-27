@@ -266,3 +266,94 @@ def test_isolated_misaligned_ledger_or_long_lines_do_not_create_an_opening_rest(
     if stroke:
         lines.append(stroke)
     assert _bars(facts) == [2]
+
+
+def _silent_opening(beats=4, unit=4, duration=8, kind="whole", dots=0):
+    attrs = f"""<attributes><divisions>2</divisions><time><beats>{beats}</beats>
+        <beat-type>{unit}</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>"""
+    bars = []
+    for i, content in enumerate(('<rest measure="yes"/>', "A", "B"), 1):
+        if i > 1:
+            content = f"<pitch><step>{content}</step><octave>4</octave></pitch>"
+        bars.append(f"""<measure number="{i}">{attrs if i == 1 else ""}
+            <note>{content}<duration>{duration}</duration><type>{kind}</type>{"<dot/>" * dots}</note>
+            </measure>""")
+    return f"""<score-partwise version="4.0"><part-list><score-part id="P">
+        <part-name>Voice</part-name></score-part></part-list>
+        <part id="P">{"".join(bars)}</part></score-partwise>"""
+
+
+def _printed(path, xml):
+    from src.backend.pdf_import.validate.engrave import render, svg_facts
+
+    path.write_text(xml)
+    printed = svg_facts(render(path, {0}))
+    printed.pop("rendered")
+    return printed
+
+
+@pytest.mark.parametrize("meter", [
+    (2, 4, 4, "half", 0), (3, 4, 6, "half", 1), (6, 8, 6, "half", 1),
+    (3, 2, 12, "whole", 1), (7, 8, 7, "half", 2), (3, 8, 3, "quarter", 1),
+])
+def test_written_and_conventional_rests_match_but_wrong_duration_does_not(tmp_path, meter):
+    path = tmp_path / "rest.musicxml"
+    xml = _silent_opening(*meter)
+    # Engrave a literal rest independently of the measure-rest normalization.
+    printed = _printed(path, xml.replace(' measure="yes"', ""))
+    path.write_text(xml)
+    result = validate(printed, path)
+    assert result.passed and not result.p1
+    conventional = _printed(path, xml)
+    for glyph in conventional["pages"][0]["glyphs"]:
+        if "mRest" in glyph[6]:
+            glyph[0] = 0xE4E3
+    result = validate(conventional, path)
+    assert result.passed and not result.p1
+    glyphs = printed["pages"][0]["glyphs"]
+    rest = next(g for g in glyphs if 0xE4E0 <= g[0] <= 0xE4ED)
+    rest[0] += 1  # a rest of half the correct duration, retaining its dots
+    result = validate(printed, path)
+    assert result.passed and [(p.category, p.bars) for p in result.p1] == [("signs", [1])]
+    rest[0] -= 1
+    if meter[-1] and meter[3] != "whole":
+        glyphs.remove(min((g for g in glyphs if g[0] == 0xE1E7), key=lambda g: g[1]))
+        assert any(p.category == "signs" and p.bars == [1] for p in validate(printed, path).p1)
+
+
+@pytest.mark.parametrize("shape", [False, True])
+def test_skipped_silent_opening_and_restored_partial_selection(tmp_path, shape):
+    path = tmp_path / "opening.musicxml"
+    xml = _silent_opening()
+    printed = _printed(path, xml)
+    if shape:
+        page = printed["pages"][0]
+        rest = next(g for g in page["glyphs"] if g[0] == 0xE4E3)
+        page["glyphs"].remove(rest)
+        lines = printed["systems"][0]["staves"][0]["lines"]
+        x, sp = (rest[1] + rest[2]) / 2, lines[1] - lines[0]
+        page["hlines"].append([x - 0.8 * sp, x + 0.8 * sp, lines[1], 0.1 * sp])
+    draft = trim_to_bars(xml, [(2, 3)])
+    path.write_text(draft)
+    result = validate(printed, path)
+    assert result.passed and result.line_up == {1: 2, 2: 3}
+    assert [p.category for p in result.p1] == ["bars", "bars"]
+
+    # A real key change still counts when the opening signatures move.
+    path.write_text(draft.replace("<time>", "<key><fifths>1</fifths></key><time>"))
+    assert any("sharp" in p.detail for p in validate(printed, path).p1)
+
+    # Choosing just the first draft bar pays for the preceding insertion.
+    # Keep that same bar in the PDF check both before and after restoration.
+    cut = facts_for_bars(printed, result.line_up, [(1, 1)])
+    path.write_text(trim_to_bars(draft, [(1, 1)]))
+    assert [p.category for p in validate(cut, path).p1] == ["bars", "bars"]
+    path.write_text(trim_to_bars(xml, [(1, 2)]))
+    repaired = validate(cut, path)
+    assert repaired.passed and not repaired.p1 and repaired.line_up == {1: 1, 2: 2}
+
+
+def test_a_note_on_another_staff_rules_out_a_silent_opening():
+    facts = _opening_shapes()
+    facts["pages"][0]["glyphs"].extend([[0xE4E3, 60, 65, 105, 20], [0xE0A2, 60, 65, 180, 20]])
+    assert not pdf_layout(facts)[0][0]["opening_rest"]

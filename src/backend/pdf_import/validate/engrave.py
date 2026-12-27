@@ -43,9 +43,8 @@ def _meter_quarters(time):
         return None
 
 
-def _measure_rests(part):
-    # A whole-rest sign can fill any meter. Drop the optional written type
-    # only for an explicitly marked rest whose duration fills its staff's bar.
+def measure_rest_lengths(part):
+    """Yield marked rests and their verified length in quarters, or None for an uncertain length."""
     divisions = 1
     meters = {}
     for measure in part.findall("measure"):
@@ -58,17 +57,23 @@ def _measure_rests(part):
                         meters.clear()
                     meters[staff] = _meter_quarters(time)
             elif el.tag == "note" and el.find('rest[@measure="yes"]') is not None:
-                written = el.find("type")
-                if written is None:
-                    continue
                 length = meters.get(el.findtext("staff") or "1", meters.get(None))
-                if length and Fraction(el.findtext("duration") or 0) == divisions * length:
-                    el.remove(written)
-                    for dot in el.findall("dot"):
-                        el.remove(dot)
-                else:
-                    # Keep a short or uncertain rest visible at its written length.
-                    del el.find("rest").attrib["measure"]
+                full = length and Fraction(el.findtext("duration") or 0) == divisions * length
+                yield el, length if full else None
+
+
+def _normalize_measure_rests(part):
+    for note, length in measure_rest_lengths(part):
+        written = note.find("type")
+        if written is None:
+            continue
+        if length is not None:
+            note.remove(written)
+            for dot in note.findall("dot"):
+                note.remove(dot)
+        else:
+            # Keep a short or uncertain rest visible at its written length.
+            del note.find("rest").attrib["measure"]
 
 
 def _breaks(xml_path, starts):
@@ -96,7 +101,7 @@ def _breaks(xml_path, starts):
             a.set("parentheses", "yes")
     # house style: a clef, key or time that restates the one in force isn't printed
     for part in root.findall("part"):
-        _measure_rests(part)
+        _normalize_measure_rests(part)
         now = {}
         for m in part.findall("measure"):
             for at in m.findall("attributes"):

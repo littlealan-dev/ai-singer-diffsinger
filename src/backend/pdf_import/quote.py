@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from src.musicxml.full_score import FullScore
 
+from .bars import missing_bars
 from .budget import expected_seconds
 from .fermata import FermataReview
 from .validate import Validation
@@ -84,25 +85,6 @@ def _system_bars(review: FermataReview):
             systems[page.page - 1, box.number] = current
             previous = pos
     return systems
-
-
-def _missing_bars(gate):
-    # The gate also emits a total-count diagnostic. Each unpaired PDF
-    # bar has a page, whereas the total and extra file bars do not.
-    remaining = sum(p.category == "bars" and not p.bars and p.page is not None for p in gate.p1)
-    previous_pdf = 0
-    previous_file = None
-    for file_index, pdf_index in sorted(gate.line_up.items()):
-        if pdf_index is None:
-            continue  # extra file bars already have their own whole-bar questions
-        for _ in range(pdf_index - previous_pdf - 1):
-            yield previous_file or file_index, previous_file is None
-            remaining -= 1
-        previous_pdf, previous_file = pdf_index, file_index
-    # No following match reveals the trailing gap. Each remaining PDF
-    # diagnostic is an insertion, regardless of extra bars elsewhere.
-    for _ in range(remaining):
-        yield previous_file or 1, previous_file is None
 
 
 def _staves(score: FullScore) -> list[Staff]:
@@ -193,7 +175,12 @@ def _gate_questions(score, gate, covered):
         if labels and _staff_bars(item) <= covered:
             continue
         questions.append(item)
-    for j, (i, before) in enumerate(_missing_bars(gate)):
+    # Each unmatched PDF bar has a page. The totals diagnostic and extra
+    # draft measures do not. Count these too to include trailing omissions.
+    pdf_count = sum(i is not None for i in gate.line_up.values()) + sum(
+        p.category == "bars" and not p.bars and p.page is not None for p in gate.p1
+    )
+    for j, (_, i, before) in enumerate(missing_bars(gate.line_up, pdf_count)):
         # Each insertion costs one spot, including one before the first bar.
         questions.append(
             PdfQuestion(

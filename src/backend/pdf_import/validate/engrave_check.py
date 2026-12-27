@@ -29,6 +29,7 @@ or dynamic sits up or down, a sign drawn above or below, one head or two for a u
 """
 
 from collections import Counter, defaultdict
+from fractions import Fraction
 from functools import cache
 
 from . import engrave, marks as mk, pdfgate
@@ -507,6 +508,32 @@ def bar_signs(sysm, bi, mapping):
         if opts:
             out.append((opts, x))
     return out
+
+
+def _without_equivalent_rests(printed, rendered, lengths):
+    """Match a bar rest printed at its literal duration, including its own dots.
+
+    Only a lone rest on a silent staff owns the dots unambiguously. Leave
+    mixed voices and conventional whole-rest signs for the usual comparison.
+    """
+    if not lengths:
+        return printed
+    candidates = {o[0][3] for o, _ in rendered if o[0][0] == "bar rest"} & lengths.keys()
+    matched = set()
+    for staff in candidates:
+        signs = [(o[0][0], o[0][1], x) for o, x in printed if o[0][3] == staff]
+        rests = [(code, x) for kind, code, x in signs if kind == "rest"]
+        if len(rests) != 1 or any(kind in ("head", "breve head") for kind, _, _ in signs):
+            continue
+        code, x = rests[0]
+        dots = [dx for kind, _, dx in signs if kind == "dot"]
+        if not 0xE4E0 <= code <= 0xE4ED or any(dx <= x for dx in dots):
+            continue
+        # SMuFL rests run from maxima to 1024th, halving at each step.
+        value = Fraction(32, 2 ** (code - 0xE4E0)) * (2 - Fraction(1, 2 ** len(dots)))
+        if value == lengths[staff]:
+            matched.add(staff)
+    return [(o, x) for o, x in printed if o[0][3] not in matched or o[0][0] not in ("rest", "dot")]
 
 
 def match(printed, rendered):
@@ -1077,6 +1104,7 @@ def check(facts, xml_path, pdf_path, result):
                     )
             ps = bar_signs(s, bi, pmap)
             rr = [(o, x) for o, x in bar_signs(rsm, r[1], rmap) if o[0][3] in shown]
+            ps = _without_equivalent_rests(ps, rr, measures[jj]["rest_lengths"])
             ps = [(o, x) for o, x in ps if comparable(o)]
             rr = [(o, x) for o, x in rr if comparable(o)]
             sp_ = s["staves"][0]["sp"]
