@@ -171,3 +171,21 @@ def test_a_selection_can_cut_through_a_long_rest(tmp_path):
     cut = facts_for_bars(facts, {i: i for i in range(1, 6)}, ranges)
     assert _bars(cut) == [3]
     assert _line_up(cut, path) == ({1: 1, 2: 2, 3: 3}, [])
+
+
+def test_multirest_display_does_not_hide_written_measures_from_e4(tmp_path):
+    path = tmp_path / "rest.musicxml"
+    xml = _score(3).replace(
+        '<measure number="3">',
+        '<measure number="3"><attributes><measure-style><multiple-rest>3</multiple-rest>'
+        '</measure-style></attributes>',
+    )
+    path.write_text(xml)
+    facts = write_out(_facts(_thick, _digits("3", 0xE880)))
+    assert _line_up(facts, path) == ({i: i for i in range(1, 6)}, [])
+    assert path.read_text() == xml
+    # The number on the sign does not supply measures absent from the file.
+    path.write_text(xml.split('<measure number="5">')[0] + "</part></score-partwise>")
+    result = validate(facts, path)
+    assert result.passed
+    assert any(p.category == "bars" for p in result.p1)

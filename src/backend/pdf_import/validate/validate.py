@@ -5,6 +5,8 @@ from pathlib import Path
 
 from lxml import etree
 
+from src.musicxml.full_score import full_score_from_musicxml
+
 from . import engrave_check, gate
 from .models import Problem, Validation
 
@@ -36,10 +38,16 @@ def bar_lengths(path: Path) -> list[Problem]:
 def validate(facts: dict, musicxml_path: Path, pdf_path: Path | None = None) -> Validation:
     """Check a draft or repair. The original PDF enables the optional line and curve check."""
     result = Validation()
+    # The same reader used at commit must also accept a paid, partial submission.
+    # In particular, zero written and zero rendered measures would otherwise pass E4.
     try:
-        etree.parse(musicxml_path)
-    except Exception as exc:
+        full_score_from_musicxml(musicxml_path)
+    except etree.XMLSyntaxError as exc:
         result.p0.append(Problem("xml", [], [], None, f"G1: the file is not well-formed XML: {exc}"))
+        return result
+    except Exception as exc:
+        detail = f"FullScore cannot read the file: {type(exc).__name__}: {exc}"
+        result.p0.append(Problem("full_score", [], [], None, detail))
         return result
     try:
         import music21

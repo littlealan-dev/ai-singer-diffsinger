@@ -93,3 +93,25 @@ def test_invalid_xml_is_p0(tmp_path):
     assert result.p0[0].category == "xml"
     assert result.p0[0].detail.startswith("G1:")
     assert not result.p1 and not result.p2
+
+
+@pytest.mark.parametrize("remaining", [[], ["finish verse two"]])
+def test_empty_submission_cannot_finish_or_count_as_a_paid_partial_repair(tmp_path, remaining):
+    from unittest.mock import Mock
+
+    from src.backend.pdf_import.agent import RepairRun
+
+    sandbox = Mock()
+    sandbox.get.return_value = b"""<score-partwise version="4.0">
+        <part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list>
+        <part id="P1"/></score-partwise>"""
+    run = RepairRun(sandbox, None, {"pages": [], "systems": []}, None, tmp_path, 1)
+    try:
+        reply = run._submitted("out.musicxml", ["edited lyrics"], [], remaining)
+        outcome = run._outcome(False)
+    finally:
+        run.log.close()
+    assert not reply["accepted"]
+    assert not outcome.passed and not outcome.fixed
+    assert outcome.validation.p0[0].category == "full_score"
+    assert "No measures" in reply["errors"][0]
