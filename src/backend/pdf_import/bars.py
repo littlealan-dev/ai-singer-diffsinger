@@ -123,10 +123,28 @@ def _bar_at(systems, kind, item):
     return None
 
 
+def missing_bars(mapping: dict[int, int | None], pdf_count: int):
+    """Yield (PDF index, draft anchor, before anchor) for each missing measure.
+
+    Leading omissions belong to the first matched measure. All other gaps
+    belong to the preceding match, even across extra draft measures.
+    """
+    previous_pdf = 0
+    previous_file = None
+    for file_index, pdf_index in sorted(mapping.items()):
+        if pdf_index is None:
+            continue
+        for missing in range(previous_pdf + 1, pdf_index):
+            yield missing, previous_file or file_index, previous_file is None
+        previous_pdf, previous_file = pdf_index, file_index
+    for missing in range(previous_pdf + 1, pdf_count + 1):
+        yield missing, previous_file or 1, previous_file is None
+
+
 def facts_for_bars(
     facts_full: dict, line_up: dict[int, int | None], bar_ranges: list[tuple[int, int]]
 ) -> dict:
-    """Keep aligned bars and unpaired PDF bars enclosed by the selection.
+    """Keep matched bars and exactly the insertions quoted for the selected anchors.
 
     The alignment includes None for every unmatched file measure. Accept
     string keys too, since the gate is persisted as JSON between calls.
@@ -136,10 +154,10 @@ def facts_for_bars(
     if len(chosen) == len(mapping):
         return facts_full
     keep = {mapping[i] for i in chosen if mapping[i] is not None}
-    if keep:
-        keep.update(set(range(min(keep), max(keep) + 1)).difference(mapping.values()))
-
     layout, _ = pdf_layout(facts_full)
+    pdf_count = sum(len(system["bars"]) for system in layout)
+    keep.update(i for i, anchor, _ in missing_bars(mapping, pdf_count) if anchor in chosen)
+
     # PDF path pieces are read separately from the original PDF at check
     # time. Preserve the nearest-staff boundary even across omitted lines.
     for upper, lower in zip(layout, layout[1:], strict=False):

@@ -117,10 +117,9 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
   return { sheets, zoom, cells, systemOf, titleArea };
 }
 
-// One rect per system the circle's bars sit on, padded 8 px left and right, 6 px above and below (UI spec §5.4),
-// in % of its page. A circle with no bar goes round the title area; one with a bar and no staff marks a missing bar,
-// at that bar's end (backend §11).
-export function circleRects(d: ScoreDrawing, bars: number[], staves: number[]): SheetRect[] {
+// Only adjacent staff-bars may share an ellipse. A missing opening bar
+// sits at the left edge of its anchor, other insertions at the right.
+export function circleRects(d: ScoreDrawing, bars: number[], staves: number[], beforeBar = false): SheetRect[] {
   const px: SheetRect[] = [];
   if (!bars.length) {
     if (d.titleArea) px.push(d.titleArea);
@@ -129,20 +128,35 @@ export function circleRects(d: ScoreDrawing, bars: number[], staves: number[]): 
     if (all.length) {
       const box = all.reduce<Rect>(union, all[0]);
       const w = Math.min(20, box.w);
-      px.push({ ...box, sheet: all[0].sheet, x: box.x + box.w - w / 2, w });
+      const edge = beforeBar ? box.x : box.x + box.w;
+      px.push({ ...box, sheet: all[0].sheet, x: edge - w / 2, w });
     }
   } else {
-    const bySystem = new Map<number, SheetRect>();
-    for (const b of bars) {
-      for (const s of staves) {
-        const c = d.cells[`${b}:${s}`];
-        if (!c) continue;
-        const k = d.systemOf[b];
-        const r = bySystem.get(k);
-        bySystem.set(k, r ? { ...union(r, c), sheet: c.sheet } : c);
+    const ordered = [...new Set(bars)].sort((a, b) => a - b);
+    const previous = new Map<string, { staff: number; index: number }>();
+    for (const staff of [...new Set(staves)].sort((a, b) => a - b)) {
+      // A hidden cell, a skipped bar or a system break ends the run.
+      for (let i = 0; i < ordered.length;) {
+        const first = ordered[i++];
+        const cell = d.cells[`${first}:${staff}`];
+        if (!cell) continue;
+        let box: Rect = cell;
+        let last = first;
+        while (i < ordered.length && ordered[i] === last + 1 && d.systemOf[ordered[i]] === d.systemOf[first]) {
+          const next = d.cells[`${ordered[i]}:${staff}`];
+          if (!next || next.sheet !== cell.sheet) break;
+          box = union(box, next);
+          last = ordered[i++];
+        }
+        // A whole-system question still gets one ellipse when every row
+        // covers the same bars. Never span an intervening unmarked staff.
+        const key = `${cell.sheet}:${first}:${last}`;
+        const above = previous.get(key);
+        const index = above && above.staff === staff - 1 ? above.index : px.length;
+        px[index] = { ...(px[index] ? union(px[index], box) : box), sheet: cell.sheet };
+        previous.set(key, { staff, index });
       }
     }
-    px.push(...bySystem.values());
   }
   return px.map((r) => {
     const { width, height, padX, padY } = d.sheets[r.sheet] ?? d.sheets[0];

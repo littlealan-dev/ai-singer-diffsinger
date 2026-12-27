@@ -117,7 +117,7 @@ def test_circles_use_score_order_and_hide_private_details():
         assert quote["rule"] == dict(baseCredits=25, circledBarsPerCredit=3, rateVersion="2026-12-20")
 
 
-def test_unaligned_bars_are_paired_before_charging():
+def test_extra_file_bar_does_not_cancel_independent_pdf_gaps():
     review = _review()
     review.questions = []
     gate = Validation(
@@ -130,9 +130,31 @@ def test_unaligned_bars_are_paired_before_charging():
         ],
     )
     questions = reading_questions(_score(), review, gate)
-    assert len(questions) == 2
-    quote = make_quote(_record(questions=questions), {"barRanges": [[1, 4]]}, "example", 50, NOW)
-    assert quote["circledBars"] == 3
+    assert [(q["barIndexes"], len(q["staves"])) for q in questions] == [([2], 2), ([1], 0), ([3], 0)]
+    record = _record(questions=questions)
+    for ranges, spots, credits in [([[1, 4]], 4, 27), ([[2, 2]], 2, 26), ([[3, 4]], 1, 26)]:
+        quote = make_quote(record, {"barRanges": ranges}, "example", 50, NOW)
+        assert (quote["circledBars"], quote["credits"]) == (spots, credits)
+
+
+def test_missing_opening_and_trailing_bars_survive_an_extra_file_bar():
+    review = _review()
+    review.questions = []
+    gate = Validation(
+        line_up={1: 2, 2: 3, 3: None, 4: 4},
+        p1=[
+            Problem("bars", [], [], None, "totals"),
+            Problem("bars", [], [], 1, "missing opening"),
+            Problem("bars", [3], [], None, "extra"),
+            Problem("bars", [], [], 2, "missing last"),
+        ],
+    )
+    questions = reading_questions(_score(), review, gate)
+    assert [(q["barIndexes"], q.get("beforeBar")) for q in questions] == [
+        ([3], None), ([1], True), ([4], None),
+    ]
+    quote = make_quote(_record(questions=questions), {"barRanges": [[1, 1], [4, 4]]}, "example", 50, NOW)
+    assert quote["circledBars"] == 2
 
 
 @pytest.mark.parametrize(

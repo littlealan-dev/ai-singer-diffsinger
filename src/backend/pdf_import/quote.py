@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from src.musicxml.full_score import FullScore
 
+from .bars import missing_bars
 from .budget import expected_seconds
 from .fermata import FermataReview
 from .validate import Validation
@@ -41,6 +42,7 @@ class PdfQuestion(BaseModel):
     staves: list[Staff]
     need: Literal["fix", "check"] | None = None
     category: str | None = None
+    beforeBar: bool | None = None  # insertion before the first matched measure
     why: str | None = None  # the PDF reader's own explanation, word for word
 
 
@@ -83,25 +85,6 @@ def _system_bars(review: FermataReview):
             systems[page.page - 1, box.number] = current
             previous = pos
     return systems
-
-
-def _missing_bars(gate):
-    # The gate also emits a total-count diagnostic. Each unpaired PDF
-    # bar has a page, whereas the total and extra file bars do not.
-    missing = sum(p.category == "bars" and not p.bars and p.page is not None for p in gate.p1)
-    extra = sum(v is None for v in gate.line_up.values())
-    remaining = max(0, missing - extra)
-    previous_pdf = 0
-    previous_file = 1
-    for file_index, pdf_index in sorted(gate.line_up.items()):
-        if pdf_index is None:
-            continue
-        for _ in range(min(remaining, pdf_index - previous_pdf - 1)):
-            yield previous_file
-            remaining -= 1
-        previous_pdf, previous_file = pdf_index, file_index
-    for _ in range(remaining):
-        yield previous_file
 
 
 def _staves(score: FullScore) -> list[Staff]:
@@ -192,8 +175,13 @@ def _gate_questions(score, gate, covered):
         if labels and _staff_bars(item) <= covered:
             continue
         questions.append(item)
-    for j, i in enumerate(_missing_bars(gate)):
-        # An insertion at the previous bar's end costs one spot in total.
+    # Each unmatched PDF bar has a page. The totals diagnostic and extra
+    # draft measures do not. Count these too to include trailing omissions.
+    pdf_count = sum(i is not None for i in gate.line_up.values()) + sum(
+        p.category == "bars" and not p.bars and p.page is not None for p in gate.p1
+    )
+    for j, (_, i, before) in enumerate(missing_bars(gate.line_up, pdf_count)):
+        # Each insertion costs one spot, including one before the first bar.
         questions.append(
             PdfQuestion(
                 id=f"check-missing-{j}",
@@ -203,6 +191,7 @@ def _gate_questions(score, gate, covered):
                 bar=numbers[i],
                 bars=[numbers[i]],
                 barIndexes=[i],
+                beforeBar=True if before else None,
                 staves=[],
             )
         )

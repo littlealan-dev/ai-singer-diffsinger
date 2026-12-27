@@ -16,6 +16,7 @@ from fractions import Fraction
 
 from lxml import etree
 
+from .engrave import measure_rest_lengths
 from .models import Problem
 
 HEAD_KIND = {0xE0A2: "whole", 0xE0A3: "half", 0xE0A4: "black"}
@@ -86,6 +87,30 @@ def bar_edges(s, pg):
     return staves, left, right, edges
 
 
+def _opening_rest(staves, page, left, right):
+    """Some fonts leave only the short support line of a hanging whole rest in the vector facts."""
+    # Require a common rest column on every staff, on its second line from
+    # the top. Full staff lines, ledger lines and isolated strokes don't qualify.
+    columns = []
+    for staff in staves:
+        sp = staff["sp"]
+        centers = [
+            (x0 + x1) / 2
+            for x0, x1, y, _ in page.get("hlines", ())
+            if left < x0 < x1 < right
+            and 1.2 * sp <= x1 - x0 <= 2.15 * sp
+            and abs(y - staff["top"] - sp) <= 0.15 * sp
+        ]
+        if not centers:
+            return False
+        columns.append(centers)
+    tolerance = 0.5 * staves[0]["sp"]
+    return any(
+        all(any(abs(x - other) <= tolerance for other in row) for row in columns[1:])
+        for x in columns[0]
+    )
+
+
 def pdf_layout(facts):
     pages = {p["page"]: p for p in facts["pages"]}
     systems = []
@@ -127,14 +152,24 @@ def pdf_layout(facts):
                 (a == left or b == right + sp)
                 and not long_rest
                 and not any(g[0] in HEAD_KIND or g[0] in REST for g in inside)
+                and (a != left or b == right + sp or not _opening_rest(staves, pg, a, b))
             ):
-                continue  # clef and key before the first barline, a courtesy signature after the last
+                continue  # opening signatures only, or a courtesy signature after the last barline
             # a long rest's bars, each with its share of the sign (long_rests.py)
             x0, x1, n = long_rest or (a, b, 1)
             cuts = [a, *(x0 + k * (x1 - x0) / n for k in range(1, n)), b]
             bars += zip(cuts, cuts[1:], strict=False)
         if "bar_spans" in s:
             bars = s["bar_spans"]
+        # The first actual bar can follow an initial barline. Use its final
+        # span, including after a partial selection, for both representations.
+        opening_rest = False
+        if bars:
+            a, b = bars[0]
+            codes = {g[0] for g in glyphs if a <= (g[1] + g[2]) / 2 < b}
+            opening_rest = not any(0xE0A0 <= code <= 0xE0FF for code in codes) and (
+                bool(codes & REST) or _opening_rest(staves, pg, a, b)
+            )
         heads = defaultdict(list)  # (bar, staff) -> [(step, kind, x)]
         ottavas = Counter()
         for g in glyphs:
@@ -171,6 +206,7 @@ def pdf_layout(facts):
                 "page": s["page"],
                 "staves": staves,
                 "bars": bars,
+                "opening_rest": opening_rest,
                 "heads": heads,
                 "words": words,
                 "curves": curves,
@@ -245,6 +281,7 @@ def file_model(path):
     corpus, directions = _text(root)
     g0 = 0
     for part in root.findall("part"):
+        full_rests = dict(measure_rest_lengths(part))
         divisions, nstaves = 1, 1
         clef = {}
         shift = defaultdict(int)
@@ -253,6 +290,7 @@ def file_model(path):
                 measures.append(
                     {
                         "notes": defaultdict(list),
+                        "rest_lengths": {},
                         "lyrics": defaultdict(list),
                         "elisions": 0,
                         "ottavas": Counter(),
@@ -306,6 +344,8 @@ def file_model(path):
                         texts = [x.text or "" for x in ly.findall("text")]
                         M["elisions"] += max(0, len(texts) - 1)  # an elision tie between texts
                         M["lyrics"][(gs, ly.get("number", "1"))].append((on, "".join(texts)))
+                    if full_rests.get(el) is not None:
+                        M["rest_lengths"][gs] = full_rests[el]
                     if el.find("rest") is not None or el.find("pitch") is None:
                         continue
                     p = el.find("pitch")

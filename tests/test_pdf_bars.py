@@ -180,3 +180,17 @@ def test_rereading_pdf_does_not_move_marks_from_an_omitted_system():
         }
         systems, _ = engrave_check.read(cut)
         assert len(systems[0]["marks"]) == 1
+
+
+def test_partial_selection_keeps_only_insertions_owned_by_selected_anchors():
+    # Each case uses the same four printed measures. Include JSON keys,
+    # consecutive gaps, extra draft measures and disjoint selections.
+    for mapping, ranges, expected in [
+        ({"1": 3, "2": 4}, [(1, 1)], [1, 2, 3]),
+        ({1: 1, 2: 2, 3: None}, [(2, 2)], [2, 3, 4]),
+        ({1: 1, 2: None, 3: 3, 4: 4}, [(1, 1)], [1, 2]),
+        ({1: 1, 2: 2, 3: 4}, [(1, 1), (3, 3)], [1, 4]),
+        ({1: None, 2: 2, 3: 4}, [(2, 2)], [1, 2, 3]),
+    ]:
+        cut = facts_for_bars(_facts(), mapping, ranges)
+        assert [g[1] for g in cut["pages"][0]["glyphs"]] == [100 * i - 42 for i in expected]

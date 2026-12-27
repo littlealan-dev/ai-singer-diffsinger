@@ -66,7 +66,7 @@ export function pageViews(record: PdfImport, drawing: ScoreDrawing): PageView[] 
   });
   for (const q of record.questions) {
     const staves = q.staves.map((s) => (firstStaff.get(s.partId) ?? 1) + s.staff - 1);
-    const rects = circleRects(drawing, q.barIndexes, staves);
+    const rects = circleRects(drawing, q.barIndexes, staves, q.beforeBar);
     for (const view of views) {
       const here = rects.filter((r) => r.sheet === view.sheet);
       if (here.length) view.marks.push({ q, rects: here });
