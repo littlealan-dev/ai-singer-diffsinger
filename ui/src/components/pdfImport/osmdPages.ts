@@ -1,12 +1,14 @@
 // SIG-246: draw a MusicXML file with OSMD as the app lays out a score's pages (UI spec §5.5), and keep
-// each page. A4 pages, at the zoom the share page fits to the score (fitPageZoom: the largest zoom at which a
-// typical line holds 3 bars). The bars per line, the lines per page and the number of pages are OSMD's, not the
-// PDF's (Alan, 2026-12-20): the page picker shows these pages, however many there are.
+// each page. A4 pages, at the size of printed music (PRINT_ZOOM). The bars per line, the lines per page and the
+// number of pages are OSMD's, not the PDF's (Alan, 2026-12-20): the page picker shows these pages, however many
+// there are.
 // Each page ("sheet") is kept as an SVG string, with every bar's box on every staff, so thumbnails and the viewer
 // reuse the same drawing and the circles sit on it.
 import { applyPageLayoutZoom, fitPageZoom, SHARE_MIN_ZOOM } from "../../player/score";
 
 export const DRAW_WIDTH = 800; // px; thumbnails scale this down, the viewer scales it to the panel
+// A staff 6 mm tall on the A4 page, as in printed music: a score takes about as many pages as its PDF.
+const PRINT_ZOOM = 0.6;
 
 export type Rect = { x: number; y: number; w: number; h: number };
 export type SheetRect = Rect & { sheet: number }; // the A4 page it sits on, from 0
@@ -43,7 +45,8 @@ export async function drawScore(xml: string): Promise<ScoreDrawing> {
     return osmd;
   };
   const render = (osmd: InstanceType<typeof OpenSheetMusicDisplay>) => {
-    const zoom = fitPageZoom(osmd, xml, DRAW_WIDTH);
+    // Smaller only when a line couldn't hold 3 bars at that size.
+    const zoom = Math.min(PRINT_ZOOM, fitPageZoom(osmd, xml, DRAW_WIDTH));
     applyPageLayoutZoom(osmd, zoom, SHARE_MIN_ZOOM);
     osmd.render();
     return zoom;

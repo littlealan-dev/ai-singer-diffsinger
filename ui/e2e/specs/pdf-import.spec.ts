@@ -9,7 +9,7 @@ import { chooseReplace } from "../support";
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const SONG = "song-1";
 const IMPORT = "import-1";
-const BARS = 90;
+const BARS = 180; // enough for more than 2 pages
 
 /** A voice (one staff) and a piano (two staves), `bars` bars long; every part rests from bar `restsFrom` on. */
 function scoreXml(bars: number, restsFrom = Infinity): string {
@@ -363,6 +363,64 @@ test("the viewer puts each circle on its bars, with the reader's own explanation
   await expect(page.getByRole("dialog", { name: "Page 2", exact: true })).toContainText("Nothing on this page looked doubtful.");
   await page.keyboard.press("Escape");
   await expect(page.locator(".pdf-viewer")).toHaveCount(0);
+});
+
+test("zooming the viewer changes the page's size, not what is on it", async ({ page }) => {
+  await start(page, "zoom");
+  await addPdf(page);
+  await panel(page).getByRole("button", { name: "Open page 1" }).click();
+  const viewer = page.locator(".pdf-viewer");
+  const [zoomIn, zoomOut] = ["Zoom in", "Zoom out"].map((name) => viewer.getByRole("button", { name }));
+  const heading = await viewer.getByRole("heading").textContent();
+  const drawing = () => viewer.locator(".pdf-svg").innerHTML();
+  const [before, bars] = [await drawing(), await pageBars(page)];
+  /** The page's width in px, and every circle's box as a share of the page. */
+  const layout = () => viewer.locator(".pdf-page").evaluate((el) => {
+    const { width, height } = el.getBoundingClientRect();
+    return { width, circles: Array.from(el.querySelectorAll<HTMLElement>(".pdf-circle"), (c) =>
+      [c.offsetLeft / width, c.offsetTop / height, c.offsetWidth / width, c.offsetHeight / height]) };
+  });
+  const fitted = await layout();
+  expect(fitted.circles.length).toBeGreaterThan(4);
+  const sameAsFitted = async (scale: number) => {
+    const now = await layout();
+    expect(now.width / fitted.width).toBeCloseTo(scale, 2);
+    now.circles.flat().forEach((at, i) => expect(at).toBeCloseTo(fitted.circles.flat()[i], 2));
+    expect(await drawing()).toBe(before);
+    expect(await pageBars(page)).toEqual(bars);
+    await expect(viewer.getByRole("heading")).toHaveText(heading!);
+  };
+
+  for (let i = 0; i < 5; i += 1) await zoomIn.click();
+  await expect(viewer.locator(".zoom-value")).toHaveText("300%");
+  await expect(zoomIn).toBeDisabled();
+  await sameAsFitted(3);
+  // The whole page can be reached, from its left edge to its right one.
+  const edges = await viewer.locator(".pdf-viewer-scroll").evaluate((el) => {
+    const [view, sheet] = [el.getBoundingClientRect(), el.querySelector(".pdf-page")!];
+    el.scrollLeft = 0;
+    const left = sheet.getBoundingClientRect().left - view.left;
+    el.scrollLeft = el.scrollWidth;
+    return { left, right: view.right - sheet.getBoundingClientRect().right };
+  });
+  expect(edges.left).toBeGreaterThanOrEqual(0);
+  expect(edges.right).toBeGreaterThanOrEqual(0);
+  // A circle's note opens inside the view, wherever the circle is on the page.
+  const view = (await viewer.locator(".pdf-viewer-scroll").boundingBox())!;
+  await viewer.getByRole("button", { name: "Bar 7, Piano, lower staff" }).first().click();
+  const note = (await viewer.getByRole("dialog").boundingBox())!;
+  expect(note.x).toBeGreaterThanOrEqual(view.x);
+  expect(note.x + note.width).toBeLessThanOrEqual(view.x + view.width);
+  await page.keyboard.press("Escape");
+
+  // The size stays while moving between pages.
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer.locator(".zoom-value")).toHaveText("300%");
+  await page.keyboard.press("ArrowLeft");
+  for (let i = 0; i < 7; i += 1) await zoomOut.click();
+  await expect(viewer.locator(".zoom-value")).toHaveText("50%");
+  await expect(zoomOut).toBeDisabled();
+  await sameAsFitted(0.5);
 });
 
 test("bars folded into one rest sign all count, and each has its own circle", async ({ page }) => {

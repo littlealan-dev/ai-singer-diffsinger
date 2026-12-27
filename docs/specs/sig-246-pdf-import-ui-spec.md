@@ -292,9 +292,13 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
     Select all / Select none are hidden;
   - the chip reads "N spots left" and the review line "{n} spots left to check · click a page to see them".
 - **`PageViewer`:**
-  - the page drawn by OSMD at the panel's width;
+  - the page drawn by OSMD at the panel's width, at most 760 px;
+  - **− / + zoom** (Alan, 2026-12-27): 50% to 300% of that width, with the size shown between them (not at 640 px or
+    less). It makes the whole page bigger or smaller, like a PDF viewer. The page is not laid out again, unlike the
+    studio's zoom, so the bars, the page numbers and the circles stay as they are. The middle of the view stays put,
+    and the size stays while moving between pages;
   - one red ellipse per circle (§5.4), each a `<button>` whose `aria-label` is the note's title;
-  - the bar holds ‹ ›, "Page n of N", the page's tick, ✕, and Fix It at 980 px or less;
+  - the bar holds ‹ ›, "Page n of N", the zoom, the page's tick, ✕, and Fix It at 980 px or less;
   - a hint, "Tap a circle to see what I'll check";
   - keyboard: ← → move between pages, Esc closes.
 - **`Working`:** the ticked pages, small, with a scan line animation (CSS only). With reduced motion, the scan line
@@ -356,11 +360,12 @@ The B.2 sticky-note style stays in the prototype only. The product ships the cir
   - **The whole file, as the app lays out a score's pages** (`player/score.tsx`), with the same OSMD options. The
     pages are OSMD's: their number, the bars per line and the lines per page needn't match the PDF (Alan,
     2026-12-20). OSMD ignores the file's `new-system` and `new-page`.
-    - **bars per line:** the zoom is the share page's fitted zoom, `fitPageZoom`: the largest of 100%, 90% … 45% at
-      which a typical line holds 3 bars. The studio's own page view starts at 100%, which gave Adam's draft 1–3
-      bars a line (2 at the median); the fitted zoom, 70%, gives 3–4;
+    - **bars per line:** the zoom is 60% (Alan, 2026-12-27: the bars were too big and a page held too few). That is
+      the size of printed music, a staff 6 mm tall on A4. Over the 23 test scores, a score takes as many pages as
+      its PDF has pages of music (median 1.0×, at most 2.2×); the share page's fitted zoom, used before, took 2.3×.
+      A score whose lines couldn't hold 3 bars at 60% uses the share page's `fitPageZoom`, down to 45%;
     - **lines per page:** A4 portrait pages (`applyPageLayoutZoom`), so OSMD starts a page where an A4 page is
-      full. Adam's draft (6 PDF pages of music) makes 11 pages.
+      full. Adam's draft (6 PDF pages of music) makes 6 pages.
   - **Drawn once per file.** OSMD draws the file at a fixed width of 800 px. Each page's SVG (with OSMD's own
     `viewBox`, which carries the zoom), its first and last bar, and its bars' boxes (§5.4) are kept. The thumbnail
     is the page's SVG scaled down; the viewer shows it at the panel's width. Nothing is drawn again until the file
@@ -618,11 +623,12 @@ No file names and no titles are logged.
 **Playwright e2e** (`ui/e2e`), against a mocked API:
 - the drop gives skeletons, then the picker with the default ticks;
 - unticking a page re-quotes, and the price changes;
-- the drawing: OSMD's pages of the whole file at the fitted zoom on A4, each with its bars; no PDF page shown; the
+- the drawing: OSMD's pages of the whole file at 60% on A4, each with its bars; no PDF page shown; the
   circled bars per page add up to the import's;
 - the quote request: the ticked pages' bars as merged ranges; `{}` from round 2;
 - the viewer opens, the circles sit on OSMD's bars and staves, one ellipse per system, the note opens with
   Fermata's `why`, and with the copy for each check `category`;
+- zooming the viewer from 50% to 300%: the page's width changes; its drawing, bars and circles don't;
 - Fix It at 980 px and at 640 px;
 - Top up;
 - Cancel;

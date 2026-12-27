@@ -106,8 +106,9 @@
 .pdf-icon-button.small { width: 28px; height: 28px; border-radius: 8px; }
 .pdf-include { gap: 8px; color: var(--text-strong); white-space: nowrap; }
 .pdf-viewer-body { flex: 1; display: flex; align-items: stretch; min-height: 0; }
-.pdf-viewer-scroll { flex: 1; min-width: 0; overflow: auto; padding: 18px; display: flex; justify-content: center; }
-.pdf-page { position: relative; isolation: isolate; width: min(760px, 100%); height: fit-content; background: #fff; border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); }
+.pdf-viewer-scroll { flex: 1; min-width: 0; overflow: auto; padding: 18px; display: flex; }
+/* Auto margins, not justify-content: a page wider than the view must scroll to its left edge. */
+.pdf-page { position: relative; isolation: isolate; flex: none; margin: 0 auto; height: fit-content; background: #fff; border-radius: 6px; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5); }
 .pdf-nav {
   width: 52px; flex: none; padding: 0; border: 0; background: transparent; color: var(--text-strong); cursor: pointer;
   display: flex; align-items: center; justify-content: center;
@@ -133,6 +134,8 @@
   font-family: var(--pi-hand); font-size: 17px; line-height: 1.35;
 }
 .pdf-note.floating { position: absolute; }
+/* Only pointed at: it may cover its circle, and must not take the pointer from it. */
+.pdf-note.floating:not(.pinned) { pointer-events: none; }
 .pdf-note.drawer {
   position: fixed; left: 0; right: 0; bottom: 0; width: auto; border-radius: 18px 18px 0 0; padding: 16px 18px;
   padding-bottom: max(18px, env(safe-area-inset-bottom)); animation: pdf-up 0.18s ease-out;
@@ -142,7 +145,6 @@
 .pdf-note-head .pdf-icon-button { color: #1d1a26; border-color: rgba(0, 0, 0, 0.12); background: rgba(0, 0, 0, 0.03); }
 .pdf-note-head strong { color: var(--pi-red-ink); font-size: 18px; line-height: 1.25; }
 .pdf-note p { margin: 6px 0 0; }
-.pdf-note .pdf-note-foot { color: #6b6578; font-family: "Space Grotesk", system-ui, sans-serif; font-size: 12.5px; }
 
 @media (max-width: 640px) {
   .pdf-grid { grid-template-columns: repeat(2, 1fr); gap: 12px; }
@@ -150,6 +152,8 @@
   .pdf-viewer-head { gap: 8px; padding: 10px 12px; }
   .pdf-viewer-title h2 { font-size: 16px; }
   .pdf-include { font-size: 14px; }
+  .pdf-viewer-head .zoom-controls { gap: 4px; padding: 3px; }
+  .pdf-viewer-head .zoom-value { display: none; }
   .pdf-nav { width: 34px; }
   .pdf-viewer-scroll { padding: 10px 0; }
   .pdf-viewer-bar { flex-wrap: wrap; gap: 8px; }

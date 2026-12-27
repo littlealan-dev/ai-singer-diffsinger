@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import clsx from "clsx";
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, Minus, Plus, X } from "lucide-react";
 import { pdfImportNoteOpened, pdfImportViewerOpened } from "../../analytics";
 import { noteFor } from "./copy";
 import { barsIn, type PageView } from "./pages";
@@ -153,6 +153,9 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
   );
 }
 
+// The viewer's page sizes: 1 fits the panel.
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+
 function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls; index: number; onTopUp: () => void }) {
   const { views, drawing, setViewer, locked, active } = controls;
   const canContinue = active?.canContinue !== false;
@@ -163,6 +166,38 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
   const touch = isTouch();
   const shown = view.marks.find((mark) => mark.q.id === (pinned ?? hover)) ?? null;
   useEffect(() => { setPinned(null); setHover(null); }, [index]);
+
+  // Zooming makes the drawn page bigger or smaller. OSMD doesn't lay it out again, so every bar and circle stays put.
+  const [zoom, setZoom] = useState(1);
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const centre = useRef<[number, number] | null>(null);
+  const zoomBy = (step: 1 | -1) => {
+    const el = scroller.current;
+    if (el) {
+      centre.current = [
+        (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth, (el.scrollTop + el.clientHeight / 2) / el.scrollHeight,
+      ];
+    }
+    setZoom(ZOOMS[ZOOMS.indexOf(zoom) + step]);
+  };
+  // What was in the middle of the view stays there.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !centre.current) return;
+    el.scrollLeft = centre.current[0] * el.scrollWidth - el.clientWidth / 2;
+    el.scrollTop = centre.current[1] * el.scrollHeight - el.clientHeight / 2;
+  }, [zoom]);
+  // On a zoomed page a circle can start outside the view: its note moves to where it can be read.
+  const shownId = shown?.q.id;
+  useLayoutEffect(() => {
+    const el = scroller.current?.querySelector<HTMLElement>(".pdf-note.floating");
+    if (!el) return;
+    el.style.translate = "none";
+    const [seen, box] = [scroller.current!.getBoundingClientRect(), el.getBoundingClientRect()];
+    const move = (from: number, to: number, low: number, high: number) =>
+      from < low + 8 ? low + 8 - from : to > high - 8 ? Math.max(low + 8 - from, high - 8 - to) : 0;
+    el.style.translate = `${move(box.left, box.right, seen.left, seen.right)}px ${move(box.top, box.bottom, seen.top, seen.bottom)}px`;
+  }, [shownId, zoom]);
 
   const closeNote = () => {
     setPinned(null);
@@ -209,14 +244,23 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
             {view.label}{view.circled ? ` · ${view.circled} ${locked ? "left" : "circled"}` : ` · ${barsIn([view.bars])} bars`}
           </span>
         </div>
+        <div className="zoom-controls">
+          <button type="button" className="zoom-button" onClick={() => zoomBy(-1)} disabled={zoom === ZOOMS[0]} aria-label="Zoom out">
+            <Minus size={16} />
+          </button>
+          <span className="zoom-value">{Math.round(zoom * 100)}%</span>
+          <button type="button" className="zoom-button" onClick={() => zoomBy(1)} disabled={zoom === ZOOMS[ZOOMS.length - 1]} aria-label="Zoom in">
+            <Plus size={16} />
+          </button>
+        </div>
         <PageTick controls={controls} index={index} className="pdf-include"><span>Use this page</span></PageTick>
       </div>
       <div className="pdf-viewer-body">
         <button type="button" className="pdf-nav" onClick={() => setViewer(index - 1)} disabled={index === 0} aria-label="Previous page">
           <ChevronLeft size={22} />
         </button>
-        <div className="pdf-viewer-scroll" onClick={() => setPinned(null)}>
-          <div className="pdf-page">
+        <div ref={scroller} className="pdf-viewer-scroll" onClick={() => setPinned(null)}>
+          <div className="pdf-page" style={{ width: `calc(min(760px, 100%) * ${zoom})` }}>
             <PageArt view={view} drawing={drawing} alt={`Page ${index + 1}`} />
             {view.marks.flatMap(({ q, rects }, n) => rects.map((r, k) => (
               <button
@@ -272,13 +316,13 @@ function Note({ title, paragraphs, box, floating, focus, onClose }: {
   const below = box.y + box.h < 70;
   const style: CSSProperties | undefined = floating
     ? {
-        left: `${Math.min(Math.max(box.x, 2), 52)}%`,
+        left: `clamp(2%, ${box.x}%, 98% - min(340px, 90%))`, // the note's own width, in pdfImport.css
         ...(below ? { top: `calc(${box.y + box.h}% + 10px)` } : { bottom: `calc(${100 - box.y}% + 10px)` }),
       }
     : undefined;
   return (
     <div
-      className={clsx("pdf-note", floating ? "floating" : "drawer")}
+      className={clsx("pdf-note", floating ? "floating" : "drawer", { pinned: focus })}
       style={style}
       role="dialog"
       aria-label={title}
@@ -289,7 +333,6 @@ function Note({ title, paragraphs, box, floating, focus, onClose }: {
         <button ref={close} type="button" className="pdf-icon-button small" onClick={onClose} aria-label="Close"><X size={14} /></button>
       </div>
       {paragraphs.map((text) => <p key={text}>{text}</p>)}
-      <p className="pdf-note-foot">The AI will sort this out. Nothing for you to do.</p>
     </div>
   );
 }
