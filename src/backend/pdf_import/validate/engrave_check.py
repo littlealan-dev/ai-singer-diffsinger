@@ -28,7 +28,6 @@ or dynamic sits up or down, a sign drawn above or below, one head or two for a u
 
 """
 
-import itertools
 from collections import Counter, defaultdict
 from functools import cache
 
@@ -497,9 +496,11 @@ def bar_signs(sysm, bi, mapping):
     with the staves it may belong to: [(key options)]."""
     out = []
     for kind, code, positioned, x, y, sts in sysm["signs"].get(bi, []):
+        if sts[0] not in mapping:
+            continue
         opts = []
         for k in sts:
-            if k >= len(mapping):
+            if k not in mapping:
                 continue
             st = sysm["staves"][k]
             opts.append((kind, code, step_on(st, y) if positioned else None, mapping[k]))
@@ -920,9 +921,45 @@ def head_order(sysm, bi, p, staff_idx):
     return [frozenset(c[1]) for c in cols]
 
 
+def _staff_pairs(printed, rendered, bars, staff_ids, nstaff):
+    """PDF-local -> SVG-local staff, in order, for one pair of systems."""
+    np, nr = len(printed["staves"]), len(rendered["staves"])
+    if np == nr:
+        return {p: p for p in range(np)}
+    if np == nstaff and nr < np and staff_ids is not None:
+        # The PDF shows every staff. Verovio kept their original numbers even
+        # where it hid a silent staff in the middle of this system.
+        return {staff: r for r, staff in enumerate(staff_ids)}
+
+    # Either side may have fewer visible staves. Pair the smaller set with
+    # the ordered subset of the larger one sharing the most noteheads.
+    def heads(system, side):
+        rows = [Counter() for _ in system["staves"]]
+        for i, pair in enumerate(bars):
+            for kind, code, _, _, y, sts in system["signs"].get(pair[side], []):
+                if kind == "head":
+                    k = sts[0]
+                    rows[k][i, code, step_on(system["staves"][k], y)] += 1
+        return rows
+
+    small, large = heads(printed, 0), heads(rendered, 1)
+    if np > nr:
+        small, large = large, small
+    # best[i] holds the best match for the first i small rows so far.
+    best = [(0, ())] + [None] * len(small)
+    for j, row in enumerate(large):
+        for i in range(min(j + 1, len(small)), 0, -1):
+            score, indices = best[i - 1]
+            score += (small[i - 1] & row).total()
+            if best[i] is None or score > best[i][0]:
+                best[i] = (score, (*indices, j))
+    chosen = best[-1][1]
+    return dict(enumerate(chosen)) if np < nr else {p: r for r, p in enumerate(chosen)}
+
+
 def check(facts, xml_path, pdf_path, result):
     """Adds what differs to result. Returns the bars (0-based, file order) that begin a line in the PDF."""
-    pairs, measures = pdfgate.check(facts, xml_path, result)
+    pairs, measures, nstaff = pdfgate.check(facts, xml_path, result)
     pfacts = facts
     if pdf_path:
         pfacts = dict(facts, pieces=mk.pdf_pieces(pdf_path))
@@ -999,34 +1036,47 @@ def check(facts, xml_path, pdf_path, result):
         bars = pairs.get(s["i"], [])
         if not bars:
             continue
-        # which rendered staves this line shows: the order-kept choice whose heads agree best
+        # A PDF line may span several rendered systems with different hidden
+        # staves. Keep local geometry indices separate from score staff IDs.
         rs_list = [m_to_r.get(jj) for bi, jj in bars]
-        ns = len(s["staves"])
-        nr = max((len(rsys[r[0]]["staves"]) for r in rs_list if r), default=ns)
-        best = None
-        for combo in itertools.combinations(range(nr), ns):
-            score = 0
-            for (bi, _jj), r in zip(bars, rs_list, strict=False):
-                if not r:
-                    continue
-                rsm = rsys[r[0]]
-                ident = list(range(len(rsm["staves"])))
-                pc = Counter(o[0] for o, x in bar_signs(s, bi, list(combo)) if o[0][0] == "head")
-                rc = Counter(o[0] for o, x in bar_signs(rsm, r[1], ident) if o[0][0] == "head")
-                score += sum((pc & rc).values())
-            if best is None or score > best[0]:
-                best = (score, combo)
-            if ns == nr:
-                break
-        pmap = list(best[1]) if best else list(range(ns))
-        shown = set(pmap)
-        for (bi, jj), r in zip(bars, rs_list, strict=False):
+        by_line = defaultdict(list)
+        for (bi, _), r in zip(bars, rs_list, strict=True):
+            if r:
+                by_line[r[0]].append((bi, r[1]))
+        mappings = {}
+        for line, aligned in by_line.items():
+            ids = rfacts["systems"][line]["staff_ids"]
+            # Fall back to local order and head matching if the renderer
+            # omitted staff numbers or did not give an ordered subset.
+            if any(k is None or not 0 <= k < nstaff for k in ids) or ids != sorted(set(ids)):
+                ids = None
+            matched = _staff_pairs(s, rsys[line], aligned, ids, nstaff)
+            rmap = dict(enumerate(ids if ids is not None else range(len(rsys[line]["staves"]))))
+            mappings[line] = matched, {p: rmap[rp] for p, rp in matched.items()}, rmap
+        for (bi, jj), r in zip(bars, rs_list, strict=True):
             if not r:
                 continue
             rsm = rsys[r[0]]
-            ident = list(range(len(rsm["staves"])))
+            matched, pmap, rmap = mappings[r[0]]
+            shown = set(pmap.values())
+            # A silent staff may disappear. Printed music on an unmatched
+            # staff is a discrepancy, not a reason to stop checking the file.
+            for p in range(len(s["staves"])):
+                if p not in matched and any(
+                    kind in ("head", "breve head") and sts[0] == p
+                    for kind, _, _, _, _, sts in s["signs"].get(bi, [])
+                ):
+                    result.p1.append(
+                        Problem(
+                            "notes",
+                            [jj + 1],
+                            [p + 1] if len(s["staves"]) == nstaff else [],
+                            s["page"],
+                            f"measure {measures[jj]['number']}: PDF staff {p + 1} has notes but no rendered staff",
+                        )
+                    )
             ps = bar_signs(s, bi, pmap)
-            rr = [(o, x) for o, x in bar_signs(rsm, r[1], ident) if o[0][3] in shown]
+            rr = [(o, x) for o, x in bar_signs(rsm, r[1], rmap) if o[0][3] in shown]
             ps = [(o, x) for o, x in ps if comparable(o)]
             rr = [(o, x) for o, x in rr if comparable(o)]
             sp_ = s["staves"][0]["sp"]
@@ -1067,7 +1117,7 @@ def check(facts, xml_path, pdf_path, result):
                     del extra[k]
             # flags on one page, beams on the other, on notes of the same length
             pt, rt = tail_counts(s, bi), tail_counts(rsm, r[1])
-            alike = {k for p, k in enumerate(pmap) if pt and rt and pt[p] == rt[k]}
+            alike = {pmap[p] for p, rp in matched.items() if pt and rt and pt[p] == rt[rp]}
             for side, drawn in ((missing, flagged), (extra, beamed)):
                 for k in list(side):
                     if k[0] == "flag" and (k[3] in alike or alike == shown):
@@ -1082,11 +1132,11 @@ def check(facts, xml_path, pdf_path, result):
             for k, (mi, ex) in sorted(by_staff.items()):
                 bar_diffs.append((s["i"], jj, where, k, mi, ex))
             # order: the same heads, left to right
-            for p, k in enumerate(pmap):
+            for p, rp in matched.items():
+                k = pmap[p]
                 if any(kk[3] == k for kk in list(missing) + list(extra)):
                     continue
                 po = head_order(s, bi, p, k)
-                rp = k
                 ro = head_order(rsm, r[1], rp, k)
                 if po != ro and Counter(po) == Counter(ro):
                     result.p1.append(
@@ -1098,11 +1148,12 @@ def check(facts, xml_path, pdf_path, result):
                             f"{where} staff {k + 1}: the notes are in another order than printed",
                         )
                     )
-            for p, k in enumerate(pmap):
+            for p, rp in matched.items():
+                k = pmap[p]
                 bp = beam_counts(s, bi, p)
-                br = beam_counts(rsm, r[1], k)
-                same_heads = Counter(head_order(s, bi, p, k)) == Counter(head_order(rsm, r[1], k, k))
-                sp_s, sr = stem_counts(s, bi, p), stem_counts(rsm, r[1], k)
+                br = beam_counts(rsm, r[1], rp)
+                same_heads = Counter(head_order(s, bi, p, k)) == Counter(head_order(rsm, r[1], rp, k))
+                sp_s, sr = stem_counts(s, bi, p), stem_counts(rsm, r[1], rp)
                 if sp_s != sr and len(sp_s) == len(sr) and same_heads:
                     result.p1.append(
                         Problem(
@@ -1126,32 +1177,42 @@ def check(facts, xml_path, pdf_path, result):
                         )
                     )
         # per line: hairpins, curves, octave signs
-        rlines = sorted({r[0] for r in rs_list if r})
+        rlines = sorted(by_line)
         if len(rlines) == 1 and pdf_path:  # E8+E9: lines and curves, none named
+            rl = rlines[0]
+            matched, pmap, rmap = mappings[rl]
+            visible = set(matched.values())
             pj = dict(bars)  # both sides' bars as file measures
             to_j = lambda e, f: (f(e[0]), e[1], e[2])
             pm = [
                 dict(
                     m,
                     staff=pmap[m["staff"]],
-                    staves={pmap[k] for k in m["staves"] if k < len(pmap)},
+                    staves={pmap[k] for k in m["staves"] if k in pmap},
                     a=to_j(m["a"], pj.get),
                     b=to_j(m["b"], pj.get),
                     la=to_j(m["la"], pj.get),
                     lb=to_j(m["lb"], pj.get),
                 )
                 for m in s["marks"]
-                if m["staff"] < len(pmap)
+                if m["staff"] in pmap
             ]
-            rl = rlines[0]
 
             def rj(bi, rl=rl):
                 return rbar_of.get((rl, bi))
 
             rm = [
-                dict(m, a=to_j(m["a"], rj), b=to_j(m["b"], rj), la=to_j(m["la"], rj), lb=to_j(m["lb"], rj))
+                dict(
+                    m,
+                    staff=rmap[m["staff"]],
+                    staves={rmap[k] for k in m["staves"]},
+                    a=to_j(m["a"], rj),
+                    b=to_j(m["b"], rj),
+                    la=to_j(m["la"], rj),
+                    lb=to_j(m["lb"], rj),
+                )
                 for m in rsys[rl]["marks"]
-                if m["staves"] & set(shown)
+                if m["staves"] & visible
             ]
             miss, extra = match_marks(pm, rm)
             num = lambda e: measures[e[0]]["number"] if e[0] is not None else "?"

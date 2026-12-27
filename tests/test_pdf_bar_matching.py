@@ -168,3 +168,89 @@ def test_a_signature_after_the_barline_is_not_compared_as_the_bar(tmp_path):
     assert not result.p0, result.p0
     assert result.line_up == {1: 1, 2: 2, 3: 3, 4: 4}
     assert [p for p in result.p1 if p.bars] == []
+
+
+def test_decimal_divisions_durations_and_voice_cursor_are_exact(tmp_path):
+    from fractions import Fraction
+
+    from src.backend.pdf_import.validate import gate, pdfgate
+
+    # A second voice backs up one bar, waits three beats, then sings on beat four.
+    original = _score([4, 4, 4]).replace(
+        "</measure>",
+        "<backup><duration>4</duration></backup><forward><duration>3</duration><voice>2</voice></forward>"
+        "<note><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration>"
+        "<voice>2</voice><type>quarter</type></note></measure>",
+    )
+    path = tmp_path / "voice.musicxml"
+    path.write_text(original)
+    facts = svg_facts(render(path, {0}))
+    decimal = original.replace("<divisions>1</divisions>", "<divisions>1.5</divisions>")
+    for beats in (1, 3, 4):
+        decimal = decimal.replace(f"<duration>{beats}</duration>", f"<duration>{beats * 1.5}</duration>")
+    path.write_text(decimal)
+    measures, *_ = pdfgate.file_model(path)
+    assert measures[1]["notes"][0][-1][2] == Fraction(3)
+    assert gate.part_bars(path)[0][2][1][2]["1", "2"] == Fraction(4)
+    result = validate(facts, path)
+    assert not result.p0 and not result.p2
+
+
+def test_fewer_file_staves_preserve_the_matching_lower_staff(tmp_path):
+    # The printed top line was omitted altogether. Its notes need a finding,
+    # while the remaining lower line matches the single part in the file.
+    path = tmp_path / "one.musicxml"
+    path.write_text(_score([4]))
+    facts = svg_facts(render(path, {0}))
+    system = facts["systems"][0]
+    lower = system["staves"][0]
+    upper = dict(lower, lines=[y - 100 for y in lower["lines"]])
+    system["staves"].insert(0, upper)
+    page = facts["pages"][0]
+    page["vlines"] += [[x, y0 - 100, y1 - 100, w] for x, y0, y1, w in page["vlines"]]
+    page["glyphs"].append([QUARTER, 80, 86, upper["lines"][0], 20, 0, "notehead"])
+    result = validate(facts, path)
+    assert result.passed
+    assert [(p.category, p.bars) for p in result.p1] == [("notes", [1])]
+
+
+@pytest.mark.parametrize("middle_sounds", [False, True])
+def test_condensed_middle_staff_preserves_score_staff_numbers(tmp_path, monkeypatch, middle_sounds):
+    from lxml import etree
+
+    from src.backend.pdf_import.validate import engrave
+
+    def score(middle, bottom):
+        root = etree.fromstring(_score([4]))
+        template = root.find("part")
+        for number, pitch in ((2, middle), (3, bottom)):
+            part = deepcopy(template)
+            part.set("id", f"P{number}")
+            definition = deepcopy(root.find("part-list/score-part"))
+            definition.set("id", part.get("id"))
+            root.find("part-list").append(definition)
+            for note in part.findall("measure/note"):
+                if pitch:
+                    note.find("pitch/step").text = pitch
+                else:
+                    note.replace(note.find("pitch"), etree.Element("rest"))
+            root.append(part)
+        return etree.tostring(root)
+
+    path = tmp_path / "choir.musicxml"
+    path.write_bytes(score("D" if middle_sounds else None, "B"))
+    printed = svg_facts(render(path, {0}))
+    path.write_bytes(score(None, "A"))
+    # Simulate Verovio omitting staff 2 without depending on layout heuristics.
+    svg = etree.fromstring(render(path, {0})[0].encode())
+    for staff in svg.xpath('//*[@class="staff" and @data-n="2"]'):
+        staff.getparent().remove(staff)
+    condensed = [etree.tostring(svg, encoding="unicode")]
+    assert svg_facts(condensed)["systems"][0]["staff_ids"] == [0, 2]
+    monkeypatch.setattr(engrave, "render", lambda *args: condensed)
+    result = validate(printed, path)
+    assert result.passed
+    assert result.line_up == {1: 1}
+    assert [(p.category, p.staves) for p in result.p1] == (
+        ([("notes", [2])] if middle_sounds else []) + [("signs", [3])]
+    )

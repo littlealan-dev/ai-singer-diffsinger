@@ -34,6 +34,13 @@ def _breaks(xml_path, starts):
         for a in ("new-system", "new-page"):
             if a in pr.attrib:
                 del pr.attrib[a]
+    # E4 counts logical measures. Expand multirests only in the engraving copy,
+    # retaining every written measure and other measure-style instructions.
+    for rest in root.findall(".//measure-style/multiple-rest"):
+        style = rest.getparent()
+        style.remove(rest)
+        if not len(style):
+            style.getparent().remove(style)
     for st in list(
         root.iter("stem")
     ):  # house style: the engraver chooses stem directions (two voices: up and down)
@@ -99,6 +106,8 @@ def render(xml_path, system_starts=None, page_height=60000):
         {
             # one line: with no break to follow, "encoded" would wrap it where the renderer likes
             "breaks": "auto" if system_starts is None else "encoded" if any(system_starts) else "none",
+            # Keep the original score staff numbers when silent staves disappear.
+            "svgAdditionalAttribute": ["staff@n"],
             "pageWidth": 2400,
             "pageHeight": page_height,
             "adjustPageHeight": True,
@@ -171,6 +180,7 @@ def svg_facts(svgs):
             if "system" not in _classes(sysg):
                 continue
             staff_lines = {}  # staff order in the measure -> (lines, left, right)
+            staff_numbers = {}
             measures = []
             for meas in sysg.iter(SVG + "g"):
                 if "measure" not in _classes(meas):
@@ -186,6 +196,8 @@ def svg_facts(svgs):
                     ys = [p[1] for p in pts]
                     x0, x1 = min(p[0] for p in pts), max(p[2] for p in pts)
                     mx0, mx1 = min(mx0, x0), max(mx1, x1)
+                    number = stg.get("data-n", "")
+                    staff_numbers[k] = int(number) - 1 if number.isdecimal() else None
                     old = staff_lines.get(k)
                     staff_lines[k] = (ys, min(x0, old[1]) if old else x0, max(x1, old[2]) if old else x1)
                     ys_all.append(ys)
@@ -221,7 +233,14 @@ def svg_facts(svgs):
                 ys, x0, x1 = staff_lines[k]
                 st.append({"lines": [y * SCALE for y in ys], "left": x0 * SCALE, "right": x1 * SCALE})
             if st:
-                systems.append({"page": pno, "staves": st, "measures": measures})
+                systems.append(
+                    dict(
+                        page=pno,
+                        staves=st,
+                        measures=measures,
+                        staff_ids=[staff_numbers[k] for k in sorted(staff_lines)],
+                    )
+                )
         pages.append(
             {
                 "page": pno,

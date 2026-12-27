@@ -265,7 +265,7 @@ def file_model(path):
             t, last = Fraction(0), Fraction(0)
             for el in m:
                 if el.tag == "attributes":
-                    divisions = int(el.findtext("divisions") or divisions)
+                    divisions = Fraction(el.findtext("divisions") or divisions)
                     nstaves = int(el.findtext("staves") or nstaves)
                     for c in el.findall("clef"):
                         n = int(c.get("number", "1"))
@@ -275,9 +275,9 @@ def file_model(path):
                             int(c.findtext("clef-octave-change") or 0),
                         )
                 elif el.tag == "backup":
-                    t -= Fraction(int(el.findtext("duration")), divisions)
+                    t -= Fraction(el.findtext("duration")) / divisions
                 elif el.tag == "forward":
-                    t += Fraction(int(el.findtext("duration")), divisions)
+                    t += Fraction(el.findtext("duration")) / divisions
                 elif el.tag == "direction":
                     n = int(el.findtext("staff") or 1)
                     for o in el.iter("octave-shift"):
@@ -293,7 +293,7 @@ def file_model(path):
                             shift[n] = 0
                 elif el.tag == "note":
                     n = int(el.findtext("staff") or 1)
-                    dur = Fraction(int(el.findtext("duration") or 0), divisions)
+                    dur = Fraction(el.findtext("duration") or 0) / divisions
                     if el.find("chord") is not None:
                         on = last
                     else:
@@ -474,7 +474,7 @@ def check(facts, xml_path, result):
             problems.append(
                 Problem("words", [], [], word_pages[id(w)], f"PDF page text '{w[0]}' is not in the file")
             )
-    return dict(sys_pairs), measures
+    return dict(sys_pairs), measures, nstaff
 
 
 def _check_text(s, words, spans, measures, ncorpus, directions, problems):
