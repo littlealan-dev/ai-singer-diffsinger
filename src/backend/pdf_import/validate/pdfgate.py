@@ -326,14 +326,47 @@ def file_model(path):
 
 
 # ---------------------------------------------------------------- the checks
+def line_up(printed, written):
+    """Which PDF bar (its place in `printed`) is which bar of the file: the first is the first, the
+    second the second, and so on, whatever notes are in them. Only when one side has more bars is a bar
+    missing or extra, and then the notes themselves (their places on the staff) say which one: the order
+    kept, the bars paired are those most alike."""
+    n, m = len(printed), len(written)
+    if n == m:
+        return [(i, i) for i in range(n)]
+
+    def unlike(a, b):  # 0: the same notes, 1: none in common
+        total = a.total() + b.total()
+        return 1 - 2 * (a & b).total() / total if total else 0
+
+    # the cheapest way through both, a bar left without a partner costing as much as two bars with
+    # nothing in common
+    apart = [[unlike(a, b) for b in written] for a in printed]
+    cost = [[i + j for j in range(m + 1)] for i in range(n + 1)]
+    for i in range(1, n + 1):
+        for j in range(1, m + 1):
+            paired = cost[i - 1][j - 1] + apart[i - 1][j - 1]
+            cost[i][j] = min(paired, cost[i - 1][j] + 1, cost[i][j - 1] + 1)
+    pairs = []
+    i, j = n, m
+    while i and j:
+        if cost[i][j] == cost[i - 1][j - 1] + apart[i - 1][j - 1]:
+            i, j = i - 1, j - 1
+            pairs.append((i, j))
+        elif cost[i][j] == cost[i - 1][j] + 1:
+            i -= 1
+        else:
+            j -= 1
+    return pairs[::-1]
+
+
 def check(facts, xml_path, result):
     systems, loose = pdf_layout(facts)
     measures, nstaff, corpus, directions = file_model(xml_path)
     ncorpus = norm(corpus)
     problems = result.p1
 
-    # bars: the PDF's bars in reading order against the file's measures, aligned by their
-    # head counts (all staves together, so systems that leave out resting staves align too)
+    # bars: the PDF's bars in reading order against the file's measures
     pdf_bars = [(s, bi) for s in systems for bi in range(len(s["bars"]))]
 
     def file_heads(M, k):
@@ -368,39 +401,37 @@ def check(facts, xml_path, result):
             return False
         return True
 
-    a = [sum(len(v) for kk, v in s["heads"].items() if kk[0] == bi) for s, bi in pdf_bars]
-    b = [sum(sum(c.values()) for c in fh) for fh in fheads]
     if len(pdf_bars) != len(measures):
         problems.append(
             Problem("bars", [], [], None, f"the PDF has {len(pdf_bars)} bars, the file {len(measures)}")
         )
-    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
-    pairs = []
-    for _tag, i1, i2, j1, j2 in sm.get_opcodes():
-        n = min(i2 - i1, j2 - j1)
-        pairs += list(zip(range(i1, i1 + n), range(j1, j1 + n), strict=False))
-        for i in range(i1 + n, i2):
-            s, bi = pdf_bars[i]
-            problems.append(
-                Problem(
-                    "bars",
-                    [],
-                    [],
-                    s["page"],
-                    f"PDF page {s['page']} system {s['i'] + 1} bar {bi + 1} has no measure in the file",
-                )
+    pairs = line_up(
+        # (all staves together: some lines leave out the staves that rest)
+        [
+            Counter(h[:2] for (b, _), heads in s["heads"].items() if b == bi for h in heads)
+            for s, bi in pdf_bars
+        ],
+        [sum(fh, Counter()) for fh in fheads],
+    )
+    for i in sorted(set(range(len(pdf_bars))) - {i for i, _ in pairs}):
+        s, bi = pdf_bars[i]
+        problems.append(
+            Problem(
+                "bars",
+                [],
+                [],
+                s["page"],
+                f"PDF page {s['page']} system {s['i'] + 1} bar {bi + 1} has no measure in the file",
             )
-        for j in range(j1 + n, j2):
-            problems.append(
-                Problem(
-                    "bars", [j + 1], [], None, f"file measure {measures[j]['number']} has no bar in the PDF"
-                )
-            )
+        )
+    for j in sorted(set(range(len(measures))) - {j for _, j in pairs}):
+        problems.append(
+            Problem("bars", [j + 1], [], None, f"file measure {measures[j]['number']} has no bar in the PDF")
+        )
     sys_pairs = defaultdict(list)
     for i, j in pairs:
         s, bi = pdf_bars[i]
         sys_pairs[s["i"]].append((bi, j))
-    sys_measures = {k: [j for bi, j in v] for k, v in sys_pairs.items()}
     result.line_up = dict.fromkeys(range(1, len(measures) + 1))
     result.line_up.update({j + 1: i + 1 for i, j in pairs})
 
@@ -421,21 +452,20 @@ def check(facts, xml_path, result):
         s["map"] = list(best[1]) if best else list(range(ns))
 
     for s in systems:
-        js = sys_measures.get(s["i"], [])
-        if not js:
+        spans = {j: s["bars"][bi] for bi, j in sys_pairs.get(s["i"], [])}
+        if not spans:
             continue
         if not s["cut"]:
-            _check_text(s, s["words"], js, measures, ncorpus, directions, problems)
+            _check_text(s, s["words"], spans, measures, ncorpus, directions, problems)
             continue
         # When a system is cut, compare the PDF and file over the same
         # individual bars, so words moved between bars cannot pass.
-        for bi, j in sys_pairs[s["i"]]:
-            left, right = s["bars"][bi]
+        for j, (left, right) in spans.items():
             words = [w for w in s["words"] if left <= (w[1] + w[2]) / 2 < right]
             parts = [_text(el) for el in measures[j]["elements"]]
             local_text = norm(" ".join(text for text, _ in parts))
             local_directions = set().union(*(dirs for _, dirs in parts))
-            _check_text(s, words, [j], measures, local_text, local_directions, problems)
+            _check_text(s, words, {j: (left, right)}, measures, local_text, local_directions, problems)
 
     word_pages = {id(w): p["page"] for p in facts["pages"] for w in p["words"]}
     for w in loose:
@@ -447,14 +477,19 @@ def check(facts, xml_path, result):
     return dict(sys_pairs), measures
 
 
-def _check_text(s, words, js, measures, ncorpus, directions, problems):
+def _check_text(s, words, spans, measures, ncorpus, directions, problems):
+    """spans: this system's bars, {file measure: (left, right) in the PDF}, in order."""
+
+    def sung(j, key):
+        items = measures[j]["lyrics"].get(key, [])
+        return "".join(txt for _on, txt in sorted(items, key=lambda x: x[0]))
+
     verses = defaultdict(str)  # (staff, number) -> text over this system's bars
-    for j in js:
-        for (gs, num), items in measures[j]["lyrics"].items():
-            for _on, txt in sorted(items, key=lambda x: x[0]):
-                verses[(gs, num)] += txt
+    for j in spans:
+        for key in measures[j]["lyrics"]:
+            verses[key] += sung(j, key)
     used = set()
-    pending = defaultdict(list)  # staff -> lyric errors, settled by the letters test below
+    pending = defaultdict(list)  # staff -> (bars, lyric error), settled by the letters test below
     printed = defaultdict(str)  # staff -> every lyric line printed under it, labels off
     lines = defaultdict(list)
     for w in words:
@@ -532,10 +567,16 @@ def _check_text(s, words, js, measures, ncorpus, directions, problems):
         )
         if best and difflib.SequenceMatcher(None, best[1], body).ratio() >= 0.6:
             used.add(best[0])
-            pending[above[-1]].append(
+            wrong = []  # the bars whose printed syllables aren't the file's
+            for j, (left, right) in spans.items():
+                here = "".join(w[0] for w in kept if left <= (w[1] + w[2]) / 2 < right)
+                if norm(own(here)) != norm(own(sung(j, best[0]))):
+                    wrong.append(j)
+            detail = (
                 f"PDF page {s['page']} system {s['i'] + 1}, lyric line '{text.strip()}' (label {label.group(0) if label else '-'}): "
                 f"the file's staff {best[0][0] + 1} verse {best[0][1]} reads '{verses[best[0]]}'"
             )
+            pending[above[-1]].append((wrong, detail))
         else:
             for w in ws:
                 nw = norm(w[0])
@@ -551,14 +592,14 @@ def _check_text(s, words, js, measures, ncorpus, directions, problems):
                     )
     for key, v in verses.items():
         if norm(v) and key not in used:
-            pending[key[0]].append(
-                f"PDF page {s['page']} system {s['i'] + 1}: the file's staff {key[0] + 1} verse {key[1]} '{v}' matches no printed line"
-            )
+            detail = f"PDF page {s['page']} system {s['i'] + 1}: the file's staff {key[0] + 1} verse {key[1]} '{v}' matches no printed line"
+            pending[key[0]].append(([j for j in spans if norm(sung(j, key))], detail))
     # a syllable printed between two verse lines can be read into either: where the lines
     # don't pair up one to one, the letters under the staff must still be the file's letters
     for st_, errs in pending.items():
         mine = "".join(norm(v) for key, v in verses.items() if key[0] == st_)
         if Counter(mine) != Counter(printed.get(st_, "")):
-            problems.extend(
-                Problem("lyrics", [j + 1 for j in js], [st_ + 1], s["page"], detail) for detail in errs
+            problems.extend(  # no bar to blame: the whole line
+                Problem("lyrics", [j + 1 for j in wrong or spans], [st_ + 1], s["page"], detail)
+                for wrong, detail in errs
             )

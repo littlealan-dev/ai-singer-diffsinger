@@ -58,7 +58,19 @@ def test_phase_zero_parity(score, record_property):
     actual = Counter(
         (level, problem.category) for level in ("p0", "p1", "p2") for problem in getattr(result, level)
     )
-    assert actual == _expected(reference)
+    expected = _expected(reference)
+    # A flag drawn as a beam used to be a sign and a beam problem per bar; now one warning names them all.
+    redrawn = [("p1", "signs"), ("p1", "stems")]
+    fewer = [expected.pop(k, 0) - actual.pop(k, 0) for k in redrawn]
+    assert min(fewer) >= 0 and bool(max(fewer)) == bool(actual.pop(("p2", "flags"), 0))
+    if score == "15":
+        # Phase 0 matched bars by their number of notes. 21 bars of this score found no partner, though both
+        # sides have the same number: they were called missing, and the words of two whole lines went unread.
+        assert expected.pop(("p1", "bars")) == 42 and not actual["p1", "bars"]
+        assert actual.pop(("p1", "words")) > expected.pop(("p1", "words"))
+        for kind in (("p1", "lyrics"), ("p2", "marks")):
+            assert actual.pop(kind) < expected.pop(kind)
+    assert actual == expected
     assert not result.p0
     assert result.passed == (not reference["P0"])  # P1 no longer fails a file (Alan, 2026-12-25)
     assert "pieces" not in facts
@@ -69,7 +81,8 @@ def test_phase_zero_parity(score, record_property):
     if score == "08":
         first = [p for p in result.p1 if p.detail.startswith("measure 0 ")]
         assert first and all(p.bars == [1] for p in first)
-        assert any(len(p.bars) > 1 for p in result.p1 if p.category == "lyrics")
+        # a lyric line names only the bars whose words differ
+        assert {len(p.bars) for p in result.p1 if p.category == "lyrics"} == {1}
 
 
 def test_invalid_xml_is_p0(tmp_path):

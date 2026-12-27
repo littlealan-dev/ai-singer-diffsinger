@@ -12,6 +12,9 @@ rendering) and then through pdfgate.pdf_layout, so both are seen the same way. C
            fermatas, dynamics, ornaments, tuplet numbers, repeat dots, segno and coda by kind.
            The same staff positions in the same left-to-right order.
 - beams:   per bar and staff, the number of beam lines.
+- flags:   a flag on one page and a beam on the other, on notes of the same length, are the same
+           notes drawn another way: one P2 finding names every such bar. Lengths are compared by
+           the tails on each stem (its beam lines and its flag's strokes).
 - stems:   per bar, staff and note column, the number of stems (not their direction).
 - marks:   per line and staff, every other drawn line and curve, none named (hairpins, slurs,
            ties, octave lines, brackets...): the same rough shape (curved or straight; where a
@@ -598,6 +601,40 @@ def beam_counts(sysm, bi, p):
     return out
 
 
+def tail_counts(sysm, bi):
+    """{staff: for each note column with short notes, left to right, the tails of its stems}. A stem's
+    tails are the beam lines it meets and its flag's strokes: 1 for an eighth and 2 for a 16th,
+    whichever way they are drawn. None if a flag is on no stem: the lengths can't be compared."""
+    sp = sysm["staves"][0]["sp"]
+    stems = []  # [x, tip, up, staff, x of its head, tails]
+    for vx, y0, y1, hx, st, up in sysm["stems_at"].get(bi, []):
+        if any(abs(o[0] - vx) < 0.2 * sp and o[2:4] == [up, st] for o in stems):
+            continue  # one stem drawn twice, or in two pieces
+        ys = []
+        for x0, x1, _sts, yl, yr in sysm["beam_boxes"].get(bi, []):
+            if x0 - 0.2 * sp <= vx <= x1 + 0.2 * sp:
+                y = yl + (yr - yl) * min(1, max(0, (vx - x0) / max(x1 - x0, 1e-6)))
+                # a beam over a neighbour's stem doesn't meet this one; pieces of one line are one
+                if y0 - 0.6 * sp <= y <= y1 + 0.6 * sp and all(abs(y - o) >= 0.4 * sp for o in ys):
+                    ys.append(y)
+        stems.append([vx, y0 if up else y1, up, st, hx, len(ys)])
+    for kind, code, _pos, x, y, _sts in sysm["signs"].get(bi, []):
+        if kind != "flag":
+            continue
+        off = [(abs(x - 0.5 * sp - o[0]), abs(o[1] - y)) for o in stems]  # a flag is a space wide
+        near = [(dx + dy, n) for n, (dx, dy) in enumerate(off) if dx < 0.6 * sp and dy < 2 * sp]
+        if not near:
+            return None
+        stems[min(near)[1]][5] += (code - 0xE240) // 2 + 1
+    cols = {p: [] for p in range(len(sysm["staves"]))}
+    for _x, _tip, _up, st, hx, n in sorted(stems, key=lambda o: o[4]):
+        if n and cols[st] and hx - cols[st][-1][0] < 1.3 * sp:
+            cols[st][-1][1].append(n)
+        elif n:
+            cols[st].append([hx, [n]])
+    return {p: [sorted(tails) for _, tails in c] for p, c in cols.items()}
+
+
 STRUCTURE = {
     "staff line",
     "barLine",
@@ -913,6 +950,8 @@ def check(facts, xml_path, pdf_path, result):
 
     bar_diffs = []  # (line, where, staff, missing, extra): emitted at the end
     gap_diffs = {}  # gap index -> (where, missing, extra)
+    flagged = defaultdict(set)  # staff -> measures where the PDF has flags and the file beams
+    beamed = defaultdict(set)  # and the other way round
 
     def gap_cmp(k, where, pc, rc):
         pc = Counter({key: n for key, n in pc.items() if comparable([key])})
@@ -953,7 +992,9 @@ def check(facts, xml_path, pdf_path, result):
                 f"the comparison may be off",
             )
         )
-    m_to_r = {v: k for k, v in rbar_of.items()}
+    m_to_r = {}
+    for r, jj in rbar_of.items():
+        m_to_r.setdefault(jj, r)  # the bar itself, not the next line's signature printed after its barline
     for s in psys:
         bars = pairs.get(s["i"], [])
         if not bars:
@@ -1024,6 +1065,14 @@ def check(facts, xml_path, pdf_path, result):
             for k in list(extra):
                 if k[0] == "head" and twin(rr, k, rsm["staves"][0]["sp"]) and any(o[0] == k for o, x in ps):
                     del extra[k]
+            # flags on one page, beams on the other, on notes of the same length
+            pt, rt = tail_counts(s, bi), tail_counts(rsm, r[1])
+            alike = {k for p, k in enumerate(pmap) if pt and rt and pt[p] == rt[k]}
+            for side, drawn in ((missing, flagged), (extra, beamed)):
+                for k in list(side):
+                    if k[0] == "flag" and (k[3] in alike or alike == shown):
+                        drawn[k[3]].add(jj)
+                        del side[k]
             where = f"measure {measures[jj]['number']} (PDF page {s['page']} line {s['i'] + 1} bar {bi + 1})"
             by_staff = defaultdict(lambda: [Counter(), Counter()])
             for k, n in missing.items():
@@ -1065,7 +1114,7 @@ def check(facts, xml_path, pdf_path, result):
                             f"bar {bi + 1}): stems per note printed {sp_s}, the file's {sr}",
                         )
                     )
-                if bp != br and len(bp) == len(br) and same_heads:
+                if bp != br and len(bp) == len(br) and same_heads and k not in alike:
                     result.p1.append(
                         Problem(
                             "stems",
@@ -1172,6 +1221,19 @@ def check(facts, xml_path, pdf_path, result):
                     f"[{', '.join(_fmt(mi))}]; in the file but not printed [{', '.join(_fmt(ex))}]",
                 )
             )
+    ways = (("separate flags", "beams", flagged), ("beams", "separate flags", beamed))
+    result.p2[:0] = [  # first of the warnings: one line for the whole score
+        Problem(
+            "flags",
+            sorted({jj + 1 for js in drawn.values() for jj in js}),
+            sorted(k + 1 for k in drawn),
+            None,
+            f"the PDF prints {printed} where the file has {has}, on notes of the same length: "
+            + "; ".join(f"staff {k + 1} measures {_ranges(js, measures)}" for k, js in sorted(drawn.items())),
+        )
+        for printed, has, drawn in ways
+        if drawn
+    ]
     for g, (where, mi, ex) in sorted(gap_diffs.items()):
         if mi or ex:
             result.p1.append(
@@ -1185,6 +1247,18 @@ def check(facts, xml_path, pdf_path, result):
                 )
             )
     return starts
+
+
+def _ranges(js, measures):
+    """The measures' own numbers: 2-3, 6, 9-15."""
+    runs = []
+    for j in sorted(js):
+        if runs and j == runs[-1][1] + 1:
+            runs[-1][1] = j
+        else:
+            runs.append([j, j])
+    name = lambda j: str(measures[j]["number"])
+    return ", ".join(name(a) if a == b else f"{name(a)}-{name(b)}" for a, b in runs)
 
 
 def _fmt(c):

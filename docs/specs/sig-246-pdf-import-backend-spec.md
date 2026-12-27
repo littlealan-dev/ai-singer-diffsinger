@@ -489,7 +489,7 @@ create_import(session, file, replace):
         FermataUnreadable  → refused pdf_unreadable
     review.refusal → refused: no vector music on any page → pdf_scanned, else pdf_unreadable
     draft = review.musicxml; parse it with FullScore (§12); fails → refused pdf_unreadable
-    facts = long_rests.write_out(fermata.facts(pdf)) → facts_full.json   # C1, all pages; §9: long rests as bars
+    facts = long_rests.write_out(split_bars.join(fermata.facts(pdf))) → facts_full.json   # C1, all pages; §9
     gate = validate(draft, pdf, facts).p1 → draft_gate.json       # C6, §9; about 2 s for the largest score (Adam)
         a crash in the check → log it, and go on with Fermata's questions only (the price then counts only those)
     counts = musicPages, staffBars, unreadStaffBars from the review → fermata (telemetry)
@@ -777,20 +777,50 @@ Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
 |---|---|---|
 | **P0**, can't read or can't validate | G1 well-formed XML; G2 music21 reads it; E4 Verovio draws as many bars as the file has; the check itself crashing | blocks the file |
 | **P1**, doesn't match the PDF | E1 bars; E2 lyric lines; E3 other words; E5 every music-font sign; E6 noteheads; E7 stems and beams | shown to the agent by `check`; saved in the record's `checks`; doesn't block (Alan, 2026-12-25). In Fermata's draft they are circled (D15) |
-| **P2**, a warning | G6 a voice longer than the time signature; G7 no voice fills a bar (first and last bar aside); E8+E9 lines and curves | shown to the agent by `check`; saved in the record's `checks`; doesn't block |
+| **P2**, a warning | G6 a voice longer than the time signature; G7 no voice fills a bar (first and last bar aside); E8+E9 lines and curves; flags drawn as beams, or beams as flags, on notes of the same length | shown to the agent by `check`; saved in the record's `checks`; doesn't block |
 
 - **Nothing is compared with Fermata's draft.**
 - **Each problem is returned as data:** `{category, bars, staves, page, detail}`. `category` is the check: `bars`
   (E1), `lyrics` (E2), `words` (E3), `signs` (E5), `notes` (E6) or `stems` (E7). `bars` counts from 1 in score
   order, like the agent's items, not by the file's own bar numbers: Fermata's Obradors draft numbers its first bar
-  "0". A problem found on a whole lyric line names that system's bars; a word missing from the file names none.
+  "0". A lyric line that differs names only the bars whose printed syllables aren't the file's, or the whole line
+  when no single bar differs (Alan, 2026-12-26); a word missing from the file names none.
   `detail` is for the agent and the logs only; the user never sees it (UI spec §5.4).
 - **The engraving** is made by Verovio with the PDF's own line breaks, so layout never counts. A score of one line
   stays on one line.
+- **A flag and a beam are the same note length** (Alan, 2026-12-26). Fermata's draft beams notes that the PDF prints
+  with separate flags. That was a wrong circle on almost every bar of the Chinese hymn. So the check counts the tails
+  on each stem, and Fermata's code stays as it is:
+
+  ```
+  tails of a stem = the beam lines it meets + its flag's strokes      # eighth 1, 16th 2, …
+
+  same tails on every note column of the staff-bar → no `signs` or `stems` problem for its flags and beams;
+                                                     the bar goes into one P2 finding, `flags`
+  different tails, or a flag on no stem            → a P1 problem, as before
+  ```
+
+  `flags` is one line for the whole score ("the PDF prints separate flags where the file has beams, on notes of the
+  same length: staff 1 measures 2-3, 6-7, …"), first among the warnings, so the agent can still match the PDF. A
+  second line covers the other direction.
 - **A printed long rest counts as its number of bars** (Alan, 2026-12-26). The PDF prints several bars of rest as one
   sign with a number; Fermata's draft holds that many bars. So the PDF's facts are written out the same way before
   anything uses them. The rule for what is a long rest is the reader's own: on every staff of the line, a thick bar
   along the middle line, or old-style rests that add up to the number, with a number centred on it.
+- **Bars are matched by counting barlines, never by their number of notes** (Alan, 2026-12-27). Matching by note
+  counts paired PDF bar 26 of the Matthews score with bar 38 of the draft, and circled twelve correct bars whole.
+
+  ```
+  same number of bars on both sides → PDF bar k is the file's bar k, whatever notes are in them
+  different numbers                 → a bar is missing or extra; the notes themselves (their places on the staff)
+                                      say which one, the order kept → a `bars` problem that names it
+  ```
+
+  - **A bar ends at a barline, not where its line ends.** A line that ends with no barline ends inside a bar, and
+    the next line goes on with it up to its first barline. The PDF's facts are put together that way before anything
+    uses them, so the chosen bars and the repair get the whole bar too. The rule is the reader's own; a line that
+    opens with a time signature starts a bar. An accidental printed again after the break isn't a second one.
+  - **A signature printed after a line's last barline** (a warning of the next line's) is not compared as that bar.
 
 **Must be done before launch (phase B0):**
 1. Fix the crash on Matthews (an index error in `beam_counts`). A crash is P0, so today a correct file fails.
@@ -844,11 +874,9 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
   - A circle around a whole system (a `part` question) counts every bar on every staff in it.
   - Words missing from the file (a subtitle, a credit) have no bar: together they make one circle round the title
     area and count 1, whatever bars are chosen: words outside the music are always transcribed and checked (§9).
-  - **Bars the check can't line up.** The bar check lines the file's bars up with the PDF's by how many noteheads
-    each holds. A bar whose notes differ too much can't be lined up, so it is reported twice: as a PDF bar with no
-    file bar, and as a file bar with no PDF bar. Each such pair is one bar with wrong notes: it is circled once, on
-    the file's bar, on every staff. Only what is left over after pairing is a missing bar (circled at the end of the
-    bar before it, counted 1) or an extra one (circled whole).
+  - **Missing and extra bars.** Bars are matched by counting barlines (§9). Only when the PDF and the file have
+    different numbers of bars is one missing (circled at the end of the bar before it, counted 1) or extra (circled
+    whole).
   - This is the number the card shows, so users can check their price.
 - **Users are told:** "Fix It costs 25 credits, plus 1 for every 3 bars I've circled."
 - **There is no page term.** With the current prompt, each page adds only about $0.05 of cost. The agent now gets
@@ -882,12 +910,17 @@ budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.1
 | **All 10** | | | | **430** | **$55.90** | **$21.52** | **2.60×** | $43.00 | 50% |
 
 - **"The gate adds"** counts the staff-bars of the gate's problems that Fermata's circles don't already cover, plus 1
-  for the missing words. Lyric problems name a whole lyric line, so they cover that system's bars on that staff.
+  for the missing words. In these counts a lyric problem still covered its whole line.
+- **Since 2026-12-26 fewer bars are circled** (flags and lyric lines, §9): 849 → 404 staff-bars over 20 test scores,
+  so credits and budgets fall too. The values above are not refitted yet: **do it before launch.** Fauré's latest run
+  cost $2.49, and its budget is now $2.60 instead of $4.00.
+- **Matching bars by their barlines (2026-12-27, §9) takes away more false circles:** 1,431 → 1,176 over 23 test
+  scores. Matthews falls from 733 to 534, Adam from 187 to 157 and "The Lord Is in His Holy Temple" from 22 to 5.
 - **Lines and curves (E8+E9) are not circled.** They are P2, a warning only (§9). The first counts of 2026-12-20
   used the b2e results file, which still had them in P1, and counted Adam's unlined bars twice; both were corrected
   the same day.
-- **Adam's draft has as many bars as the PDF, but 21 of them can't be lined up** because their notes differ. Each is
-  reported twice and counted once, on all 5 staves. That is most of what the gate adds for Adam (103).
+- **Adam's 103 were mostly false:** the draft has as many bars as the PDF, but bars were matched by note counts then,
+  and 21 of them found no partner. Each was reported twice and counted once, on all 5 staves.
 - **A false alarm costs the user** a third of a credit and shows a wrong circle, so the validator work in §9 must be
   done before launch.
 - **Revenue covers the most a job can spend.**

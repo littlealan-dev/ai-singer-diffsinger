@@ -30,7 +30,7 @@ from . import fermata, job
 from .finish import finish
 from .quote import ImportErrorCode, PdfImportQuote, PdfQuestion, make_quote, reading_questions
 from .store import Store, event, now, prefix
-from .validate import Validation, long_rests, validate
+from .validate import Validation, long_rests, split_bars, validate
 from .validate.marks import _pdfium_lock
 
 logger = logging.getLogger(__name__)
@@ -232,7 +232,7 @@ def _read(record, path, limits):
                 draft = path.with_name("draft.musicxml")
                 draft.write_text(review.musicxml, encoding="utf-8")
                 score = full_score_from_musicxml(draft)
-                facts = long_rests.write_out(fermata.facts(pdf))
+                facts = long_rests.write_out(split_bars.join(fermata.facts(pdf)))
                 gate = _gate(facts, draft, path)
                 assets.update(
                     {
