@@ -32,6 +32,7 @@ use std::collections::BTreeMap;
 
 mod final_t;
 mod nasal_gr;
+mod english_fv;
 
 const BLOCK: usize = 128;
 /// a phrase is scheduled this long before its first gesture is due (s)
@@ -99,6 +100,7 @@ struct Phrase {
 
 struct Prepared {
     voice: HumanVoice,
+    frication: english_fv::Frication,
     fs: f64,
     phrases: Vec<Phrase>,
     next_phrase: usize,
@@ -228,7 +230,7 @@ fn prepare(st: &mut State, req: &Value) -> Res {
     let adapt_t = song.language == "en" && song.gestures.is_empty()
         && !song.artic_hold.contains_key("velum") && !song.artic_offsets.contains_key("velum");
     // Leave manual articulation and custom anatomy entirely in the caller's hands.
-    let adapt_gr = adapt_t && song.artic_offsets.is_empty()
+    let adapt_english = adapt_t && song.artic_offsets.is_empty()
         && song.artic_hold.is_empty() && song.body_shape.is_empty();
     let mut matched = vec![false; offsets.len()];
     let mut count = 0usize;
@@ -246,6 +248,7 @@ fn prepare(st: &mut State, req: &Value) -> Res {
     let mut end = 0.0f64;
     let mut skipped = ipa::SkippedIpa::default();
     let mut all_ipa = String::new();
+    let mut frication = english_fv::Frication::new(&voice);
     for g in &groups {
         let notes: Vec<SungNote> = g.iter().map(|n| SungNote { midi: n.midi, beats: n.dur, syl: n.syl.clone() }).collect();
         for n in g {
@@ -282,8 +285,9 @@ fn prepare(st: &mut State, req: &Value) -> Res {
                 return Err("phrase exceeds gesture capacity".into());
             }
         }
-        if adapt_gr {
+        if adapt_english {
             nasal_gr::adapt(&plan.segments, &mut gestures, body);
+            frication.plan(&plan.segments, &mut gestures, body, end);
         }
         count += gestures.len();
         if count > 200_000 { return Err("gesture budget exceeded".into()); }
@@ -318,7 +322,7 @@ fn prepare(st: &mut State, req: &Value) -> Res {
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
     let total = ((end + song.tail) * fs).round() as usize;
     let n_phrases = groups.len();
-    st.song = Some(Prepared { voice, fs, phrases, next_phrase: 0, events, next_event: 0, total, done: 0, buf: vec![0.0; 1 << 16] });
+    st.song = Some(Prepared { voice, frication, fs, phrases, next_phrase: 0, events, next_event: 0, total, done: 0, buf: vec![0.0; 1 << 16] });
     Ok(json!({
         "samples": total, "earliest": earliest, "gestures": count,
         "sampleRate": fs,
@@ -455,6 +459,7 @@ pub extern "C" fn sw_render(n: usize) -> *const f32 {
                 p.next_event += 1;
             }
             let m = BLOCK.min(n - i);
+            p.frication.update(&mut p.voice, (p.done as f64 + 0.5 * m as f64) / p.fs);
             p.voice.render(&mut p.buf[i..i + m]);
             i += m;
             p.done += m;
