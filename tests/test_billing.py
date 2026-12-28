@@ -2917,6 +2917,33 @@ def test_checkout_takes_the_sale_coupon_only_on_pro_and_max_annual(monkeypatch, 
     assert params.get("discounts") == ([{"coupon": "BF_TEST"}] if discounted else None)
 
 
+@pytest.mark.parametrize("embedded", [False, True])
+@pytest.mark.parametrize(
+    ("plan_key", "takes_code"),
+    [
+        ("solo_monthly", True),
+        ("solo_annual", False),
+        ("choir_early_monthly", False),
+        ("choir_early_annual", False),
+        ("max_early_monthly", False),
+        ("max_early_annual", False),
+    ],
+)
+def test_only_solo_monthly_checkout_has_a_promo_code_field(monkeypatch, embedded, plan_key, takes_code):
+    # During the sale, so that the annual plans also prove a session never gets both settings.
+    monkeypatch.setattr(billing_plans_module, "datetime", _FrozenSaleTime)
+    uid = f"user-promo-code-{embedded}-{plan_key}"
+    ensure_billing_state_for_login(uid, "promo@example.com")
+    fake_stripe = _FakeStripeClient()
+    create = create_embedded_subscription_checkout_session if embedded else create_checkout_session
+
+    create(uid, "promo@example.com", plan_key, config=_sale_config(), stripe_client=fake_stripe)
+
+    params = fake_stripe.created_checkout_sessions[-1]
+    assert params.get("allow_promotion_codes") == (True if takes_code else None)
+    assert not ("discounts" in params and "allow_promotion_codes" in params)
+
+
 @pytest.mark.parametrize(
     ("current_price", "plan_key", "discounted"),
     [

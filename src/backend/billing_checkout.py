@@ -152,6 +152,14 @@ def _object_get(value: Any, key: str, default: Any = None) -> Any:
 
 
 def _promo_discounts(plan: Any, config: BillingConfig) -> dict[str, Any]:
-    """Stripe's discounts for a checkout: the sale coupon on a Pro or Max annual plan, if on sale."""
+    """Stripe's discount settings for a checkout.
+
+    A Pro or Max annual plan takes the sale coupon, if on sale. Solo monthly shows a field where the
+    buyer types a promo code. Stripe refuses both settings on one session, so a plan gets one or none.
+    """
     coupon = annual_promo_coupon(plan, config)
-    return {"discounts": [{"coupon": coupon}]} if coupon else {}
+    if coupon:
+        return {"discounts": [{"coupon": coupon}]}
+    if plan.key == "solo_monthly":
+        return {"allow_promotion_codes": True}
+    return {}
