@@ -31,6 +31,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 mod final_t;
+mod nasal_gr;
 
 const BLOCK: usize = 128;
 /// a phrase is scheduled this long before its first gesture is due (s)
@@ -226,6 +227,9 @@ fn prepare(st: &mut State, req: &Value) -> Res {
     // automation and explicit velum controls from other wrapper callers.
     let adapt_t = song.language == "en" && song.gestures.is_empty()
         && !song.artic_hold.contains_key("velum") && !song.artic_offsets.contains_key("velum");
+    // Leave manual articulation and custom anatomy entirely in the caller's hands.
+    let adapt_gr = adapt_t && song.artic_offsets.is_empty()
+        && song.artic_hold.is_empty() && song.body_shape.is_empty();
     let mut matched = vec![false; offsets.len()];
     let mut count = 0usize;
     let mut earliest = f64::INFINITY;
@@ -277,6 +281,9 @@ fn prepare(st: &mut State, req: &Value) -> Res {
             if gestures.len() + 1 > 16_384 {
                 return Err("phrase exceeds gesture capacity".into());
             }
+        }
+        if adapt_gr {
+            nasal_gr::adapt(&plan.segments, &mut gestures, body);
         }
         count += gestures.len();
         if count > 200_000 { return Err("gesture budget exceeded".into()); }
