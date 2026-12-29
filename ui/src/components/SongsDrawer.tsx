@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Music, X } from "lucide-react";
 import { ApiError, deleteSong, fetchSongThumbnail, listSongs, type SongRow } from "../api";
 import { shareDialogOpen } from "../analytics";
+import { jobMarkLabel, type JobMark } from "../jobMarks";
 import ShareSongModal, { shareBlockedReason, type ShareState } from "../share/ShareSongModal";
 import "./SongsDrawer.css";
 
@@ -13,6 +14,8 @@ interface SongsDrawerProps {
   /** False while the page can't leave its Song: a reply is being awaited. */
   canOpen: boolean;
   onOpen: (songId: string) => void;
+  /** PDF conversions and Sing Alls that run, or ended since their Song was last open. */
+  jobMarks: JobMark[];
   onDeleted: (songId: string) => void;
   /** Whether this user can share. */
   shareAvailable: boolean;
@@ -52,6 +55,7 @@ export default function SongsDrawer({
   currentSongId,
   canOpen,
   onOpen,
+  jobMarks,
   onDeleted,
   shareAvailable,
   onShareChange,
@@ -149,7 +153,9 @@ export default function SongsDrawer({
         ) : (
           <ul className="songs-drawer-list">
             {songs.map((song) => {
-              const working = song.status === "working";
+              const marks = jobMarks.filter((mark) => mark.songId === song.id);
+              const singingAll = marks.some((mark) => mark.kind === "sing_all" && mark.state === "running");
+              const working = song.status === "working" || singingAll;
               const isCurrent = song.id === currentSongId;
               const shareBlocked = shareBlockedReason({
                 share: { available: shareAvailable, enabled: Boolean(song.shared) },
@@ -162,7 +168,12 @@ export default function SongsDrawer({
                     <div className="songs-drawer-row-copy">
                       <span className="songs-drawer-row-title">{song.title}</span>
                       <span className="songs-drawer-row-meta">
-                        {working ? <span className="songs-drawer-working">Working…</span> : null}
+                        {marks.map((mark) => (
+                          <span key={mark.id} className={`songs-drawer-job ${mark.state}`} data-testid="song-job">
+                            {jobMarkLabel(mark)}
+                          </span>
+                        ))}
+                        {working && !singingAll ? <span className="songs-drawer-working">Working…</span> : null}
                         <span>{lastActivityLabel(song.last_active_at, now)}</span>
                         <span>{sungPartsLabel(song.track_count)}</span>
                         {song.shared ? <span className="songs-drawer-shared">Shared</span> : null}

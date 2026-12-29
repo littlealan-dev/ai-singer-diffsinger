@@ -37,11 +37,31 @@
 .pdf-done-line { margin: 0; display: flex; align-items: center; gap: 6px; color: #7fe0a6; font-weight: 600; }
 .pdf-progress { height: 6px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); overflow: hidden; margin: 10px 0 6px; }
 .pdf-notes { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; overflow-wrap: anywhere; }
-.pdf-notes p { margin: 0; padding: 0 12px; }
 .pdf-notes .pdf-now {
-  padding: 10px 12px; border-radius: 10px; border-left: 3px solid var(--accent); background: rgba(255, 255, 255, 0.05);
+  display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border-radius: 10px; border-left: 3px solid var(--accent); background: rgba(255, 255, 255, 0.05);
   color: var(--text-strong); font-size: 15px;
 }
+.pdf-now p { flex: 1; min-width: 0; margin: 0; }
+.pdf-now button {
+  display: flex; align-items: center; justify-content: center; width: 32px; height: 32px; margin: -5px -6px -5px 0; flex: none;
+  border: 0; border-radius: 8px; background: none; color: var(--text-muted); cursor: pointer;
+}
+.pdf-now button:hover { background: rgba(255, 255, 255, 0.08); color: var(--text-strong); }
+.pdf-now button svg { transition: transform 0.2s; }
+.pdf-now button[aria-expanded="true"] svg { transform: rotate(180deg); }
+/* Four lines at a time. Opened at the foot of the chat, it leaves room for Stop. */
+.pdf-log {
+  height: calc(4 * 1.5em + 3 * 6px); overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 0 12px; list-style: none;
+  font-size: 12.5px; line-height: 1.5; color: var(--text-muted); scroll-margin-bottom: 72px;
+}
+/* Always in sight: macOS hides a scroll bar until it is used. */
+.pdf-log::-webkit-scrollbar { width: 8px; }
+.pdf-log::-webkit-scrollbar-track { border-radius: 8px; background: rgba(255, 255, 255, 0.05); }
+.pdf-log::-webkit-scrollbar-thumb { border-radius: 8px; background: rgba(255, 255, 255, 0.25); }
+.pdf-log li { display: flex; gap: 10px; }
+.pdf-log li + li { margin-top: 6px; }
+.pdf-log time { flex: none; min-width: 32px; font-variant-numeric: tabular-nums; opacity: 0.75; }
+.pdf-log span { min-width: 0; }
 .pdf-progress > div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-cool)); transition: width 0.6s; }
 
 /* ---- the page picker */

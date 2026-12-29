@@ -19,6 +19,7 @@ import {
   pdfImportPagesShown, pdfImportRoundSeen, pdfImportStopped,
 } from "../../analytics";
 import { progressPollDelayMs } from "../../progressPolling";
+import { chime, noticeInBackground } from "../../tabNotice";
 import { errorCode, errorCopy } from "./copy";
 import { drawScore, type Drawing } from "./osmdPages";
 import { closePdf, openPdf, pdfDrawing, type PdfDoc } from "./pdfPages";
@@ -77,6 +78,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   useEffect(() => {
     if (!signedIn) {
       setLimits(OFF);
+      setRecords({});
       return;
     }
     let cancelled = false;
@@ -90,6 +92,9 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     const before = recordsRef.current[record.id];
     recordsRef.current = { ...recordsRef.current, [record.id]: record };
     setRecords(recordsRef.current);
+    // A repair this tab saw running chimes once when it ends, unless its Song is in sight.
+    if (before?.status === "repairing" && record.status !== "repairing"
+      && !noticeInBackground() && activeIdRef.current !== record.id) chime();
     if (activeIdRef.current !== record.id || !before) return;
     const nextRound = before.status === "repairing" && record.status === "choosing";
     if (!nextRound && !(isOpen(before) && !isOpen(record))) return;
@@ -106,6 +111,13 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     requested.current.add(id);
     fetchPdfImport(id).then(accept, () => undefined).finally(() => requested.current.delete(id));
   }, [accept]);
+
+  /** The Song was deleted: its imports are no longer followed. */
+  const forget = useCallback((songId: string) => {
+    recordsRef.current = Object.fromEntries(
+      Object.entries(recordsRef.current).filter(([, record]) => record.sessionId !== songId));
+    setRecords(recordsRef.current);
+  }, []);
 
   const refresh = useCallback(async (id: string) => {
     try {
@@ -228,15 +240,18 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
 
   // ---- while it is being fixed
   const repairingId = active?.status === "repairing" ? active.id : null;
+  // Still followed after the user opens another Song, for its mark and the chime. A user has one repair at a time.
+  const followedId = !signedIn ? null
+    : repairingId ?? Object.values(records).find((record) => record.status === "repairing")?.id ?? null;
   useEffect(() => {
-    if (!repairingId) return;
+    if (!followedId) return;
     let cancelled = false;
     let timer = 0;
     let polls = 0;
     let failures = 0;
     const poll = async () => {
       try {
-        const record = await fetchPdfImport(repairingId);
+        const record = await fetchPdfImport(followedId);
         if (cancelled) return;
         polls += 1;
         failures = 0;
@@ -245,7 +260,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
       } catch (error) {
         if (cancelled) return;
         if (error instanceof ApiError && error.status === 404) {
-          setActiveId(null);
+          if (activeIdRef.current === followedId) setActiveId(null);
           return;
         }
         polls = 0;
@@ -258,7 +273,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [repairingId, accept]);
+  }, [followedId, accept]);
 
   // Each version the agent has checked replaces the one before. One that can't be loaded leaves that one up.
   const liveAt = repairingId ? active?.repair?.liveScore?.at : undefined;
@@ -354,7 +369,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   });
 
   return {
-    limits, records, active, open, reading, load, follow, read, clearReading,
+    limits, records, active, open, reading, load, forget, follow, read, clearReading,
     live: live?.id === repairingId ? live : null,
     drawing, drawFailed, retryDrawing: () => setDrawAttempt((n) => n + 1),
     views, ticked, setTicked, locked, viewer, setViewer,

@@ -20,7 +20,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from google.api_core.exceptions import NotFound
 from lxml import etree
-from pydantic import BaseModel, field_validator, model_serializer
+from pydantic import BaseModel, model_serializer
 
 from src.backend import credits
 from src.backend.sing_all_store import active_job_for_song
@@ -35,7 +35,6 @@ from .validate import Validation, long_rests, split_bars, validate
 from .validate.marks import _pdfium_lock
 
 logger = logging.getLogger(__name__)
-SHOWN_NOTES = 10
 MUSICXML = "application/vnd.recordare.musicxml+xml"
 
 
@@ -84,14 +83,9 @@ class PdfRepair(BaseModel):
     etaSeconds: int | None
     startedAt: str
     stopRequested: bool
-    # What the agent is doing, in its own words: the latest few. The record keeps them all.
+    # What the agent is doing, in its own words, in order.
     notes: list[PdfNote] = []
     liveScore: LiveScore | None = None
-
-    @field_validator("notes")
-    @classmethod
-    def _latest(cls, notes):
-        return notes[-SHOWN_NOTES:]
 
 
 class PdfResult(BaseModel):

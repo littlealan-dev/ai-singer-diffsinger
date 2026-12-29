@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Check } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Check, ChevronDown } from "lucide-react";
 import type { PdfImport } from "../../api";
 import { pdfImportTopupOpened } from "../../analytics";
 import { endLine } from "./copy";
@@ -140,7 +140,7 @@ function Choosing({ record, controls, onTopUp }: {
         ) : null}
         <div className="pdf-card-actions">
           <span className="sing-all-muted pdf-small">
-            {canContinue ? "I'll email you when it's done. If you stop it, unused credits come back." : null}
+            {canContinue ? "If you stop it, unused credits come back." : null}
           </span>
           <button
             type="button"
@@ -210,16 +210,59 @@ function Reason({ record, onDownload }: { record: PdfImport; onDownload: () => v
   );
 }
 
-const SHOWN_NOTES = 4;
+/** Time into the repair, as m:ss. */
+function into(startedAt: string, at: string) {
+  const seconds = Math.max(0, Math.floor((Date.parse(at) - Date.parse(startedAt)) / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
 
-/** What the agent is doing, in its own words: the latest first. */
-function Notes({ notes }: { notes: { at: string; text: string }[] }) {
+/** What the agent is doing, in its own words: the latest note, and the earlier ones in order when it is opened. */
+function Notes({ notes, startedAt }: { notes: { at: string; text: string }[]; startedAt: string }) {
+  const [open, setOpen] = useState(false);
+  const log = useRef<HTMLOListElement>(null);
+  const atEnd = useRef(true);
+  const earlier = notes.slice(0, -1);
+  // Follow the newest note, unless the user has scrolled up to read an earlier one.
+  useLayoutEffect(() => {
+    if (log.current && atEnd.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [open, notes.length]);
+  useLayoutEffect(() => {
+    if (open) log.current?.scrollIntoView({ block: "nearest" });
+  }, [open]);
   if (!notes.length) return null;
-  const [now, ...before] = notes.slice(-SHOWN_NOTES).reverse();
   return (
     <div className="pdf-notes" data-testid="pdf-notes">
-      <p className="pdf-now" aria-live="polite">{now.text}</p>
-      {before.map((note) => <p key={note.at} className="pdf-small">{note.text}</p>)}
+      <div className="pdf-now">
+        <p aria-live="polite">{notes[notes.length - 1].text}</p>
+        {earlier.length ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-label="Earlier progress notes"
+            onClick={() => {
+              atEnd.current = true;
+              setOpen(!open);
+            }}
+          >
+            <ChevronDown size={18} aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+      {open ? (
+        <ol
+          ref={log}
+          className="pdf-log"
+          aria-label="Earlier notes"
+          tabIndex={0}
+          onScroll={({ currentTarget: box }) => {
+            atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 8;
+          }}
+        >
+          {earlier.map((note, i) => (
+            <li key={i}><time dateTime={note.at}>{into(startedAt, note.at)}</time><span>{note.text}</span></li>
+          ))}
+        </ol>
+      ) : null}
     </div>
   );
 }
@@ -248,10 +291,10 @@ function Working({ record, controls }: { record: PdfImport; controls: PdfImportC
       </div>
       <p className="sing-all-muted pdf-small" aria-live="polite">
         Fixing your score: checking all {barsIn(repair.barRanges)} bars
-        {circled ? `, starting with the ${plural(circled, record.round > 1 ? "circled spot" : "circled bar")}` : ""}.{eta} You can close SightSinger; I'll
-        email you when it's ready.
+        {circled ? `, starting with the ${plural(circled, record.round > 1 ? "circled spot" : "circled bar")}` : ""}.{eta} You can
+        close this page. Your score will be here when you come back.
       </p>
-      <Notes notes={repair.notes ?? []} />
+      <Notes notes={repair.notes ?? []} startedAt={repair.startedAt} />
       {controls.problem ? <p className="pdf-problem" role="alert">{controls.problem}</p> : null}
       {confirming && !stopping ? (
         <div className="sing-all-confirm" role="alertdialog" aria-label="Stop fixing?">

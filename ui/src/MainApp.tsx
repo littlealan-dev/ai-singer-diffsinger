@@ -10,7 +10,7 @@ import {
   register as registerExtendableMediaRecorderEncoder,
 } from "extendable-media-recorder";
 import { connect as connectExtendableWavEncoder } from "extendable-media-recorder-wav-encoder";
-import { Upload, Send, Sparkles, Minus, Plus, Download, Printer, ChevronsUpDown, ListCollapse, PanelLeftClose, PanelLeftOpen, Check, X, Music2, Play, Pause, Repeat, Square, Mic, Volume2, VolumeX, GripVertical, Sliders, ListMusic, FilePlus, Pencil, Share2, Info } from "lucide-react";
+import { Upload, Send, Sparkles, Minus, Plus, Download, Printer, ChevronsUpDown, ListCollapse, PanelLeftClose, PanelLeftOpen, Check, X, Music2, Play, Pause, Repeat, Square, Mic, Volume2, VolumeX, GripVertical, Sliders, ListMusic, FilePlus, Pencil, Share2, Info, FileMusic } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useMatch, useNavigate } from "react-router-dom";
 import clsx from "clsx";
@@ -103,6 +103,7 @@ import { errorCode } from "./components/pdfImport/copy";
 import { isPdf, usePdfImport } from "./components/pdfImport/usePdfImport";
 import SingAllCard, { SingAllDownloadButton, type SongZipButtonState } from "./components/SingAllCard";
 import { noticeInBackground } from "./tabNotice";
+import { jobMarkLabel, useJobMarks } from "./jobMarks";
 import {
   shareDialogOpen, singAllStop, singAllTabReturn, singAllZipDownload, singAllZipDownloadFailed, songInfoOpened,
 } from "./analytics";
@@ -4485,10 +4486,22 @@ export default function MainApp() {
     [rememberSingAllJob]
   );
 
+  const shownJobSongId = routeSongId ?? sessionId;
+  const { marks: jobMarks, forget: forgetJobMarks } = useJobMarks({
+    uid: isAuthenticated ? user?.uid ?? null : null,
+    shownSongId: shownJobSongId,
+    imports: pdfImport.records,
+    singAlls: singAllJobs,
+    loadImport: pdfImport.load,
+    loadSingAll: loadSingAllJob,
+  });
+  const otherSongsPdfs = jobMarks.filter((mark) => mark.kind === "pdf" && mark.songId !== shownJobSongId);
+
   // The caller's running Sing All, from any Song: asked once on sign-in...
   useEffect(() => {
     if (!isAuthenticated || !user) {
       setActiveSingAll(null);
+      setSingAllJobs({});
       return;
     }
     let cancelled = false;
@@ -6031,6 +6044,7 @@ export default function MainApp() {
               type="button"
               className="btn-secondary-inline sing-all-pill"
               data-testid="sing-all-pill"
+              aria-label={`Sing All · ${singAllPillStage(activeSingAll)}`}
               title={activeSingAll.songId === sessionId ? activeSingAll.title : `Open ${activeSingAll.title}`}
               disabled={activeSingAll.songId !== sessionId && !canLeaveSong}
               onClick={() => {
@@ -6041,6 +6055,21 @@ export default function MainApp() {
               <span>Sing All · {singAllPillStage(activeSingAll)}</span>
             </button>
           ) : null}
+          {otherSongsPdfs.map((mark) => (
+            <button
+              key={mark.id}
+              type="button"
+              className={clsx("btn-secondary-inline sing-all-pill", mark.state)}
+              data-testid="pdf-pill"
+              title={`Open ${mark.title}`}
+              aria-label={jobMarkLabel(mark)}
+              disabled={!canLeaveSong}
+              onClick={() => navigate(`/app/song/${mark.songId}`)}
+            >
+              <FileMusic size={14} aria-hidden="true" />
+              <span>{jobMarkLabel(mark)}</span>
+            </button>
+          ))}
           {currentSong ? (
             <button
               type="button"
@@ -7278,7 +7307,10 @@ export default function MainApp() {
           setSongsDrawerOpen(false);
           navigate(`/app/song/${songId}`);
         }}
+        jobMarks={jobMarks}
         onDeleted={(songId) => {
+          forgetJobMarks(songId);
+          pdfImport.forget(songId);
           if (songId !== shownSongIdRef.current) return;
           setSongsDrawerOpen(false);
           navigate("/app");
