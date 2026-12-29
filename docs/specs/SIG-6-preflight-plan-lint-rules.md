@@ -6,7 +6,8 @@ Validate timeline-section plans before execution so we catch plan mistakes at sc
 ## Rule 1: `section_timeline_contiguous_no_gaps`
 In sheet-score terms:
 - A planned vocal line cannot "skip" bars accidentally.
-- If the line plan starts at bar N and ends at bar M, every bar between N..M must belong to exactly one section.
+- Every bar of the source part must belong to exactly one section, and no section may name a bar that the part does
+  not have. After bar 33 comes bar 57 when the score has no bars between them.
 - No holes, no overlaps.
 
 Why:

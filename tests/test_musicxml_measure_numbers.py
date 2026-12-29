@@ -58,7 +58,7 @@ def test_renumbered_score_has_addressable_section_range(tmp_path):
     _, old_error = _normalize_timeline_sections(
         [section], target_ref={"part_index": 0}, score=old_score, field_name="sections"
     )
-    assert old_error is not None and old_error["code"] == "invalid_section_range"
+    assert old_error is not None and old_error["code"] == "non_contiguous_sections"
 
     updated, count = renumber_unnumbered_measures(original)
     assert count == 6

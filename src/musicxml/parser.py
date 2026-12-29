@@ -74,7 +74,7 @@ class PartData:
     raw_part_id: Optional[str]
     part_name: Optional[str]
     notes: Sequence[NoteEvent]
-
+    measure_numbers: Sequence[int] = ()  # of every bar in the file, in order, also bars without notes
 
 
 @dataclass(frozen=True)
@@ -390,6 +390,7 @@ def _parse_score(
                 raw_part_id=raw_part_id_value,
                 part_name=part.partName,
                 notes=part_events,
+                measure_numbers=[measure.number for measure in part.getElementsByClass(stream.Measure)],
             )
         )
     title = score.metadata.title if score.metadata else None

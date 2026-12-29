@@ -118,6 +118,7 @@ def _two_staff_one_voice_score(tmp_path):
     other_staff_note = deepcopy(score["parts"][0]["notes"][0])
     other_staff_note.update(staff="2", measure_number=2)
     score["parts"][0]["notes"].append(other_staff_note)
+    score["parts"][0]["measure_numbers"] = [1, 2]
     return score
 
 
