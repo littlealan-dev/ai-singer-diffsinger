@@ -3,15 +3,6 @@ import { ApiError, type PdfImport, type PdfQuestion } from "../../api";
 
 const NO_EXPLANATION = "The first reading wasn't sure about this spot. The AI will check it against the page.";
 
-const CHECK_NOTES: Record<string, string> = {
-  bars: "A bar may be missing or extra here.",
-  lyrics: "The lyrics here may not match your PDF.",
-  words: "Some words in your PDF may be missing from the score, such as lyrics, a title or a tempo marking.",
-  signs: "Something here may not match your PDF: a note, rest, accidental, clef or other marking.",
-  notes: "The notes here may be in a different order from your PDF.",
-  stems: "The stems or beams here may not match your PDF.",
-};
-
 function place(q: PdfQuestion): string {
   if (!q.barIndexes.length) return "The whole score";
   const bars = q.bars.length > 1 ? `Bars ${q.bars[0]}–${q.bars[q.bars.length - 1]}` : `Bar ${q.bar ?? q.bars[0]}`;
@@ -22,17 +13,13 @@ function place(q: PdfQuestion): string {
   return `${bars}, ${partName}, staff ${staff}`;
 }
 
-/** What a circle's note says. The PDF reader's explanation is shown word for word; the check's own text never reaches the client. */
+/** What a circle's note says. The PDF reader's explanation is shown word for word. */
 export function noteFor(q: PdfQuestion): { title: string; paragraphs: string[] } {
   if (q.kind === "agent") {
     return {
       title: `${place(q)}: ${q.need === "check" ? "not checked yet" : "still to fix"}`,
       paragraphs: [q.what, q.why].filter((line): line is string => Boolean(line)),
     };
-  }
-  if (q.kind === "check") {
-    // "May": this check has false alarms.
-    return { title: place(q), paragraphs: [CHECK_NOTES[q.category ?? ""] ?? "Something here may not match your PDF."] };
   }
   return { title: place(q), paragraphs: [q.why || NO_EXPLANATION] };
 }

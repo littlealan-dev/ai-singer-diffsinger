@@ -150,7 +150,7 @@ LLM answers that question, and this voice needs no split.
 
 ## 7. What doesn't change
 
-- **Price and budget:** 20 + 1 for every 5 chosen bars + 1 for every 3 circled chosen bars; $0.11 per credit.
+- **Price and budget:** the same formula, over the chosen bars (backend spec §11).
 - **The card, the bar ranges, the stored record.** One text changes, for the rare refusal in §3: "I can only fix the
   whole score of this PDF. Tick every page."
 - **Budget or time runs out:** charged if something was fixed, and the unfinished file can be downloaded. If the

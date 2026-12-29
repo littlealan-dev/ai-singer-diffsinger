@@ -32,7 +32,7 @@ function drawing() {
   return { sheets: [sheet], cells, systemOf, titleArea: { sheet: 0, x: 5, y: 2, w: 90, h: 10 } };
 }
 
-test("a lyric problem over two runs leaves bar 14 clear and counts four staff-bars", () => {
+test("a doubt over two runs leaves bar 14 clear and counts four staff-bars", () => {
   const record = {
     draft: { parts: [{ partId: "P", staves: 4 }] },
     questions: [{ barIndexes: [16, 12, 15, 13, 13], staves: [{ partId: "P", staff: 4 }] }],
@@ -52,12 +52,11 @@ test("a whole system stays together, but missing staves, cells and system breaks
   assert.equal(circleRects(d, [13, 14], [1]).length, 2);
 });
 
-test("opening and later insertions use opposite bar edges, with title circles unchanged", () => {
+test("an item without staves sits at the end of its bar, and one without a bar in the title area", () => {
   const d = drawing();
-  const questions = [true, false].map((beforeBar) => ({ beforeBar, barIndexes: [12], staves: [] }));
-  const [page] = pageViews({ questions }, d);
-  assert.equal(page.circled, 2);
-  assert.deepEqual(page.marks.map(({ rects: [r] }) => r.x + r.w / 2), [10, 25]);
+  const [page] = pageViews({ questions: [{ barIndexes: [12], staves: [] }] }, d);
+  assert.equal(page.circled, 1);
+  assert.deepEqual(page.marks.map(({ rects: [r] }) => r.x + r.w / 2), [25]);
   assert.deepEqual(circleRects(d, [], []), [d.titleArea]);
 });
 

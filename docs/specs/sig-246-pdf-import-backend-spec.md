@@ -23,8 +23,8 @@ A user drops a digitally engraved PDF into the studio. Within a few seconds the 
 
 1. reads the PDF with Fermata, a free rule-based reader;
 2. checks Fermata's draft against the PDF with our validator, the same check as at submit (D15);
-3. returns the draft, Fermata's doubtful spots ("questions") and the check's problems. The UI draws the draft with
-   OSMD in the app's page layout, and circles both kinds of spot (D-U7);
+3. returns the draft and Fermata's doubtful spots ("questions"). The UI shows the PDF's own pages and circles those
+   spots (D-U7). The check's problems aren't shown (D15, changed on 2026-12-29);
 4. quotes a fixed credit price for the bars on the pages the user ticks (D-U9).
 
 When the user presses **Fix It**:
@@ -379,7 +379,7 @@ checked in phase 0).
 | `PDF_IMPORT_WRAPUP_RESERVE_USD` | | ✓ | 0.50 |
 | `PDF_IMPORT_RESUME_MAX_BYTES`, `PDF_IMPORT_RESUME_MAX_TOKENS` (§8.10) | | ✓ | 200 MB, 400k (B0 measures both) |
 | `PDF_IMPORT_MAX_WALL_SECONDS` | | ✓ | 3600 (phase B0 sets it from the measured p95) |
-| `PDF_IMPORT_BASE_CREDITS`, `PDF_IMPORT_RESUME_BASE_CREDITS`, `PDF_IMPORT_BARS_PER_CREDIT`, `PDF_IMPORT_CIRCLED_BARS_PER_CREDIT`, `PDF_IMPORT_BUDGET_USD_PER_CREDIT`, `PDF_IMPORT_RATE_VERSION` (§11) | ✓ | | 20, 15, 5, 3, 0.11, `2026-12-27` |
+| `PDF_IMPORT_BASE_CREDITS`, `PDF_IMPORT_RESUME_BASE_CREDITS`, `PDF_IMPORT_BARS_PER_CREDIT`, `PDF_IMPORT_CIRCLED_BARS_PER_CREDIT`, `PDF_IMPORT_BUDGET_USD_PER_CREDIT`, `PDF_IMPORT_RATE_VERSION` (§11) | ✓ | | 20, 15, 20, 1, 0.11, `2026-12-29` |
 | `PDF_IMPORT_REPAIR_MODE` (`agent` or `fake`) | | ✓ | `fake` in dev until B2, so the UI can be built against it |
 
 ### 7.5 Environments
@@ -415,14 +415,13 @@ fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath, musicPages, s
           # musicPages, staffBars, unreadStaffBars: telemetry only. The user ticks the PDF's pages, but the UI sends
           # only their bars (UI spec §5.3, §5.5; D-U9)
 chosenBars [[first, last], …] | null   # round 1's chosen bars, in the draft's score order from 1; set at its Fix It
-questions [{id, kind, bar, bars, barIndexes, staves:[{partId, partName, staff, staffCount}], need, category,
-            what, why}]
+questions [{id, kind, bar, bars, barIndexes, staves:[{partId, partName, staff, staffCount}], need, what, why}]
+staffBars [n, …]                       # how many staves the PDF prints in each bar of the draft, for the quote (§11)
           # bars: as printed, for the note's title; barIndexes: score order from 1, for placing the circle
           # (UI spec §5.4). No boxes here: they are in pages.json.
           # staves: only the ones in doubt. For a "part" question, the staves of the part Fermata isn't sure of, not
           # every staff of the line; a staff the PDF doesn't print on that line is left out (Alan, 2026-12-28)
-          # Round 1: Fermata's questions, and the gate's P1 problems on the draft, kind "check", need "fix", with
-          # their category (D15). Later rounds: the agent's items left, kind "agent", with its need (fix or check),
+          # Round 1: Fermata's questions (D15). Later rounds: the agent's items left, kind "agent", with its need (fix or check),
           # what and why (§8.10)
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
 repair    {attempt, quoteId, barRanges, title, credits, reservationId, execution, sandbox,
@@ -441,7 +440,8 @@ followUp  {id, role, content, timestamp} | null                 # the chat model
 
 - **Quotes** live in `pdfImportQuotes/{quoteId}`:
   `{importId, uid, barRanges, bars, circledBars, credits, budgetUsd, rateVersion, createdAt, expiresAt (+30 min)}`.
-  `barRanges` are the chosen bars, in the draft's score order; `bars` is how many.
+  `barRanges` are the chosen bars, in the draft's score order; `bars` counts each of them once on every staff that is
+  printed (§11).
   A later round's quote adds `round`, `fixBars`, `checkSpots` and `resume` (true when the saved agent can be resumed),
   and its `circledBars` is `fixBars + checkSpots` (§11).
 - **The session** gets `activePdfImportId` while an import is choosing or repairing.
@@ -496,14 +496,13 @@ create_import(session, file, replace):
     draft = review.musicxml; parse it with FullScore (§12); fails → refused pdf_unreadable
     facts = long_rests.write_out(split_bars.join(fermata.facts(pdf))) → facts_full.json   # C1, all pages; §9
     gate = validate(draft, pdf, facts).p1 → draft_gate.json       # C6, §9; about 2 s for the largest score (Adam)
-        a crash in the check → log it, and go on with Fermata's questions only (the price then counts only those)
+        a crash in the check → log it, and go on without it
     counts = musicPages, staffBars, unreadStaffBars from the review → fermata (telemetry)
     questions = questions_from_review(review)  # Fermata's questions only (not `latent`); staves mapped to
                                                # {partId, partName, staff, staffCount}; bars → barIndexes
-              + questions_from_gate(gate)      # D15: one circle per problem, kind "check", need "fix", its category;
-                                               # a problem on a staff-bar Fermata already circled adds no circle;
-                                               # the missing words make one circle with no bar, which the
-                                               # UI draws round the title area
+                                               # a question about no known bar is left out. The gate's problems
+                                               # aren't circled (D15)
+    staffBars = how many staves the PDF prints in each bar (§11)
     write the record (status choosing, round 1, expiresAt now + 24 h), the card message, session.activePdfImportId
     return the record
 ```
@@ -548,11 +547,11 @@ quote(import, barRanges):
     round 1: barRanges = [[first, last], …] in the draft's score order from 1: at least one, ascending, not
              overlapping, within the draft (else 400 bars_invalid)
     from round 2: no barRanges (else 400 bars_invalid): the round carries on with round 1's chosen bars
-    counts = bars: how many bars are chosen; circledBars over the chosen bars (§11)          # this round's circles
-    base = BASE_CREDITS + ceil(counts.bars / BARS_PER_CREDIT)                # 20 + 1 for every 5 chosen bars
+    counts = bars: the chosen bars, on every staff that is printed; circledBars over the chosen bars (§11)          # this round's circles
+    base = BASE_CREDITS + ceil(counts.bars / BARS_PER_CREDIT)                # 20 + 1 for every 20 bars
     from round 2: base = RESUME_BASE_CREDITS (15) if the saved agent can be resumed (§8.10), else BASE_CREDITS;
                   counts.circledBars = fixBars + checkSpots (§11)
-    credits = base + ceil(counts.circledBars / CIRCLED_BARS_PER_CREDIT)      # §11
+    credits = base + ceil(counts.circledBars / CIRCLED_BARS_PER_CREDIT)      # §11; later rounds have their own rate
     budgetUsd = credits × BUDGET_USD_PER_CREDIT
     store pdfImportQuotes/{quoteId}; return it with the user's balance, etaSeconds and the rule (base, bars per credit, circled bars per credit)
 
@@ -782,7 +781,7 @@ Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
 | Category | Checks | Effect |
 |---|---|---|
 | **P0**, can't read or can't validate | G1 well-formed XML; G2 music21 reads it; E4 Verovio draws as many bars as the file has; the check itself crashing | blocks the file |
-| **P1**, doesn't match the PDF | E1 bars; E2 lyric lines; E3 other words; E5 every music-font sign; E6 noteheads; E7 stems and beams | shown to the agent by `check`; saved in the record's `checks`; doesn't block (Alan, 2026-12-25). In Fermata's draft they are circled (D15) |
+| **P1**, doesn't match the PDF | E1 bars; E2 lyric lines; E3 other words; E5 every music-font sign; E6 noteheads; E7 stems and beams | shown to the agent by `check`; saved in the record's `checks`; doesn't block (Alan, 2026-12-25). In Fermata's draft they aren't circled (D15) |
 | **P2**, a warning | G6 a voice longer than the time signature; G7 no voice fills a bar (first and last bar aside); E8+E9 lines and curves; flags drawn as beams, or beams as flags, on notes of the same length | shown to the agent by `check`; saved in the record's `checks`; doesn't block |
 
 - **Nothing is compared with Fermata's draft.**
@@ -866,74 +865,72 @@ This is the fixed-amount pattern from the Song ZIP export, unchanged from the SI
 
 ## 11. Pricing and the agent's budget
 
-Decided by Alan on 2026-12-27 (D1). The quote is fixed at Fix It. It never changes during the repair, and there is no
+Decided by Alan on 2026-12-29 (D1). The quote is fixed at Fix It. It never changes during the repair, and there is no
 refund: that idea is postponed until after launch
 ([sig-246-credit-refund-draft.md](sig-246-credit-refund-draft.md)).
 
 ```
 credits   = BASE_CREDITS + ceil(bars / BARS_PER_CREDIT) + ceil(circledBars / CIRCLED_BARS_PER_CREDIT)
-          # 20 + 1 for every 5 chosen bars + 1 for every 3 circled bars
+          # 20 + 1 for every 20 bars + 1 for each circled bar
 budgetUsd = credits × BUDGET_USD_PER_CREDIT                              # $0.11 of model spend per credit
 ```
 
-- **Bars** are the chosen bars of the score, counted once however many staves they have. A long score costs more to
-  repair even when little is circled, because the agent checks every bar.
-- **The circles in round 1** are Fermata's questions (spots it wasn't sure of) and the gate's problems on Fermata's
-  draft (spots where the draft doesn't match the PDF), D15. The gate runs at the reading (§8.4).
-- **Circled bars** are counted over the chosen bars. Each chosen bar on each staff inside a red circle counts once,
-  however many circles it is in; a circle's bars outside the chosen bars don't count.
-  - A circle around a whole system (a `part` question) counts every bar on every staff in it.
-  - Words missing from the file (a subtitle, a credit) have no bar: together they make one circle round the title
-    area and count 1, whatever bars are chosen: words outside the music are always transcribed and checked (§9).
-  - **Missing and extra bars.** Bars are matched by counting barlines (§9). Only when the PDF and the file have
-    different numbers of bars is one missing (circled at the end of the bar before it, counted 1) or extra (circled
-    whole).
+- **Bars** are the chosen bars, each counted once on every staff the PDF prints there. A staff that a line leaves out
+  doesn't count. The agent checks every bar of every staff, and a bar of a six-part motet is six times the work of a
+  bar of a melody. Bar numbers alone would price both the same.
+- **Circled bars** are the bars Fermata itself doubts: the ones it couldn't read, and the ones it read but isn't sure of
+  (such as "a stem no head hangs from"). Each chosen bar on each staff inside a red circle counts once, however many
+  circles it is in; a circle's bars outside the chosen bars don't count.
   - This is the number the card shows, so users can check their price.
-- **The card says:** "20 credits, plus 1 for every 5 bars and 1 for every 3 circled bars."
+- **What the gate finds in the draft** (words, signs, stems, missing bars) is neither circled nor priced (Alan,
+  2026-12-29). It has false alarms, and its circles didn't follow the cost. The agent still
+  gets these findings from its own check of the draft and of its file, `engrave_check` (§8.6). At the reading, the gate
+  still matches the draft's bars to the PDF's (§8.4).
+- **The card says:** "20 credits, plus 1 for every 20 bars and 1 for each circled bar. A bar counts once on each staff."
 - **There is no separate minimum.** The smallest quote is 21 credits, with a $2.31 budget. A hidden minimum budget was
   considered and dropped (Alan, 2026-12-27): the fixed cost of a repair belongs in the quote.
 
-**How the values were set (2026-12-27):**
+**What the values are based on:**
 
 | Input | Value | Source |
 |---|---|---|
 | Repairs | 21 real ones on 11 scores | phase 0 (b10, b5, b2e) and four local repairs of 25 and 26 December |
 | Cost | model spend at the prices from 12 January 2027 ($3.75 per 1M new input tokens, $0.15 cached, $15 output) + $0.07 for the sandbox and the job | used from launch, with no switch-over date in the code |
 | Credit value | $0.130 | Average net revenue per paid credit: Alan's 14 Nov figure, £0.10278 at $1.26/£. It is a floor: Solo lists at $0.233 a credit. |
-| Needed credits | 2 × cost ÷ $0.130 | 100% profit (Alan, 2026-12-27) |
-| Fit, circles only | 23.5 + 0.34 per circled bar | misses a score it hasn't seen by 11.4 credits; with the rounded rate (÷ 3) and only the base fitted (23.9), by 8.8 |
-| Fit, circles and bars | 15.4 + 0.35 per circled bar + 0.19 per bar | misses by 9.6; with the rounded rates (÷ 3, ÷ 5) and only the base fitted (15.2), by 7.5 |
-| Run to run | 7.1 credits | how much two repairs of the same score differ, so no formula can do much better |
-| Base | 20, not the fitted 15 | room for hard runs (Alan, 2026-12-27): at 15, the budget of the smallest test score would be $1.87 |
-| Budget per credit | $0.11 | room for hard runs: the tightest repair, Liu, ends with $0.86 left. At $0.10 it would have $0.59, just above the $0.50 where the wrap-up starts. |
+| Target | 100% profit on average | Alan, 2026-12-27 |
+| Budget per credit | $0.11 | room for hard runs |
 
-**Why the bars were added.** The first formula (25 + 1 for every 3 circled bars, 2026-12-20) priced only the circles.
-False circles were more common in long scores, so they also charged for length. The check now circles far fewer correct
-bars: 1,920 → 1,177 staff-bars over the 23 test scores, and Fauré went from 44 to 1. Without a price for length, a
-12-bar carol and a 76-bar song cost the same.
+**The price before and now,** over the 21 repairs. "Before" is 20 + 1 for every 5 bar numbers + 1 for every 3 circled
+bars, with the gate's problems circled too (2026-12-27):
+
+| | Before | Now |
+|---|---|---|
+| Profit, average | 113% | 137% |
+| Profit, lowest | 15% | 48% |
+| Repairs that would reach the wrap-up ($0.50 left, §8.6) | 1 (Adam's $5.54 run) | 0 |
 
 **14 of the repairs at these values** (the latest run of each phase 0 score, and the four local ones):
 
 | Score | Bars | Circled bars | Credits | Revenue | Cost | Budget | Budget left | Profit |
 |---|---|---|---|---|---|---|---|---|
-| Liu, local repair | 24 | 6 | 27 | $3.51 | $1.25 | $2.97 | $1.79 | 180% |
-| Stille Nacht, local repair 1 | 12 | 19 | 30 | $3.90 | $1.59 | $3.30 | $1.78 | 145% |
-| Stille Nacht, local repair 2 | 12 | 19 | 30 | $3.90 | $1.33 | $3.30 | $2.04 | 193% |
-| Stille Nacht, local repair 3 | 12 | 19 | 30 | $3.90 | $1.19 | $3.30 | $2.18 | 227% |
-| Ave de Fátima | 18 | 18 | 30 | $3.90 | $1.55 | $3.30 | $1.82 | 151% |
-| Aoi kotori | 32 | 40 | 41 | $5.33 | $1.63 | $4.51 | $2.95 | 227% |
-| Vásquez | 52 | 44 | 46 | $5.98 | $2.20 | $5.06 | $2.93 | 172% |
-| Adam | 44 | 157 | 82 | $10.66 | $4.74 | $9.02 | $4.35 | 125% |
-| Sullivan | 67 | 16 | 40 | $5.20 | $1.89 | $4.40 | $2.58 | 176% |
-| Weelkes | 74 | 3 | 36 | $4.68 | $1.57 | $3.96 | $2.46 | 198% |
-| Kapsperger | 30 | 14 | 31 | $4.03 | $2.04 | $3.41 | $1.44 | 98% |
-| Liu | 24 | 6 | 27 | $3.51 | $2.18 | $2.97 | $0.86 | 61% |
-| Obradors | 22 | 48 | 41 | $5.33 | $3.41 | $4.51 | $1.17 | 56% |
-| Fauré | 76 | 1 | 37 | $4.81 | $2.81 | $4.07 | $1.33 | 71% |
-| **All 14** | | | **528** | **$68.64** | $29.38 | | | **134%** |
+| Liu, local repair | 48 | 3 | 26 | $3.38 | $1.25 | $2.86 | $1.68 | 170% |
+| Stille Nacht, local repair 1 | 24 | 15 | 37 | $4.81 | $1.59 | $4.07 | $2.55 | 202% |
+| Stille Nacht, local repair 2 | 24 | 15 | 37 | $4.81 | $1.33 | $4.07 | $2.81 | 262% |
+| Stille Nacht, local repair 3 | 24 | 15 | 37 | $4.81 | $1.19 | $4.07 | $2.95 | 303% |
+| Ave de Fátima | 18 | 2 | 23 | $2.99 | $1.55 | $2.53 | $1.05 | 93% |
+| Aoi kotori | 116 | 12 | 38 | $4.94 | $1.63 | $4.18 | $2.62 | 203% |
+| Vásquez | 208 | 18 | 49 | $6.37 | $2.20 | $5.39 | $3.26 | 190% |
+| Adam | 165 | 40 | 69 | $8.97 | $4.74 | $7.59 | $2.92 | 89% |
+| Sullivan | 268 | 1 | 35 | $4.55 | $1.89 | $3.85 | $2.03 | 141% |
+| Weelkes | 444 | 1 | 44 | $5.72 | $1.57 | $4.84 | $3.34 | 265% |
+| Kapsperger | 90 | 10 | 35 | $4.55 | $2.04 | $3.85 | $1.88 | 123% |
+| Liu | 48 | 3 | 26 | $3.38 | $2.18 | $2.86 | $0.75 | 55% |
+| Obradors | 65 | 35 | 59 | $7.67 | $3.41 | $6.49 | $3.15 | 125% |
+| Fauré | 228 | 0 | 32 | $4.16 | $2.81 | $3.52 | $0.78 | 48% |
+| **All 14** | | | **547** | **$71.11** | $29.38 | | | **142%** |
 
 - **None of the 21 repairs would have reached the wrap-up** ($0.50 left, §8.6). "Budget left" counts model spend only.
-- **A false alarm costs the user** a third of a credit and shows a wrong circle.
+- **A false alarm costs the user** one credit and shows a wrong circle.
 - **Revenue covers the whole budget.** At the smallest quote, 21 credits earn $2.73, against $2.31 of budget and $0.07.
   - A job can pass its budget by its last calls (§8.6): a dear call that jumps past the reserve, then a wrap-up call at
     full price. On the smallest quotes that could lose up to about $0.50. No recorded repair came near it.
@@ -942,8 +939,9 @@ bars: 1,920 → 1,177 staff-bars over the 23 test scores, and Fauré went from 4
 - **The values depend on each other.** If the credit value, the model's price or what is circled changes, work them
   all out again. Every change gets a new `rateVersion`, which the quote and the events carry.
 - **What isn't measured yet:**
-  - **Scores over 76 bars.** None has been repaired, so their price is an extrapolation: 120 credits for Toro Nagashi
-    (332 bars, 98 circled).
+  - **Long scores.** None over 76 bar numbers has been repaired, so their price is an extrapolation: 101 credits for
+    Toro Nagashi (332 bar numbers, 1,212 bars on its staves, 20 circled) and 267 for Yu Jia Ao (117 bar numbers, 621
+    bars, 215 circled).
   - **The current agent on most scores.** Ten of the 14 repairs are from phase 0, and none ran since the check was
     fixed on 2026-12-26 and 27. Fewer false circles may make a repair cheaper.
 - **The daily report watches** (§14):
@@ -961,7 +959,7 @@ fixBars    = the staff-bars that fix items name, each counted once
 checkSpots = 1 for each check item, whatever bars it names
 base       = RESUME_BASE_CREDITS (15) when the saved agent can be resumed (§8.10)
              BASE_CREDITS (20) when it can't: a fresh agent reads the PDF again
-credits    = base + ceil((fixBars + checkSpots) / CIRCLED_BARS_PER_CREDIT)       # 15 + 1 for every 3
+credits    = base + ceil((fixBars + checkSpots) / 3)                             # 15 + 1 for every 3
 budgetUsd  = credits × BUDGET_USD_PER_CREDIT
 ```
 
@@ -972,8 +970,9 @@ budgetUsd  = credits × BUDGET_USD_PER_CREDIT
   are the current ones, and the conversation is within `PDF_IMPORT_RESUME_MAX_TOKENS`. If the restore then fails in
   the job, a fresh agent works on the 15-base budget. It reaches the wrap-up sooner, and the round is free if it
   fixes nothing.
-- **Not refitted on 2026-12-27.** Later rounds aren't built yet. Before they are, set the 15 again at the new model
-  price, and decide whether a fresh agent also pays for length (1 for every 5 bars), as in round 1.
+- **Not refitted on 2026-12-27 or 2026-12-29.** Later rounds aren't built yet. Before they are, set the 15 and the 1
+  for every 3 again (round 1 now charges 1 for each circled bar), and decide whether a fresh agent also pays for
+  length, as in round 1.
 
 **How 15 was set** (2026-12-20, at $3.00 per 1M new input tokens, $0.10 of budget per credit, and a round 1 price of
 25 + 1 for every 3 circled bars). Round 1's base paid for a fixed cost of $1.27, mostly reading the PDF before the
@@ -1000,7 +999,7 @@ A round that runs out has spent its budget, so its conversation size follows fro
 - **Same method as round 1:** the budget is 2× the fixed cost. Over the 9 phase 0 scores that would
   resume (Adam would start fresh), the mean fixed cost is $0.76, so the base budget is $1.52, or 15 credits ($1.50).
 - **$1.50 covers the fixed cost alone of each of them,** and of a conversation at the 400k cap ($1.38).
-- **The rate per circled bar is round 1's,** 1 credit for every 3. Each call in a resumed round reads the whole
+- **The rate per circled bar was round 1's at the time,** 1 credit for every 3. Each call in a resumed round reads the whole
   conversation from the cache ($0.15 per 1M tokens), so it costs about $0.01–0.03 more than an average call of
   round 1. B0's resume test measures this; if it matters, later rounds get their own rate, with a new `rateVersion`.
 
@@ -1142,9 +1141,8 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
   - parsing the `/read` JSON for a scan refusal, an unreadable refusal and a normal read;
   - the counts: pages with music, staff-bars and unread staff-bars;
   - the question mapping: staff names, printed bars and score-order bar indexes;
-- **The gate at the reading:** Fermata's questions plus the gate's problems on the draft; a problem on a staff-bar
-  Fermata already circled adds no circle; the missing words as one title-area circle; a crash in the check falls
-  back to Fermata's questions only;
+- **The reading:** only Fermata's questions are circled, never the gate's problems; a question about no known bar is
+  left out; a crash in the check doesn't stop the import;
   - the retry, and the split between unavailable and unreadable.
 - **Reader service** (Rust tests in `services/fermata-reader`):
   - a golden read of two corpus PDFs;
@@ -1155,10 +1153,10 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
   line up; a PDF line holding chosen and unchosen bars, cut at the bar line (notes, signs, lyrics, words); words
   outside the music always kept.
 - **Quote:**
-  - circled bars: a `part` question counts every bar on every staff of its system;
-  - a circle partly inside the chosen bars counts only its chosen bars; the title-area circle always counts, whatever
-    bars are chosen;
-  - the base, the chosen bars and the two roundings up;
+  - circled bars: a `part` question counts every bar of its line, on the staff in doubt;
+  - a circle partly inside the chosen bars counts only its chosen bars;
+  - bars: each once on every staff that is printed, so a line that leaves staves out counts fewer;
+  - the base, the bars and the two roundings up;
   - `budgetUsd = credits × 0.11`;
   - an empty selection, overlapping or out-of-range bars, bars sent from round 2, expiry, `quote_changed`.
 - **Rounds:**
@@ -1213,11 +1211,11 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 
 | # | Question | Recommendation |
 |---|---|---|
-| D1 | The price and the agent's budget | **Decided (Alan, 2026-12-19):** 30 credits + 1 for every 2 circled bars; the budget is the quoted credits × $0.10 (§11). Long scores with no circles are measured in B0. **Refit 2026-12-20** when the gate's problems joined the circles (D15): 25 credits + 1 for every 3 circled bars, the same method. **Changed (Alan, 2026-12-27):** 20 credits + 1 for every 5 bars + 1 for every 3 circled bars, with a budget of $0.11 per credit and the Gemini price from 12 January 2027 used from launch (§11). Refunding what a repair didn't need is postponed until after launch. |
+| D1 | The price and the agent's budget | **Decided (Alan, 2026-12-19):** 30 credits + 1 for every 2 circled bars; the budget is the quoted credits × $0.10 (§11). Long scores with no circles are measured in B0. **Refit 2026-12-20** when the gate's problems joined the circles (D15): 25 credits + 1 for every 3 circled bars, the same method. **Changed (Alan, 2026-12-27):** 20 credits + 1 for every 5 bars + 1 for every 3 circled bars, with a budget of $0.11 per credit and the Gemini price from 12 January 2027 used from launch (§11). **Changed (Alan, 2026-12-29):** 20 credits + 1 for every 20 bars, counted on every staff that is printed, + 1 for each circled bar; the same budget. Refunding what a repair didn't need is postponed until after launch. |
 | D2 | Offer "use Fermata's draft as is" for free? | **No, not in v1.** The agreed flow has one action, Fix It. A free draft is 2–9% wrong, and the user would find that out while singing. |
 | D3 | The sandbox at paid launch, while custom containers are Preview | **Decided (Alan, 2026-12-18): launch on the custom container sandbox in Preview.** How Preview risk is handled is under §6.3. |
 | D4 | The budget runs out before the agent finishes | **Decided (Alan, 2026-12-19):** the import goes back to page choosing as the next round: the same screen with the score so far and the agent's items left circled, the same card with a reason section, the same Fix It, which resumes the same agent (§8.8, §8.10). If the last submit listed `changes` and its file opens, this round's quote is charged; else nothing is. Nothing is committed to the Song until a round finishes; the user can download the score so far. This replaces "charged only for a checked score". |
-| D5 | Wording of the circle notes | **Fermata's own explanation (`why`), word for word** (UI spec §5.4; Alan, 2026-12-25). Before, the UI worded them from `kind`, which was too broad and could misstate the problem. The check's problems are still worded by the UI from `category`. |
+| D5 | Wording of the circle notes | **Fermata's own explanation (`why`), word for word** (UI spec §5.4; Alan, 2026-12-25). Before, the UI worded them from `kind`, which was too broad and could misstate the problem. The check's problems had their own wording, by `category`, until they stopped being circled on 2026-12-29 (D15). |
 | D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
 | D7 | Email when the job ends | **Yes**, through Brevo, like Sing All. The UI promises it ("I'll email you when it's done"). |
 | D8 | Keep the source PDF after `done`? | **Keep it 30 days, not shown in the UI**, for support and a future re-check, then delete it. It is deleted with the Song before that. |
@@ -1227,6 +1225,6 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D12 | Free-plan users | **Same rule as other credit features:** allowed when their credits cover the quote, else the paywall |
 | D13 | The wrap-up call misses the prompt cache when the submit is forced | **Decided (Alan, 2026-12-19): force the submit and pay full price.** The quote doesn't change. Tune it later from the daily report (§8.6, §14). |
 | D14 | A later round counted every staff-bar the agent listed as left. In both Obradors tests, one item covered every bar, so round 2 would have cost 63–64 credits, more than round 1 (48). | **Decided (Alan, 2026-12-20):** each item is a `fix` or a `check`; fixes count by the staff-bar, a check or a fix with no bar counts 1; a round that resumes the saved agent starts from a lower base, measured from the run logs; no cap (§11). After the D15 refit: 15 credits + 1 for every 3 (it was 15 + 1 for every 2). Obradors' round 2: 17 credits (v2.5 run) or about 36 (v2.4 run). |
-| D15 | Circle the gate's P1 problems too? In the Obradors v2.5 run, the gate at the wrap-up found a clef change in bar 20 that the agent didn't list: the agent writes its list in the same call that submits, so it can't include what the gate then finds. | **Decided (Alan, 2026-12-20):** yes, and the quote counts them. At the reading, the gate's problems on Fermata's draft are circled with Fermata's questions (§8.4); at each round end, the gate's problems on the score so far (§8.10). **Changed (Alan, 2026-12-25):** only at the reading. At a round's end they are saved in `checks` and not circled, because the check has false alarms. Round 1's price was fitted again for this (§11, D1). |
-| D16 | Round 1's quote: also run the gate on Fermata's draft at the reading, and circle and price its problems? | **Decided (Alan, 2026-12-20): yes,** as part of D15. Refit from the phase 0 runs and the current validator's results on the 10 drafts: 25 + 1 for every 3 circled bars. Obradors: 57 circled bars, 44 credits. Replaced on 2026-12-27 (D1). |
+| D15 | Circle the gate's P1 problems too? In the Obradors v2.5 run, the gate at the wrap-up found a clef change in bar 20 that the agent didn't list: the agent writes its list in the same call that submits, so it can't include what the gate then finds. | **Decided (Alan, 2026-12-20):** yes, and the quote counts them. At the reading, the gate's problems on Fermata's draft are circled with Fermata's questions (§8.4); at each round end, the gate's problems on the score so far (§8.10). **Changed (Alan, 2026-12-25):** only at the reading. At a round's end they are saved in `checks` and not circled, because the check has false alarms. Round 1's price was fitted again for this (§11, D1). **Changed (Alan, 2026-12-29):** not at the reading either. Only Fermata's own doubts are circled and priced; the agent still runs the same check itself, with `engrave_check`. |
+| D16 | Round 1's quote: also run the gate on Fermata's draft at the reading, and circle and price its problems? | **Decided (Alan, 2026-12-20): yes,** as part of D15. Refit from the phase 0 runs and the current validator's results on the 10 drafts: 25 + 1 for every 3 circled bars. Obradors: 57 circled bars, 44 credits. The price was replaced on 2026-12-27 and 2026-12-29 (D1). **Dropped (Alan, 2026-12-29)** with D15: the check's problems are no longer circled or priced. |
 | D17 | The 12-page cap on what is repaired. It was a cap on the PDF pages the user chose; the agent now gets the whole PDF (up to 40 pages), and the user chooses bars (D-U9). | **Decided (Alan, 2026-12-20): drop it.** The budget still caps the spend: a long PDF with a small part chosen reaches the wrap-up sooner, so it loses accuracy, not money. B0 measures one (a concert programme with one piece chosen); if reading the unchosen pages costs too much, the job gives the agent only the PDF pages that hold the chosen bars, worked out from the reading's line-up, with no page number in the API. |

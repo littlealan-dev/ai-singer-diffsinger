@@ -116,6 +116,12 @@ def printed_staves(score: FullScore, found: list[Place], names: dict[str, Staff]
     return {bar: shown[place] for bar, place in enumerate(bar_places(score, found), 1)}
 
 
+def staff_bars(score: FullScore, review: FermataReview) -> list[int]:
+    """How many staves the PDF shows in each of the draft's bars, in score order."""
+    found = places(review)
+    return [len(found[place].boxes) for place in bar_places(score, found)]
+
+
 def page_map(score: FullScore, review: FermataReview) -> dict:
     """The PDF's pages, with each bar's box on every staff they show: what the page picker draws circles from."""
     found = places(review)

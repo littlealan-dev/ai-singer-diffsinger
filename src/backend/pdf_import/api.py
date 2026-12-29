@@ -28,7 +28,7 @@ from src.musicxml.full_score import full_score_from_musicxml
 
 from . import fermata, job
 from .finish import finish
-from .places import page_map
+from .places import page_map, staff_bars
 from .quote import ImportErrorCode, PdfImportQuote, PdfQuestion, make_quote, reading_questions
 from .store import Store, event, now, prefix
 from .validate import Validation, long_rests, split_bars, validate
@@ -154,7 +154,7 @@ class PdfImport(BaseModel):
     def _serialize(self, handler):
         value = handler(self)
         for question in value.get("questions", []):
-            for optional in ("need", "category", "why", "beforeBar"):
+            for optional in ("need", "why"):
                 if question.get(optional) is None:
                     question.pop(optional, None)
         return value
@@ -270,7 +270,8 @@ def _read(record, path, limits):
                 record.update(
                     draft=info.model_dump(),
                     barCount=len(score.measures),
-                    questions=reading_questions(score, review, gate),
+                    staffBars=staff_bars(score, review),
+                    questions=reading_questions(score, review),
                 )
         except fermata.FermataUnavailable as exc:
             raise ImportErrorCode(503, "reader_unavailable") from exc

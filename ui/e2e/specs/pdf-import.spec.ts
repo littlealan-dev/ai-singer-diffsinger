@@ -83,7 +83,7 @@ const LEFT = { partId: "P2", partName: "Piano", staff: 2, staffCount: 2 };
 const circle = (id: string, kind: string, barIndexes: number[], staves: Json[], more: Json = {}): Json => ({
   id, kind, bar: barIndexes.length ? String(barIndexes[0]) : null, bars: barIndexes.map(String), barIndexes, staves, ...more,
 });
-// Round 1: 2 bars × 3 staves + 1 + 1 + 1 on page 1's bars, 1 in the last bar, and 1 with no bar.
+// Round 1: 2 bars × 3 staves + 1 + 1 + 1 on page 1's bars, and 1 in the last bar.
 const QUESTIONS = [
   circle("0", "part", [2, 3], [VOICE, RIGHT, LEFT], { why: "a system that leaves staves out" }),
   circle("1", "rest-or-longer", [5], [VOICE], { why: "two voices that do not each fill the bar (a voice entering later, or an unseen rest)" }),
@@ -91,20 +91,17 @@ const QUESTIONS = [
   circle("3", "other", [7], [LEFT], { why: "a bar whose notes do not add up to the time" }),
   // Inside the first circle: it adds no circled bar, and its own note must still open. The reader gave no reason.
   circle("6", "other", [2], [RIGHT]),
-  circle("4", "check", [BARS], [VOICE], { need: "fix", category: "lyrics" }),
-  circle("5", "check", [], [], { need: "fix", category: "words" }),
+  circle("4", "ink", [BARS], [VOICE], { why: "a stem no head hangs from" }),
 ];
 
 function counted(questions: Json[], ranges: [number, number][]) {
   const cells = new Set<string>();
-  let noBar = 0;
   for (const q of questions) {
-    if (!q.barIndexes.length) noBar += 1;
     for (const bar of q.barIndexes) {
       if (ranges.some(([a, b]) => bar >= a && bar <= b)) q.staves.forEach((s: Json) => cells.add(`${bar}:${s.partId}:${s.staff}`));
     }
   }
-  return cells.size + noBar;
+  return cells.size;
 }
 
 async function mockBackend(page: Page, { existingScore = false, balance = 120 } = {}) {
@@ -181,12 +178,12 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       const ranges = later ? backend.record!.chosenBars : body.barRanges;
       const circledBars = later ? 4 : counted(backend.record!.questions, ranges);
       const baseCredits = later ? 15 : backend.price;
-      const bars = ranges.reduce((n: number, [a, b]: number[]) => n + b - a + 1, 0);
+      const bars = 3 * ranges.reduce((n: number, [a, b]: number[]) => n + b - a + 1, 0); // on the voice's and the piano's staves
       return json({
         quoteId: `quote-${backend.quotes.length}`, barRanges: ranges,
         bars, circledBars, ...(later ? { fixBars: 1, checkSpots: 3 } : {}),
-        credits: baseCredits + (later ? 0 : Math.ceil(bars / 5)) + Math.ceil(circledBars / 3),
-        rule: { baseCredits, ...(later ? {} : { barsPerCredit: 5 }), circledBarsPerCredit: 3, rateVersion: "test" },
+        credits: baseCredits + (later ? Math.ceil(circledBars / 3) : Math.ceil(bars / 20) + circledBars),
+        rule: { baseCredits, ...(later ? {} : { barsPerCredit: 20 }), circledBarsPerCredit: later ? 3 : 1, rateVersion: "test" },
         balance: backend.balance, etaSeconds: 600,
         expiresAt: "2026-12-23T10:30:00Z",
       });
@@ -354,33 +351,33 @@ test("a PDF opens as its own pages, all ticked, and the price follows the ticks"
   await expect(pages(page).first().locator("canvas")).toBeVisible();
   await expect(cell(page, "Pages")).toHaveText("1–3");
   expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
-  await expect(cell(page, "Bars")).toHaveText(String(BARS));
-  await expect(cell(page, "Circled bars")).toHaveText("11");
-  await expect(cell(page, "Fix total")).toHaveText("60 cr");
-  await expect(card(page)).toContainText("20 credits, plus 1 for every 5 bars and 1 for every 3 circled bars.");
-  await expect(card(page)).toContainText("You have 120 cr · 60 left after");
-  await expect(pages(page).first()).toContainText("10 bars to check");
+  await expect(cell(page, "Bars on all staves")).toHaveText(String(3 * BARS));
+  await expect(cell(page, "Circled bars")).toHaveText("10");
+  await expect(cell(page, "Fix total")).toHaveText("57 cr");
+  await expect(card(page)).toContainText("20 credits, plus 1 for every 20 bars and 1 for each circled bar. A bar counts once on each staff.");
+  await expect(card(page)).toContainText("You have 120 cr · 63 left after");
+  await expect(pages(page).first()).toContainText("9 bars to check");
   await expect(pages(page).nth(2)).toContainText("1 bar to check");
   await expect(page.locator(".score-header")).toBeHidden();
   await expect(page.getByTestId("sing-all-button")).toBeDisabled();
 
-  // Page 2 unticked: two ranges. Page 1 unticked too: its circle with no bar still counts.
+  // Page 2 unticked: two ranges. Then only the last page.
   await panel(page).getByRole("checkbox", { name: "Page 2", exact: true }).uncheck({ force: true });
   await expect.poll(() => backend.quotes.length).toBe(2);
   expect(backend.quotes[1]).toEqual({ barRanges: [bars[0], [bars[2][0], BARS]] });
   await expect(cell(page, "Pages")).toHaveText("1, 3");
   await panel(page).getByRole("checkbox", { name: "Page 1", exact: true }).uncheck({ force: true });
-  await expect(cell(page, "Circled bars")).toHaveText("2");
-  await expect(panel(page)).toContainText("2 circled bars to check on the ticked pages");
-  const left = BARS - bars[1][1];
-  await expect(cell(page, "Bars")).toHaveText(String(left));
-  await expect(fixIt(page)).toHaveText(`Fix It · ${20 + Math.ceil(left / 5) + 1} cr`);
+  await expect(cell(page, "Circled bars")).toHaveText("1");
+  await expect(panel(page)).toContainText("1 circled bar to check on the ticked pages");
+  const left = 3 * (BARS - bars[1][1]);
+  await expect(cell(page, "Bars on all staves")).toHaveText(String(left));
+  await expect(fixIt(page)).toHaveText(`Fix It · ${20 + Math.ceil(left / 20) + 1} cr`);
   await panel(page).getByRole("button", { name: "Select none" }).click();
   await expect(card(page).getByRole("button", { name: "Fix It" })).toBeDisabled();
   await expect(cell(page, "Pages")).toHaveText("none");
   const quoted = backend.quotes.length;
   await panel(page).getByRole("button", { name: "Select all" }).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 60 cr");
+  await expect(fixIt(page)).toHaveText("Fix It · 57 cr");
   expect(backend.quotes.length).toBe(quoted + 1);
 });
 
@@ -396,7 +393,6 @@ test("the viewer puts each circle on its bars, with the reader's own explanation
     ["Bar 5, Voice", "two voices that do not each fill the bar (a voice entering later, or an unseen rest)"],
     ["Bar 6, Piano, upper staff", "a stem no head hangs from"],
     ["Bar 7, Piano, lower staff", "a bar whose notes do not add up to the time"],
-    ["The whole score", "Some words in your PDF may be missing from the score"],
   ];
   for (const [title, text] of notes) {
     const spot = viewer.getByRole("button", { name: title }).first();
@@ -527,8 +523,8 @@ for (const width of [980, 640, 375]) {
     }).toBe(true);
     await note.getByRole("button", { name: "Close" }).click();
     await expect(note).toHaveCount(0);
-    await viewer.getByRole("button", { name: "Fix It · 60 cr" }).click();
-    await expect.poll(() => backend.repairs).toEqual([{ quoteId: "quote-1", credits: 60, title: "Test Hymn" }]);
+    await viewer.getByRole("button", { name: "Fix It · 57 cr" }).click();
+    await expect.poll(() => backend.repairs).toEqual([{ quoteId: "quote-1", credits: 57, title: "Test Hymn" }]);
     await expect(panel(page)).toContainText("Converting your PDF…");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
@@ -540,14 +536,14 @@ test("Fix It to done: progress, a reload, then the score and the chat model's me
   await card(page).getByLabel("Song title").fill("My Hymn");
   await fixIt(page).click();
   await expect(card(page)).toContainText("My Hymn");
-  await expect(card(page)).toContainText(`checking all ${BARS} bars, starting with the 11 circled bars. About 5 min left.`);
+  await expect(card(page)).toContainText(`checking all ${BARS} bars, starting with the 10 circled bars. About 5 min left.`);
   await expect(card(page).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
   expect(backend.repairs[0].title).toBe("My Hymn");
   await page.reload();
   await expect(card(page)).toContainText("Fixing your score");
   await expect(panel(page)).toContainText("Converting your PDF…");
   backend.finish();
-  await expect(chat(page)).toContainText("Fixed · 60 cr");
+  await expect(chat(page)).toContainText("Fixed · 57 cr");
   await expect(chat(page).getByText("Your score is ready.")).toHaveCount(1);
   await expect(chat(page).getByText("Added hymn.pdf")).toHaveCount(1);
   await expect(panel(page)).toHaveCount(0);
@@ -617,7 +613,7 @@ test("out of budget: round 2 shows the score so far, the spots left and the lowe
     questions: [
       circle("a", "agent", [], [], { need: "check", what: "The final check of every bar.", why: "The budget ran out." }),
       circle("b", "agent", [3, 4], [RIGHT], { need: "check", what: "The piano's slurs.", why: "Not reached." }),
-      circle("c", "check", [2], [LEFT], { need: "fix", category: "notes" }),
+      circle("c", "agent", [2], [LEFT], { need: "fix", what: "The left hand's last chord.", why: "Not reached." }),
     ],
   });
   backend.entry("round_ended", 2);
@@ -693,7 +689,7 @@ test("a round nothing can carry on from: the reason and the download, without a 
   backend.record = backend.choosing({
     round: 2, chosenBars: [[1, 20]], scoreSoFar: { round: 1 }, canContinue: false,
     lastRound: { round: 1, fixed: true, reason: "time", charged: 60, chargedSoFar: 60, itemsLeft: 1 },
-    questions: [circle("c", "check", [2], [LEFT], { need: "fix", category: "notes" })],
+    questions: [circle("c", "agent", [2], [LEFT], { need: "fix", what: "The left hand's last chord.", why: "Not reached." })],
   });
   backend.entry("round_ended", 2);
   await expect(card(page)).toContainText("I ran out of time before I finished.");
@@ -762,7 +758,7 @@ test("New song from an open Song reads the PDF into a Song of its own", async ({
 test("too few credits: Top up opens the paywall", async ({ page }) => {
   await start(page, "topup", { balance: 10 });
   await addPdf(page);
-  await expect(card(page)).toContainText("You have 10 cr · 60 needed");
+  await expect(card(page)).toContainText("You have 10 cr · 57 needed");
   await card(page).getByRole("button", { name: "Top up" }).click();
   await expect(page.locator(".billing-modal-overlay")).toBeVisible();
 });
@@ -770,11 +766,11 @@ test("too few credits: Top up opens the paywall", async ({ page }) => {
 test("a changed quote is read again, and never charged silently", async ({ page }) => {
   const backend = await start(page, "requote");
   await addPdf(page);
-  await expect(fixIt(page)).toHaveText("Fix It · 60 cr");
+  await expect(fixIt(page)).toHaveText("Fix It · 57 cr");
   backend.price = 25;
   backend.repairAnswer = { status: 409, body: { code: "quote_changed" } };
   await fixIt(page).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 65 cr");
+  await expect(fixIt(page)).toHaveText("Fix It · 62 cr");
   await expect(card(page)).toHaveCount(1);
   expect(backend.repairs).toHaveLength(1);
 });
@@ -827,31 +823,6 @@ test("an expired import says so when the tab is looked at again", async ({ page 
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(chat(page)).toContainText("This PDF import has expired. Add the PDF again to continue.");
   await expect(panel(page)).toHaveCount(0);
-});
-
-const CATEGORIES: Record<string, string> = {
-  bars: "A bar may be missing or extra here.",
-  lyrics: "The lyrics here may not match your PDF.",
-  words: "Some words in your PDF may be missing from the score, such as lyrics, a title or a tempo marking.",
-  signs: "Something here may not match your PDF: a note, rest, accidental, clef or other marking.",
-  notes: "The notes here may be in a different order from your PDF.",
-  stems: "The stems or beams here may not match your PDF.",
-  something_new: "Something here may not match your PDF.",
-};
-test("each kind of difference the check finds has its own note", async ({ page }) => {
-  const backend = await start(page, "categories");
-  backend.record = backend.choosing({
-    questions: Object.keys(CATEGORIES).map((category, i) => circle(category, "check", [i + 1], [VOICE], { need: "fix", category })),
-  });
-  await addPdf(page);
-  await panel(page).getByRole("button", { name: "Open page 1" }).click();
-  const viewer = page.locator(".pdf-viewer");
-  for (const [i, text] of Object.values(CATEGORIES).entries()) {
-    const name = `Bar ${i + 1}, Voice`;
-    await viewer.getByRole("button", { name }).first().click();
-    await expect(viewer.getByRole("dialog", { name })).toContainText(text);
-    await page.keyboard.press("Escape");
-  }
 });
 
 test("a Fix It the server refuses keeps the card, and says what to do", async ({ page }) => {

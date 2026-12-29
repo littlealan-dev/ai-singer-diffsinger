@@ -131,7 +131,7 @@ const thumbShape = (drawing: Drawing | null, view: PageView): CSSProperties | un
 
 function PagePicker({ controls }: { controls: PdfImportControls }) {
   const { views, drawing, ticked, setTicked, locked, setViewer } = controls;
-  // A circle with no bar counts whichever pages are ticked: words outside the music are always checked.
+  // A circle with no bar is about the whole score: it counts whichever pages are ticked.
   const circled = views.reduce((n, v, i) => n + v.noBar + (ticked[i] ? v.circled - v.noBar : 0), 0);
   const openPage = (index: number) => {
     pdfImportViewerOpened(index + 1);

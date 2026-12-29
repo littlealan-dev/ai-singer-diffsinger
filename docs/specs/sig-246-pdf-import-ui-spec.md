@@ -17,8 +17,8 @@ this:
 
 - **The score panel** shows the PDF's own pages, and the user ticks the ones to turn into a score (Alan, 2026-12-28;
   until then it showed Fermata's MusicXML drawn by OSMD, whose pages didn't match the PDF's). Every page with music
-  is ticked to start. The server gets the bars on the ticked pages, never a PDF page number (D-U9). The spots the first reading wasn't sure of, and the spots where a check
-  against the PDF found a problem, are circled in red, like a human reviewer's marks. Each circle has a short
+  is ticked to start. The server gets the bars on the ticked pages, never a PDF page number (D-U9). The spots the first reading couldn't read or
+  wasn't sure of are circled in red, like a human reviewer's marks. Each circle has a short
   handwritten note.
 - **The chat** shows a card in the style of the Sing All card: the song title and composer, what will be fixed, the
   price, and a **Fix It** button.
@@ -72,11 +72,11 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 | | Round 1 | From round 2 |
 |---|---|---|
 | Score panel pages | the PDF's own pages | the **score so far:** the agent's last file, drawn by OSMD in the app's page layout. While no round has fixed anything, the PDF's own pages again. |
-| Circles | the spots Fermata wasn't sure of, and the problems the check against the PDF found in Fermata's draft | the spots the agent reported as left, each one still to fix or not checked yet. What the final check finds is only saved, not circled (Alan, 2026-12-25). One with no bar (a missing subtitle) is circled in the title area of the first page with music. |
-| Notes | Fermata's own explanation, and worded by the UI from `category` for the check's problems (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. |
+| Circles | the spots Fermata couldn't read or wasn't sure of | the spots the agent reported as left, each one still to fix or not checked yet. What the final check finds is only saved, not circled (Alan, 2026-12-25). One with no bar (a missing subtitle) is circled in the title area of the first page with music. |
+| Notes | Fermata's own explanation (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. |
 | Ticks | every page, changeable | locked: the round carries on with round 1's bars (§5.3) |
 | Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
-| Price | 20 + 1 for every 5 bars + 1 for every 3 circled bars | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 20 instead of 15 when the saved agent can't be resumed. |
+| Price | 20 + 1 for every 20 bars, each counted on every staff that is printed, + 1 for each circled bar | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 20 instead of 15 when the saved agent can't be resumed. |
 | Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
 | Cancel | deletes the import | asks first, and reminds the user to download the score so far (§5.2) |
 | Expires | 24 h after the drop | 7 days after the round ended |
@@ -89,7 +89,7 @@ partly fixed" or "Your score isn't fixed yet", with the link to the Song and the
 
 **Example: Obradors with a $1.50 budget** (the live tests of 2026-12-19, backend §2). It was written before
 2026-12-25, when the final check's problems were still circled and priced; they no longer are. Its prices are those of
-2026-12-20 (25 + 1 for every 3 circled bars); at today's, Obradors is 41 credits. In the product, Obradors would
+2026-12-20 (25 + 1 for every 3 circled bars); at today's, Obradors is 59 credits. In the product, Obradors would
 be quoted 44 credits with a $4.40 budget, and it normally costs about $3.05. So this shows what a user would see if a
 score like it ran out of budget.
 
@@ -218,15 +218,15 @@ PDF to score
 [ editable title  ]  by {composer}                     # from import.draft; the title is required, ≤ 120 characters
 ┌───────────────────┬──────────┐
 │ Pages             │ 2–7      │                       # pageRanges() of the ticked pages: "2–5, 7"
-│ Bars              │ 42       │                       # quote.bars: the bars on the ticked pages
-│ Circled bars      │ 51       │                       # quote.circledBars: the circled bars on the ticked pages
+│ Bars on all staves│ 168      │                       # quote.bars: the bars on the ticked pages, each once per staff
+│ Circled bars      │ 17       │                       # quote.circledBars: the circled bars on the ticked pages
                                                        # from round 2, two rows instead: Bars to fix (quote.fixBars)
                                                        # and Spots to check (quote.checkSpots)
 │ Time              │ ~10 min  │                       # quote.etaSeconds
 │ Fix total         │ 46 cr    │                       # quote.credits
 └───────────────────┴──────────┘
-20 credits, plus 1 for every 5 bars and                # from quote.rule (§6.2), never hard-coded
-1 for every 3 circled bars.                            # from round 2: "15 credits, plus 1 for every 3 bars to fix
+20 credits, plus 1 for every 20 bars and 1 for         # from quote.rule (§6.2), never hard-coded
+each circled bar. A bar counts once on each staff.     # from round 2: "15 credits, plus 1 for every 3 bars to fix
                                                        # or spots to check."
 You have 120 cr · 74 left after      [ Fix It · 46 cr ]
 I'll email you when it's done. If you stop it, unused credits come back.      Cancel
@@ -237,9 +237,9 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   line from §6.4 instead.
 - **Download the score so far** fetches `GET …/score-so-far.musicxml` and saves it as "{title} (not finished).musicxml".
 - **The price rule line** shows how the price is made: "{baseCredits} credits, plus 1 for every
-  {barsPerCredit} bars and 1 for every {circledBarsPerCredit} circled bars." The numbers come from `quote.rule`, so the line always agrees with the
-  server. A **circled bar** is one bar on one staff inside a red circle. A circle around a whole system counts every
-  bar on every staff in it (backend §11).
+  {barsPerCredit} bars and 1 for each circled bar. A bar counts once on each staff." The numbers come from `quote.rule`,
+  so the line always agrees with the server. The **bars** are the ones on the ticked pages, each counted once on every
+  staff the PDF prints there. A **circled bar** is one bar on one staff inside a red circle (backend §11).
 - **From round 2,** the table shows **Bars to fix** and **Spots to check** instead of Circled bars, and the rule line
   reads "{baseCredits} credits, plus 1 for every {circledBarsPerCredit} bars to fix or spots to check." A bar to fix is
   one bar on one staff inside a circle that is still to fix; a fix with no bar counts as 1. A spot to check counts 1
@@ -275,10 +275,9 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   - a PDF page where Fermata found no music, such as a programme's cover, says "No music". It has no bars, so it
     can't be ticked; the agent still gets the whole PDF;
   - **N, a page's circled bars,** is counted by the UI: the staff-bars inside the circles on that page, from the
-    questions' `barIndexes` and staves, each counted once, plus 1 for a circle with no bar. A bar sits on one page,
-    so the pages' counts add up to the import's. The quote counts the same way over the ticked pages, except that a
-    circle with no bar (in the title area) always counts, even when its page isn't ticked: words outside the music
-    are always transcribed and checked (backend §9, §11). The card shows the quote's;
+    questions' `barIndexes` and staves, each counted once, plus 1 for an item with no bar (from round 2). A bar sits on one page,
+    so the pages' counts add up to the import's. The quote counts the same way over the ticked pages. The card
+    shows the quote's;
   - **Select all / Select none**;
   - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.
@@ -339,21 +338,7 @@ this spot. The AI will check it against the page."
 - The note shows `what`, then `why`, as the agent wrote them. The prompt asks for plain words a singer understands
   (backend C4). This is the only place the UI shows the agent's own text; it isn't translated in v1.
 
-**In round 1** (and later, while no round has fixed anything), the problems the check against the PDF found in
-Fermata's draft (`kind: "check"`, backend D15). The title is only the place, made from `bars` and `staves`, as for Fermata's
-questions. The UI words the note from `category`, with "may", because the check has false alarms (Alan, 2026-12-25):
-
-| `category` | Note |
-|---|---|
-| `bars` | "A bar may be missing or extra here." |
-| `lyrics` | "The lyrics here may not match your PDF." |
-| `words` | "Some words in your PDF may be missing from the score, such as lyrics, a title or a tempo marking." Sits in page 1's title area when it names no bar. |
-| `signs` | "Something here may not match your PDF: a note, rest, accidental, clef or other marking." |
-| `notes` | "The notes here may be in a different order from your PDF." |
-| `stems` | "The stems or beams here may not match your PDF." |
-| any new category | "Something here may not match your PDF." |
-
-The validator's own `detail` text is never shown: it is technical and English-only.
+What our own check finds in Fermata's draft is never shown (Alan, 2026-12-29; backend D15).
 
 The B.2 sticky-note style stays in the prototype only. The product ships the circles (B.1).
 
@@ -472,7 +457,7 @@ export type PdfImport = {
   followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
 };
 
-export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | "check" | (string & {});
+export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | (string & {});
 
 export type PdfQuestion = {
   id: string;
@@ -481,8 +466,7 @@ export type PdfQuestion = {
   bars: string[];                // as printed, for the note's title
   barIndexes: number[];          // score order from 1, for placing the circle (§5.4)
   staves: { partId: string; partName: string; staff: number; staffCount: number }[];
-  need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet; kind "check": always "fix"
-  category?: "bars" | "lyrics" | "words" | "signs" | "notes" | "stems" | (string & {});   // kind "check" only
+  need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet
   what?: string;                 // kind "agent" only: what's left, in the agent's words
   why?: string;                  // kind "agent": why it wasn't done; the PDF reader's kinds: its own explanation, word for word
 };
@@ -541,7 +525,7 @@ export type PdfRoundSummary = {
 export type PdfImportQuote = {
   quoteId: string;
   barRanges: [number, number][]; // round 1: as sent; from round 2: round 1's
-  bars: number;                  // how many bars are chosen
+  bars: number;                  // the chosen bars, each counted once on every staff that is printed
   circledBars: number;           // from round 2: fixBars + checkSpots
   fixBars?: number;              // from round 2: staff-bars the agent says are still to fix, plus 1
                                  // for each fix with no bar
@@ -660,7 +644,7 @@ No file names and no titles are logged.
 - the drawing: the PDF's own pages, each with its bars; a page without music can't be ticked; the circled bars per page add up to the import's;
 - the quote request: the ticked pages' bars as merged ranges; `{}` from round 2;
 - the viewer opens, the circles sit on their bars and staves, one ellipse per system, the note opens with
-  Fermata's `why`, and with the copy for each check `category`;
+  Fermata's `why`;
 - zooming the viewer from 50% to 300%: the page's width changes and it is drawn sharp; its bars and circles don't move;
 - while it works: the agent's notes in the card, and each new checked version in the panel;
 - Fix It at 980 px and at 640 px;
@@ -706,4 +690,5 @@ inside the studio, and don't ship `/prototype/pdf-import.html`.
 | D-U6 | Show the P2 warnings (lines and curves) anywhere? | **Decided (Alan, 2026-12-23):** no. The chat model may mention them in its follow-up; there is no list in the UI. |
 | D-U7 | What round 1's page picker shows | **Changed (Alan, 2026-12-28): the PDF's own pages.** OSMD's pages were confusing: some scores gave many more pages than the PDF, some just one. **First decision (Alan, 2026-12-20), no longer in force: Fermata's draft, drawn by OSMD** in the app's page layout; the pages are OSMD's, and the user ticks those (Alan: "If there are 3 pages, then treat it as 3 separate pages. There is no requirement to keep the same page no. as the original"); the score so far from round 2, drawn the same way (§5.5). It shows the user the PDF was read, even where it still has mistakes. The prototype draws Adam's Fermata draft this way. |
 | D-U9 | What the quote and the repair take | **Decided (Alan, 2026-12-20): the ticked bars only.** No PDF page number in the API, the job or the price. The PDF stays the source: the agent gets all of it and transcribes the chosen bars, and the check compares the result with the PDF's bars lined up with them (backend §8.4, §9). The quote takes the ticked pages' bars (§5.2) and counts the circled bars inside them (backend §11). Still so now that the PDF's own pages are shown (D-U7). |
+| D-U10 | Which spots are circled in round 1 | **Decided (Alan, 2026-12-29): only the ones Fermata itself reports.** What our check finds in the draft (words, signs, stems, missing bars) is no longer circled, counted or explained in a note: it has false alarms. The agent still runs the same check itself (backend D15). |
 | D-U8 | Cancel from round 2 | **Decided (Alan, 2026-12-20):** a dialog over the page choice reminds the user to download the score so far, with Download, Cancel import and Keep it (§5.2). |

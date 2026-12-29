@@ -307,7 +307,7 @@ def test_budget_runs_out_with_nothing_fixed(scripted, last):
     assert ended["status"] == "choosing" and ended["round"] == 2
     assert ended["lastRound"]["fixed"] is False and ended["lastRound"]["charged"] == 0
     assert ended["scoreSoFar"] is None
-    assert [q["kind"] for q in ended["questions"]] == ["part", "ink", "check"]  # the same as before
+    assert [q["kind"] for q in ended["questions"]] == ["part", "ink"]  # the same as before
     assert balance(scripted) == 500
     assert scripted.client.get(path + "/score-so-far.musicxml").json() == {"code": "nothing_to_download"}
     (told,) = scripted.told

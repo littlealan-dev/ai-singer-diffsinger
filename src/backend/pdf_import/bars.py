@@ -177,7 +177,7 @@ def _bar_at(systems, kind, item):
 
 
 def missing_bars(mapping: dict[int, int | None], pdf_count: int):
-    """Yield (PDF index, draft anchor, before anchor) for each missing measure.
+    """Yield (PDF index, draft anchor) for each missing measure.
 
     Leading omissions belong to the first matched measure. All other gaps
     belong to the preceding match, even across extra draft measures.
@@ -188,16 +188,16 @@ def missing_bars(mapping: dict[int, int | None], pdf_count: int):
         if pdf_index is None:
             continue
         for missing in range(previous_pdf + 1, pdf_index):
-            yield missing, previous_file or file_index, previous_file is None
+            yield missing, previous_file or file_index
         previous_pdf, previous_file = pdf_index, file_index
     for missing in range(previous_pdf + 1, pdf_count + 1):
-        yield missing, previous_file or 1, previous_file is None
+        yield missing, previous_file or 1
 
 
 def _pdf_bars(mapping: dict[int, int | None], chosen: set[int], pdf_count: int) -> set[int]:
     """The PDF's bars for the chosen bars of the draft, with those the first reading missed among them."""
     matched = {mapping[i] for i in chosen if mapping[i] is not None}
-    return matched | {i for i, anchor, _ in missing_bars(mapping, pdf_count) if anchor in chosen}
+    return matched | {i for i, anchor in missing_bars(mapping, pdf_count) if anchor in chosen}
 
 
 def facts_for_bars(

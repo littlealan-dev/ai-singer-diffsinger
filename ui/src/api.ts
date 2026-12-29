@@ -1755,18 +1755,16 @@ export type PdfImport = {
   canContinue?: boolean;         // false when no Fix It can carry on from this round
 };
 
-export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | "check" | (string & {});
+export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | (string & {});
 
 export type PdfQuestion = {
   id: string;
   kind: PdfQuestionKind;
   bar: string | null;            // the first bar, as printed; null for an agent item about the whole score
   bars: string[];                // as printed, for the note's title
-  beforeBar?: boolean;           // insertion before the first matched bar
   barIndexes: number[];          // score order from 1, for placing the circle on OSMD's drawing (§5.4)
   staves: { partId: string; partName: string; staff: number; staffCount: number }[];
-  need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet; kind "check": always "fix"
-  category?: "bars" | "lyrics" | "words" | "signs" | "notes" | "stems" | (string & {});   // kind "check" only
+  need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet
   what?: string;                 // kind "agent" only: what's left, in the agent's words
   why?: string;                  // kind "agent": why it wasn't done; the PDF reader's kinds: its own explanation, word for word
 };
@@ -1827,7 +1825,7 @@ export type PdfRoundSummary = {
 export type PdfImportQuote = {
   quoteId: string;
   barRanges: [number, number][]; // round 1: as sent; from round 2: round 1's
-  bars: number;                  // how many bars are chosen
+  bars: number;                  // the chosen bars, each counted once on every staff that is printed
   circledBars: number;           // from round 2: fixBars + checkSpots
   fixBars?: number;              // from round 2: staff-bars still to fix (the agent's and the final check's), plus 1
                                  // for each fix with no bar

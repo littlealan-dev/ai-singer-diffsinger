@@ -148,9 +148,8 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
   return { sheets, zoom, cells, systemOf, titleArea };
 }
 
-// Only adjacent staff-bars may share an ellipse. A missing opening bar
-// sits at the left edge of its anchor, other insertions at the right.
-export function circleRects(d: Drawing, bars: number[], staves: number[], beforeBar = false): SheetRect[] {
+// Only adjacent staff-bars may share an ellipse. One without staves sits at the end of its bar.
+export function circleRects(d: Drawing, bars: number[], staves: number[]): SheetRect[] {
   const px: SheetRect[] = [];
   if (!bars.length) {
     if (d.titleArea) px.push(d.titleArea);
@@ -159,8 +158,7 @@ export function circleRects(d: Drawing, bars: number[], staves: number[], before
     if (all.length) {
       const box = all.reduce<Rect>(union, all[0]);
       const w = Math.min(20, box.w);
-      const edge = beforeBar ? box.x : box.x + box.w;
-      px.push({ ...box, sheet: all[0].sheet, x: edge - w / 2, w });
+      px.push({ ...box, sheet: all[0].sheet, x: box.x + box.w - w / 2, w });
     }
   } else {
     const ordered = [...new Set(bars)].sort((a, b) => a - b);

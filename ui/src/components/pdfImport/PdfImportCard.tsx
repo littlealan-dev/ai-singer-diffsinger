@@ -103,7 +103,7 @@ function Choosing({ record, controls, onTopUp }: {
             <table className="sing-all-table pdf-fix-table">
               <tbody>
                 <Row name="Pages" value={pages.length ? pageRanges(pages) : views.length ? "none" : "…"} />
-                <Row name="Bars" value={quote?.bars ?? "…"} />
+                <Row name="Bars on all staves" value={quote?.bars ?? "…"} />
                 {locked ? (
                   <>
                     <Row name="Bars to fix" value={quote?.fixBars ?? "…"} />
@@ -120,8 +120,9 @@ function Choosing({ record, controls, onTopUp }: {
               <span className="sing-all-muted pdf-small">
                 {rule.baseCredits} credits, plus{" "}
                 {rule.barsPerCredit ? `1 for every ${rule.barsPerCredit} bars and ` : null}
-                1 for every {rule.circledBarsPerCredit}{" "}
-                {locked ? "bars to fix or spots to check." : "circled bars."}
+                {locked
+                  ? `1 for every ${rule.circledBarsPerCredit} bars to fix or spots to check.`
+                  : `1 for ${rule.circledBarsPerCredit === 1 ? "each circled bar" : `every ${rule.circledBarsPerCredit} circled bars`}. A bar counts once on each staff.`}
               </span>
             ) : null}
             {problem ? <p className="pdf-problem" role="alert">{problem}</p> : null}

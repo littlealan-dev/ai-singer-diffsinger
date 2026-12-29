@@ -5,7 +5,7 @@ import { circleRects, type Drawing, type SheetRect } from "./osmdPages";
 
 export type BarRange = [number, number];
 export type Mark = { q: PdfQuestion; rects: SheetRect[] }; // a circle's ellipses on one page
-// noBar: how many of the page's circled count have no bar (words outside the music); they always count.
+// noBar: how many of the page's circled count have no bar (left by the last round, about the whole score); they always count.
 // bars: null on a page without music, which can't be ticked.
 export type PageView = { sheet: number; bars: BarRange | null; label: string; circled: number; noBar: number; marks: Mark[] };
 
@@ -29,7 +29,7 @@ export const barsIn = (ranges: BarRange[]) => ranges.reduce((n, [a, b]) => n + b
 const inside = (ranges: BarRange[], bar: number) => ranges.some(([a, b]) => bar >= a && bar <= b);
 
 /** How much is circled inside `ranges`, counted as the quote counts it (backend §11), without the circles that have
- * no bar: a staff-bar once however many circles it is in, and 1 for a spot to check or a missing bar. */
+ * no bar: a staff-bar once however many circles it is in, and 1 for a spot to check. */
 export function circledIn(questions: PdfQuestion[], ranges: BarRange[]): number {
   const cells = new Set<string>();
   let spots = 0;
@@ -68,7 +68,7 @@ export function pageViews(record: PdfImport, drawing: Drawing): PageView[] {
   });
   for (const q of record.questions) {
     const staves = q.staves.map((s) => (firstStaff.get(s.partId) ?? 1) + s.staff - 1);
-    const rects = circleRects(drawing, q.barIndexes, staves, q.beforeBar);
+    const rects = circleRects(drawing, q.barIndexes, staves);
     for (const view of views) {
       const here = rects.filter((r) => r.sheet === view.sheet);
       if (here.length) view.marks.push({ q, rects: here });
