@@ -4,12 +4,14 @@ import { ArrowLeft, Check, ChevronLeft, ChevronRight, Minus, Plus, X } from "luc
 import { pdfImportNoteOpened, pdfImportViewerOpened } from "../../analytics";
 import { noteFor } from "./copy";
 import { barsIn, type PageView } from "./pages";
-import type { ScoreDrawing, SheetRect } from "./osmdPages";
+import type { Drawing, Sheet, SheetRect } from "./osmdPages";
+import PdfPage from "./PdfPage";
 import { FixButton } from "./PdfImportCard";
 import type { PdfImportControls } from "./usePdfImport";
 import "./pdfImport.css";
 
-// The score panel while a PDF import is open (UI spec §5.3): the pages OSMD draws of the draft, or of the score so far.
+// The score panel while a PDF import is open (UI spec §5.3): the PDF's own pages, or once a round has fixed something,
+// the pages OSMD draws of the score so far.
 
 // On a phone-sized page there is no room beside a circle either, so its note opens as the drawer.
 const isTouch = () => window.matchMedia("(hover: none), (max-width: 640px)").matches;
@@ -41,7 +43,7 @@ export default function PdfImportPanel({ controls, onTopUp }: { controls: PdfImp
   );
 }
 
-/** Three skeletons: how many pages there are isn't known until OSMD has drawn them. */
+/** Three skeletons: how many pages there are isn't known yet. */
 function Reading() {
   return (
     <div className="pdf-picker" role="status" aria-label="Reading your PDF">
@@ -53,22 +55,41 @@ function Reading() {
   );
 }
 
-function PageArt({ view, drawing, alt }: { view: PageView; drawing: ScoreDrawing | null; alt: string }) {
+function PageArt({ view, drawing, alt }: { view: PageView; drawing: Drawing | null; alt: string }) {
   const sheet = drawing?.sheets[view.sheet];
   if (!sheet) return null;
+  if (drawing.pdf) return <PdfPage doc={drawing.pdf} page={view.sheet + 1} size={sheet} alt={alt} />;
   const label = alt ? { role: "img", "aria-label": alt } : { "aria-hidden": true };
   // OSMD's own SVG of the file the server sent; its text is escaped by OSMD's DOM calls.
-  return <div className="pdf-svg" {...label} dangerouslySetInnerHTML={{ __html: sheet.svg }} />;
+  return <div className="pdf-svg" {...label} dangerouslySetInnerHTML={{ __html: (sheet as Sheet).svg }} />;
 }
 
+const ago = (at: string) => {
+  const minutes = Math.floor((Date.now() - Date.parse(at)) / 60_000);
+  return minutes < 1 ? "just now" : `${minutes} min ago`;
+};
+
+/** The agent's last checked version, or before there is one, the chosen pages it works from. */
 function Working({ controls }: { controls: PdfImportControls }) {
-  const { views, ticked, drawing, active } = controls;
+  const { views, ticked, drawing, active, live } = controls;
+  if (live) {
+    return (
+      <div className="pdf-working" data-testid="pdf-live-score">
+        <p><strong>Your score so far</strong> <span className="pdf-small">Work in progress · updated {ago(live.at)}</span></p>
+        {live.pdf.pages.map((size, i) => (
+          <div key={i} className="pdf-working-page">
+            <PdfPage doc={live.pdf.doc} page={i + 1} size={size} alt={`Your score so far, page ${i + 1}`} />
+          </div>
+        ))}
+      </div>
+    );
+  }
   const chosen = views.filter((_, i) => ticked[i]);
   // The line moves down the pages with the progress, so it needs no timer of its own.
   const at = (active?.repair?.fraction ?? 0) * chosen.length;
   return (
     <div className="pdf-working">
-      <p className="pdf-small">Your pages as read so far, while the AI works. The finished score replaces them here.</p>
+      <p className="pdf-small">Your pages, while the AI works. Your score so far will show here once the first fixes are in.</p>
       {chosen.map((view, i) => (
         <div key={view.sheet} className="pdf-working-page">
           <PageArt view={view} drawing={drawing} alt={`Page ${view.sheet + 1}`} />
@@ -82,10 +103,13 @@ function Working({ controls }: { controls: PdfImportControls }) {
 function PageTick({ controls, index, children, className }: {
   controls: PdfImportControls; index: number; children: React.ReactNode; className: string;
 }) {
-  const { ticked, setTicked, locked } = controls;
+  const { ticked, setTicked, views } = controls;
   const on = ticked[index] ?? false;
+  const empty = !views[index]?.bars;
+  const locked = controls.locked || empty;
+  const why = empty ? "There is no music on this page" : locked ? "This round carries on with the pages you chose" : undefined;
   return (
-    <label className={clsx(className, { locked })} title={locked ? "This round carries on with the pages you chose" : undefined}>
+    <label className={clsx(className, { locked })} title={why}>
       <input
         type="checkbox"
         aria-label={`Page ${index + 1}`}
@@ -98,6 +122,12 @@ function PageTick({ controls, index, children, className }: {
     </label>
   );
 }
+
+/** A PDF's page keeps its own shape. */
+const thumbShape = (drawing: Drawing | null, view: PageView): CSSProperties | undefined => {
+  const page = drawing?.sheets[view.sheet];
+  return page && { aspectRatio: `${page.width} / ${page.height}` };
+};
 
 function PagePicker({ controls }: { controls: PdfImportControls }) {
   const { views, drawing, ticked, setTicked, locked, setViewer } = controls;
@@ -113,7 +143,7 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
         <p>{locked ? "Your score so far." : "Tick the pages you want as a score."}</p>
         {locked ? null : (
           <div className="pdf-select-links">
-            <button type="button" className="pdf-link" onClick={() => setTicked(views.map(() => true))}>Select all</button>
+            <button type="button" className="pdf-link" onClick={() => setTicked(views.map((v) => v.bars !== null))}>Select all</button>
             <span aria-hidden="true">·</span>
             <button type="button" className="pdf-link" onClick={() => setTicked(views.map(() => false))}>Select none</button>
           </div>
@@ -129,7 +159,7 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
       <div className="pdf-grid">
         {views.map((view, i) => (
           <div key={view.sheet} className={clsx("pdf-page-card", { off: !ticked[i] })} data-testid="pdf-page">
-            <button type="button" className="pdf-thumb" onClick={() => openPage(i)} aria-label={`Open page ${i + 1}`}>
+            <button type="button" className="pdf-thumb" style={thumbShape(drawing, view)} onClick={() => openPage(i)} aria-label={`Open page ${i + 1}`}>
               <PageArt view={view} drawing={drawing} alt="" />
               {view.circled > 0 ? (
                 <span className="pdf-chip">
@@ -241,7 +271,8 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
         <div className="pdf-viewer-title">
           <h2>Page {index + 1} of {views.length}</h2>
           <span className="pdf-small">
-            {view.label}{view.circled ? ` · ${view.circled} ${locked ? "left" : "circled"}` : ` · ${barsIn([view.bars])} bars`}
+            {view.label}
+            {view.circled ? ` · ${view.circled} ${locked ? "left" : "circled"}` : view.bars ? ` · ${barsIn([view.bars])} bars` : ""}
           </span>
         </div>
         <div className="zoom-controls">
@@ -297,7 +328,7 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
           {view.marks.length
             ? `${touch ? "Tap" : "Point at"} a circle to see what ${
                 canContinue ? "I'll check. You don't need to fix anything: the AI does." : "is left."}`
-            : canContinue ? "Nothing on this page looked doubtful. The AI still checks every bar." : "Nothing is circled on this page."}
+            : !view.bars ? "There is no music on this page." : canContinue ? "Nothing on this page looked doubtful. The AI still checks every bar." : "Nothing is circled on this page."}
         </span>
         {/* The chat's card has Fix It beside the panel; on a stacked layout the chat is out of view. */}
         {canContinue ? (

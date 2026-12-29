@@ -1,9 +1,10 @@
 // SIG-246: draw a MusicXML file with OSMD as the app lays out a score's pages (UI spec §5.5), and keep
 // each page. A4 pages, at the size of printed music (PRINT_ZOOM). The bars per line, the lines per page and the
-// number of pages are OSMD's, not the PDF's (Alan, 2026-12-20): the page picker shows these pages, however many
-// there are.
+// number of pages are OSMD's. The page picker shows these pages only for the score so far, which isn't in the PDF:
+// before that it shows the PDF's own pages (pdfPages.ts).
 // Each page ("sheet") is kept as an SVG string, with every bar's box on every staff, so thumbnails and the viewer
 // reuse the same drawing and the circles sit on it.
+import type { PDFDocumentProxy } from "pdfjs-dist";
 import { applyPageLayoutZoom, fitPageZoom, SHARE_MIN_ZOOM } from "../../player/score";
 
 export const DRAW_WIDTH = 800; // px; thumbnails scale this down, the viewer scales it to the panel
@@ -14,19 +15,23 @@ export type Rect = { x: number; y: number; w: number; h: number };
 export type SheetRect = Rect & { sheet: number }; // the A4 page it sits on, from 0
 
 // width, height: the SVG's own coordinate space (its viewBox, which carries OSMD's zoom); pad: 8 px across and
-// 6 px down, in those coordinates. firstBar, lastBar: the bars on this page, in score order from 1.
-export type Sheet = {
-  svg: string; width: number; height: number; padX: number; padY: number; firstBar: number; lastBar: number;
+// 6 px down, in those coordinates. firstBar, lastBar: the bars on this page, in score order from 1; 0
+// on a page without music.
+export type DrawnPage = {
+  width: number; height: number; padX: number; padY: number; firstBar: number; lastBar: number;
   firstLabel: string; lastLabel: string; // the same bars' printed numbers
 };
+export type Sheet = DrawnPage & { svg: string };
 
-export type ScoreDrawing = {
-  sheets: Sheet[];
-  zoom: number;
+/** Pages with every bar's box on them, so that circles can be placed: OSMD's (ScoreDrawing) or a PDF's (`pdf`). */
+export type Drawing = {
+  sheets: DrawnPage[];
+  pdf?: PDFDocumentProxy;
   cells: Record<string, SheetRect>; // `${bar}:${staff}`, bar in score order from 1, staff from 1, in sheet coordinates
   systemOf: Record<number, number>; // bar → the system it sits on, counted through the score
-  titleArea: SheetRect | null; // above the first system on the first page
+  titleArea: SheetRect | null; // above the first system on the first page of music
 };
+export type ScoreDrawing = Drawing & { sheets: Sheet[]; zoom: number };
 
 export async function drawScore(xml: string): Promise<ScoreDrawing> {
   const { OpenSheetMusicDisplay, FillEmptyMeasuresWithWholeRests } = await import("opensheetmusicdisplay");
@@ -145,7 +150,7 @@ function snapshot(osmd: any, host: HTMLElement, zoom: number): ScoreDrawing {
 
 // Only adjacent staff-bars may share an ellipse. A missing opening bar
 // sits at the left edge of its anchor, other insertions at the right.
-export function circleRects(d: ScoreDrawing, bars: number[], staves: number[], beforeBar = false): SheetRect[] {
+export function circleRects(d: Drawing, bars: number[], staves: number[], beforeBar = false): SheetRect[] {
   const px: SheetRect[] = [];
   if (!bars.length) {
     if (d.titleArea) px.push(d.titleArea);

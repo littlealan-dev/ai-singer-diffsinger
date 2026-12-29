@@ -71,6 +71,7 @@ def test_pickup_and_disjoint_ranges_restore_each_staff():
       <clef number="2"><sign>C</sign></clef></attributes></measure>
       <measure number="3"><attributes><time><beats>2</beats><beat-type>4</beat-type></time></attributes></measure>
       <measure number="4"/></part></score-partwise>"""
+    assert trim_to_bars(xml, [(1, 1)]).startswith("<?xml ")  # or the score preview refuses to draw it
     pickup = etree.fromstring(trim_to_bars(xml, [(1, 1)]))
     assert pickup.find("part/measure").get("implicit") == "yes"
     result = etree.fromstring(trim_to_bars(xml, [(2, 2), (4, 5)]))

@@ -22,7 +22,7 @@ from src.backend import credits
 from src.musicxml.full_score import full_score_from_musicxml
 
 from . import agent, sandbox
-from .bars import facts_for_bars, trim_to_bars
+from .bars import chosen_part, facts_for_bars, trim_to_bars
 from .budget import expected_cost, expected_seconds, max_seconds
 from .finish import end_round, finish
 from .quote import ImportErrorCode, check_quote
@@ -34,6 +34,8 @@ FAKE_SECONDS = 20
 HEARTBEAT_SECONDS = 5
 MESSAGE_SECONDS = 30
 MAX_LOGGED = 100
+MAX_NOTE = 300
+MAX_NOTES = 500
 
 
 def card_title(record):
@@ -104,6 +106,8 @@ class ImportStartGuard:
             startedAt=stamp,
             heartbeatAt=stamp,
             stopRequested=False,
+            notes=[],
+            liveScore=None,
         )
         patch = dict(
             status="repairing",
@@ -178,7 +182,50 @@ def _progress(store, record, stage, fraction, eta, spent=0):
     return update(store.db.transaction())
 
 
-def _draft(store, record):
+def live_file(record, version):
+    """A checked version's PDF. Every one is kept, for our own study."""
+    return f"round_{record['round']}_check_{version}.pdf"
+
+
+class LiveRecord(agent.Live):
+    """Saves each note and each checked version to the import at once. The app reads them as it polls.
+
+    These are plain writes: in a transaction, one that meets the job's own progress update can be lost. One that
+    arrives after the user stopped the repair changes nothing they see.
+    """
+
+    def __init__(self, store, record, draft):
+        self.store = store
+        self.record = record
+        self.last_note = None
+        self.notes = 0
+        self.last_score = draft
+        self.version = 0
+
+    def _update(self, patch):
+        self.store.ref(self.record["id"]).update(patch)
+
+    def note(self, text):
+        text = " ".join(str(text).split())[:MAX_NOTE]
+        if not text or text == self.last_note or self.notes >= MAX_NOTES:
+            return
+        entry = dict(at=now().isoformat(), text=text)
+        self._update({"repair.notes": firestore.ArrayUnion([entry])})
+        self.last_note = text
+        self.notes += 1
+
+    def checked(self, score, engraved):
+        if score == self.last_score:
+            return
+        version = self.version + 1
+        self.store.put(self.record, live_file(self.record, version), engraved)
+        self._update({"repair.liveScore": dict(version=version, at=now().isoformat())})
+        self.version = version
+        self.last_score = score
+
+
+def _fake_result(store, record):
+    """The draft, cut to the chosen bars: what the fake repair hands in."""
     return trim_to_bars(store.download(record, "draft.musicxml").decode("utf-8"), record["chosenBars"])
 
 
@@ -215,9 +262,14 @@ async def run_fake(store, record, commit):
         with TemporaryDirectory(dir=store.root.parent) as directory:
             path = Path(directory) / "score.xml"
             result = await asyncio.to_thread(
-                lambda: _result(store, record, path, _draft(store, record).encode("utf-8"))
+                lambda: _result(store, record, path, _fake_result(store, record).encode("utf-8"))
             )
+            live = LiveRecord(store, record, b"")
             for index in range(FAKE_SECONDS):
+                if index % 4 == 0:
+                    await asyncio.to_thread(live.note, f"Fake repair: this is note {index // 4 + 1}.")
+                if index == FAKE_SECONDS // 2:  # the user's own PDF stands in for a checked version
+                    await asyncio.to_thread(lambda: live.checked(b"fake", store.download(record, "source.pdf")))
                 stage = "working" if index < FAKE_SECONDS * 0.85 else "checking"
                 if not await asyncio.to_thread(
                     _progress, store, record, stage, index / FAKE_SECONDS, FAKE_SECONDS - index
@@ -246,14 +298,16 @@ def _open_run(store, record, workdir):
     path.write_bytes(pdf)
     line_up = json.loads(store.download(record, "draft_gate.json"))["line_up"]
     facts = json.loads(store.download(record, "facts_full.json"))
-    if line_up:  # without one, the whole score is chosen: `check_agent` allows nothing else
+    draft = store.download(record, "draft.musicxml")  # all of it, also when only some bars are chosen
+    part = chosen_part(draft.decode("utf-8"), facts, line_up, record["chosenBars"])
+    if part:  # `_check_bars` made sure that the bars are matched
         facts = facts_for_bars(facts, line_up, record["chosenBars"])
-    draft = _draft(store, record).encode("utf-8")
     model = agent.gemini()
     box = sandbox.open_sandbox(f"{record['id']}-{record['round']}", max_seconds() + 600)
     try:
         agent.prepare(box, pdf, draft)
-        return agent.RepairRun(box, model, facts, path, workdir, record["repair"]["budgetUsd"])
+        live = LiveRecord(store, record, draft)
+        return agent.RepairRun(box, model, facts, path, workdir, record["repair"]["budgetUsd"], part, live)
     except BaseException:
         box.close()
         raise
@@ -436,10 +490,16 @@ async def run_agent(store, record, commit, explain):
     )
 
 
-def _check_bars(record, quote):
-    """The agent's prompt has no wording yet for a part of the score, so real repairs need all of it."""
+def _check_bars(store, record, body):
+    """Part of the score can be repaired only when the first check matched its bars to the PDF."""
+    if record["status"] != "choosing":  # `reserve` says why it can't start
+        return
+    quote = store.quote(body.get("quoteId"))
     ranges = quote.get("barRanges") if quote else None
-    if ranges and sum(last - first + 1 for first, last in ranges) != record["barCount"]:
+    if not ranges or sum(last - first + 1 for first, last in ranges) == record["barCount"]:
+        return
+    line_up = json.loads(store.download(record, "draft_gate.json"))["line_up"]
+    if not all(any(line_up.get(str(i)) for i in range(first, last + 1)) for first, last in ranges):
         raise ImportErrorCode(400, "whole_score_only")
 
 
@@ -451,7 +511,7 @@ def _finished(task):
 
 async def start(store, record, body, commit, explain):
     if is_agent():
-        _check_bars(record, await asyncio.to_thread(store.quote, body.get("quoteId")))
+        await asyncio.to_thread(_check_bars, store, record, body)
     running = await asyncio.to_thread(reserve, store, record, body)
     try:
         if os.getenv("PDF_IMPORT_JOB_TRANSPORT", "inline") != "inline":

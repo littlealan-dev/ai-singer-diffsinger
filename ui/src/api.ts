@@ -1788,6 +1788,23 @@ export type PdfRepair = {
   etaSeconds: number | null;
   startedAt: string;
   stopRequested: boolean;
+  notes?: { at: string; text: string }[];             // the agent's own lines on what it is doing: the latest 10
+  liveScore?: { version: number; at: string } | null; // the last version it checked, as a PDF
+};
+
+/** The PDF's pages, with the draft's bars where they are printed; sizes and boxes in points from the top left. */
+export type PdfImportPages = {
+  pages: {
+    page: number;                // from 1
+    width: number;
+    height: number;
+    bars: {                      // [] on a page without music
+      bar: number;               // score order from 1
+      label: string;             // as printed
+      line: number;              // its line of music, counted through the PDF
+      staves: { staff: number; x: number; y: number; w: number; h: number }[]; // staff: counted through the score, from 1
+    }[];
+  }[];
 };
 
 export type PdfResult = {
@@ -1877,13 +1894,21 @@ export function cancelPdfImport(importId: string): Promise<PdfImport> {
   return request(pdfImportPath(importId), { method: "DELETE" });
 }
 
-/** The file the pages are drawn from: Fermata's draft, or the score so far once a round fixed something. */
-export async function fetchPdfImportScore(importId: string, which: "draft" | "score-so-far"): Promise<string> {
+export function fetchPdfImportPages(importId: string): Promise<PdfImportPages> {
+  return request(`${pdfImportPath(importId)}/pages`, { method: "GET", cache: "no-store" });
+}
+
+/** The user's PDF; a version of the score the agent has checked, while it works; the score so far, after a round that
+ * fixed something. */
+export async function fetchPdfImportFile(
+  importId: string,
+  file: "source.pdf" | `live-score/${number}.pdf` | "score-so-far.musicxml"
+): Promise<Blob> {
   const headers = await withAuthHeaders(await withAppCheckHeaders());
-  const response = await fetchWithTimeout(`${API_BASE}${pdfImportPath(importId)}/${which}.musicxml`, {
+  const response = await fetchWithTimeout(`${API_BASE}${pdfImportPath(importId)}/${file}`, {
     headers,
     cache: "no-store",
   });
   if (!response.ok) throw await errorFromResponse(response, "Failed to load the score.");
-  return response.text();
+  return response.blob();
 }

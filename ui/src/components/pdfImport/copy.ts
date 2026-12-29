@@ -58,7 +58,7 @@ export function errorCopy(code: string | undefined, limits: ImportLimits): strin
     case "title_invalid":
       return "Give the score a title.";
     case "whole_score_only":
-      return "I can only fix the whole score for now. Tick every page.";
+      return "I can only fix the whole score of this PDF. Tick every page.";
     case "repair_active":
       return "You already have a score being fixed. You can fix this one when it's done.";
     case "import_expired":

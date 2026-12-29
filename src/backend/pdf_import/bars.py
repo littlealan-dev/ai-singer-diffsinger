@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import dataclass
+
 from lxml import etree
 
 from .validate.pdfgate import pdf_layout
@@ -60,6 +62,56 @@ def _chosen(bar_ranges, count):
     return indices
 
 
+@dataclass(frozen=True)
+class ChosenPart:
+    """The part of a score to repair. `bars` are the printed numbers, `measures` the places in the draft."""
+
+    bars: str
+    measures: str
+    count: int
+    most: int  # the bars it can have: the first reading may have missed some that the PDF has
+    whole: int  # the bars of the whole score, in the draft or in the PDF, whichever is fewer
+
+    def refusal(self, xml: bytes) -> str | None:
+        """Why a file is refused: it still holds the whole score. A file that doesn't open is the check's to report."""
+        try:
+            root = etree.fromstring(xml, etree.XMLParser(resolve_entities=False))
+        except etree.XMLSyntaxError:
+            return None
+        count = max((len(part.findall("measure")) for part in root.findall("part")), default=0)
+        if count < self.whole or count <= self.most:
+            return None
+        return f"This file has {count} bars. The task is bars {self.bars}: {self.count} bars."
+
+
+def _listed(ranges) -> str:
+    """23–33, 40 and 57–67."""
+    items = [str(first) if first == last else f"{first}–{last}" for first, last in ranges]
+    return " and ".join(filter(None, [", ".join(items[:-1]), items[-1]]))
+
+
+def chosen_part(
+    draft_xml: str, facts_full: dict, line_up: dict[int, int | None], bar_ranges: list[tuple[int, int]]
+) -> ChosenPart | None:
+    """None when every bar is chosen."""
+    root = etree.fromstring(draft_xml.encode("utf-8"), etree.XMLParser(resolve_entities=False))
+    measures = max((part.findall("measure") for part in root.findall("part")), key=len)
+    chosen = _chosen(bar_ranges, len(measures))
+    if len(chosen) == len(measures):
+        return None
+    numbers = [measure.get("number") for measure in measures]
+    mapping = {int(k): v for k, v in line_up.items()}
+    layout, _ = pdf_layout(facts_full)
+    pdf_count = sum(len(system["bars"]) for system in layout)
+    return ChosenPart(
+        bars=_listed([(numbers[first - 1], numbers[last - 1]) for first, last in bar_ranges]),
+        measures=_listed(bar_ranges),
+        count=len(chosen),
+        most=max(len(chosen), len(_pdf_bars(mapping, chosen, pdf_count))),
+        whole=min(len(measures), pdf_count),
+    )
+
+
 def trim_to_bars(draft_xml: str, bar_ranges: list[tuple[int, int]]) -> str:
     root = etree.fromstring(draft_xml.encode("utf-8"), etree.XMLParser(resolve_entities=False))
     parts = root.findall("part")
@@ -84,7 +136,8 @@ def trim_to_bars(draft_xml: str, bar_ranges: list[tuple[int, int]]) -> str:
                     state[tag, number] = el
             if index not in chosen:
                 part.remove(measure)
-    return etree.tostring(root, encoding="unicode")
+    # The score preview draws no file without this line.
+    return '<?xml version="1.0"?>\n' + etree.tostring(root, encoding="unicode")
 
 
 def _center(kind, item):
@@ -141,6 +194,12 @@ def missing_bars(mapping: dict[int, int | None], pdf_count: int):
         yield missing, previous_file or 1, previous_file is None
 
 
+def _pdf_bars(mapping: dict[int, int | None], chosen: set[int], pdf_count: int) -> set[int]:
+    """The PDF's bars for the chosen bars of the draft, with those the first reading missed among them."""
+    matched = {mapping[i] for i in chosen if mapping[i] is not None}
+    return matched | {i for i, anchor, _ in missing_bars(mapping, pdf_count) if anchor in chosen}
+
+
 def facts_for_bars(
     facts_full: dict, line_up: dict[int, int | None], bar_ranges: list[tuple[int, int]]
 ) -> dict:
@@ -153,10 +212,8 @@ def facts_for_bars(
     chosen = _chosen(bar_ranges, len(mapping))
     if len(chosen) == len(mapping):
         return facts_full
-    keep = {mapping[i] for i in chosen if mapping[i] is not None}
     layout, _ = pdf_layout(facts_full)
-    pdf_count = sum(len(system["bars"]) for system in layout)
-    keep.update(i for i, anchor, _ in missing_bars(mapping, pdf_count) if anchor in chosen)
+    keep = _pdf_bars(mapping, chosen, sum(len(system["bars"]) for system in layout))
 
     # PDF path pieces are read separately from the original PDF at check
     # time. Preserve the nearest-staff boundary even across omitted lines.

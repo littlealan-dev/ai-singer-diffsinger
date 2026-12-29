@@ -16,6 +16,7 @@ from src.musicxml.full_score import FullScore
 from .bars import missing_bars
 from .budget import expected_seconds
 from .fermata import FermataReview
+from .places import Staff, doubtful_staves, places, printed_staves, score_staves, staff_names
 from .validate import Validation
 
 
@@ -24,13 +25,6 @@ class ImportErrorCode(Exception):
         super().__init__(code)
         self.status = status
         self.code = code
-
-
-class Staff(BaseModel):
-    partId: str
-    partName: str
-    staff: int
-    staffCount: int
 
 
 class PdfQuestion(BaseModel):
@@ -69,80 +63,53 @@ def _staff_bars(q: PdfQuestion):
     return {(i, s.partId, s.staff) for i in q.barIndexes for s in q.staves}
 
 
-def _system_bars(review: FermataReview):
-    # A place has one box per staff. Its horizontal extent repeats across
-    # the staves, and the next system starts back at the left margin.
-    systems = {}
-    for page in review.pages:
-        current = []
-        previous = None
-        for box in page.bars:
-            pos = (box.number, box.bbox[0], box.bbox[2])
-            if pos == previous:
-                continue
-            if previous and pos[1] < previous[2] - 0.5:
-                current = []
-            current.append(box.number)
-            systems[page.page - 1, box.number] = current
-            previous = pos
-    return systems
-
-
-def _staves(score: FullScore) -> list[Staff]:
-    return [
-        Staff(partId=part["id"], partName=part["name"], staff=num, staffCount=part["staves"])
-        for part in score.parts
-        for num in range(1, part["staves"] + 1)
-    ]
-
-
 def reading_questions(score: FullScore, review: FermataReview, gate: Validation) -> list[dict]:
     """Only return card fields. Gate details stay private."""
     indexes = defaultdict(list)
     for m in score.measures:
         indexes[m["number"]].append(m["index"])
-    staves = _staves(score)
-    aliases = {}
-    parts = {part["id"]: part for part in score.parts}
-    for staff in staves:
-        part = parts[staff.partId]
-        for name in (part["id"], part["name"], part["abbreviation"]):
-            if name:
-                aliases.setdefault(name, staff)
-                aliases[f"{name}.{staff.staff}"] = staff
-
-    systems = _system_bars(review)
-    # Reader labels can differ from MusicXML ids. Infer unknown names
-    # from the vertical order on a complete system.
-    for page in review.pages:
-        place = defaultdict(list)
-        for box in page.bars:
-            place[box.number].append(box)
-        for boxes in place.values():
-            if len(boxes) == len(staves):
-                for box, staff in zip(sorted(boxes, key=lambda b: b.bbox[1]), staves, strict=True):
-                    aliases.setdefault(box.staff, staff)
+    staves = score_staves(score)
+    found = places(review)
+    names = staff_names(score, found)
+    lines = defaultdict(list)
+    for place in found:
+        lines[place.line].append(place.number)
+    line_bars = {(p.page, p.number): lines[p.line] for p in found}
 
     questions = []
     covered = set()
     for q in review.questions:
         labels = q.bars or [q.bar]
-        if q.kind == "part":
-            labels = systems.get((q.page, q.bar), labels)
-        bars = sorted({i for n in labels for i in indexes[n]})
-        named = [aliases[s] for s in q.staves if s in aliases]
+        doubtful = [names[s] for s in q.staves if s in names]
+        if q.kind == "part":  # `staves` lists the voices it may be; the spot is the staff that is printed
+            labels = line_bars.get((q.page + 1, q.bar), labels)
+            doubtful = doubtful_staves(found, names, q.page + 1, q.spot)
         item = PdfQuestion(
             id=q.id,
             kind=q.kind,
             bar=labels[0],
             bars=labels,
-            barIndexes=bars,
-            staves=staves if q.kind == "part" else named or staves,
+            barIndexes=sorted({i for n in labels for i in indexes[n]}),
+            staves=doubtful or staves,
             why=q.why or None,
         )
         questions.append(item)
         covered.update(_staff_bars(item))
-    return _dump(questions + _gate_questions(score, gate, covered))
+    questions += _gate_questions(score, gate, covered)
+    return _dump(_on_paper(questions, printed_staves(score, found, names)))
+
+
+def _on_paper(questions, printed):
+    """Circle only what the PDF shows: a line may leave out staves that are silent there."""
+    kept = []
+    for q in questions:
+        if q.staves and q.barIndexes and any(printed.get(i) for i in q.barIndexes):
+            shown = set().union(*(printed.get(i, set()) for i in q.barIndexes))
+            q.staves = [s for s in q.staves if (s.partId, s.staff) in shown]
+            if not q.staves:
+                continue
+        kept.append(q)
+    return kept
 
 
 def _dump(questions):
@@ -151,7 +118,7 @@ def _dump(questions):
 
 def _gate_questions(score, gate, covered):
     numbers = {m["index"]: m["number"] for m in score.measures}
-    staves = _staves(score)
+    staves = score_staves(score)
     questions = []
     outside = False
     for j, p in enumerate(gate.p1):

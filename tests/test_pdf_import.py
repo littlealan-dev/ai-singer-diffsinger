@@ -271,6 +271,8 @@ def test_public_import_contract_hides_server_fields():
         etaSeconds=0,
         startedAt=stamp,
         stopRequested=False,
+        notes=[],
+        liveScore=None,
     )
     result = dict(scoreId="score", bars=2, parts=["Keys"], rounds=1, charged=27)
     doc.update(
@@ -462,8 +464,8 @@ def test_the_repaired_score_fills_the_song_like_an_upload(reading, monkeypatch, 
         '<score-partwise version="4.0">',
         '<score-partwise version="4.0"><movement-title>Wrong Title</movement-title>',
     )
-    draft = job._draft
-    monkeypatch.setattr(job, "_draft", lambda *args: draft(*args).replace(
+    draft = job._fake_result
+    monkeypatch.setattr(job, "_fake_result", lambda *args: draft(*args).replace(
         "<movement-title>Wrong Title</movement-title>",
         "<work><work-title>Right Title</work-title></work><identification>"
         '<creator type="composer">Ann Example</creator><creator type="lyricist">Cat Example</creator>'
@@ -589,7 +591,8 @@ def test_repeat_cancel_and_expire(reading):
     assert workspace["song"]["activePdfImportId"] == first["id"]
     assert workspace["messages"][-1]["pdfImportId"] == first["id"]
     path = f"/pdf-imports/{first['id']}"
-    assert client.get(path + "/draft.musicxml").content.startswith(b"<score-partwise")
+    assert client.get(path + "/source.pdf").content.startswith(b"%PDF-")
+    assert client.get(path + "/pages").json()["pages"][0]["bars"]
     assert client.get(path + "/score-so-far.musicxml").json() == {"code": "nothing_to_download"}
     assert client.delete(path).json()["status"] == "cancelled"
     assert client.delete(path).json() == {"code": "import_not_choosing"}
@@ -599,7 +602,7 @@ def test_repeat_cancel_and_expire(reading):
         {"expiresAt": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
     )
     path = f"/pdf-imports/{record['id']}"
-    assert client.get(path + "/draft.musicxml").status_code == 410
+    assert client.get(path + "/source.pdf").status_code == 410
     assert client.get(path).json()["status"] == "expired"
     assert not (store.root / record["id"]).exists()
 

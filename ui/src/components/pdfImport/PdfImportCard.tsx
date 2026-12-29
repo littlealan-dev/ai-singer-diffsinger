@@ -209,6 +209,20 @@ function Reason({ record, onDownload }: { record: PdfImport; onDownload: () => v
   );
 }
 
+const SHOWN_NOTES = 4;
+
+/** What the agent is doing, in its own words: the latest first. */
+function Notes({ notes }: { notes: { at: string; text: string }[] }) {
+  if (!notes.length) return null;
+  const [now, ...before] = notes.slice(-SHOWN_NOTES).reverse();
+  return (
+    <div className="pdf-notes" data-testid="pdf-notes">
+      <p className="pdf-now" aria-live="polite">{now.text}</p>
+      {before.map((note) => <p key={note.at} className="pdf-small">{note.text}</p>)}
+    </div>
+  );
+}
+
 function Working({ record, controls }: { record: PdfImport; controls: PdfImportControls }) {
   const [confirming, setConfirming] = useState(false);
   const repair = record.repair;
@@ -236,6 +250,7 @@ function Working({ record, controls }: { record: PdfImport; controls: PdfImportC
         {circled ? `, starting with the ${plural(circled, record.round > 1 ? "circled spot" : "circled bar")}` : ""}.{eta} You can close SightSinger; I'll
         email you when it's ready.
       </p>
+      <Notes notes={repair.notes ?? []} />
       {controls.problem ? <p className="pdf-problem" role="alert">{controls.problem}</p> : null}
       {confirming && !stopping ? (
         <div className="sing-all-confirm" role="alertdialog" aria-label="Stop fixing?">

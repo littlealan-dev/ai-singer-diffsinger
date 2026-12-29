@@ -163,8 +163,8 @@ request timeout, memory limit), so our code manages no process, thread pool or r
 ### C2. Import service (in the API)
 
 - Implements the endpoints in UI spec §6.
-- `bars.py` holds the one function that trims the draft to the chosen bars, and the one that limits the PDF's facts
-  to the PDF bars lined up with them (§8.4).
+- `bars.py` holds the function that trims the draft to the chosen bars, for the fake repair only, the one that limits
+  the PDF's facts to the PDF bars lined up with them (§8.4), and the one that names the chosen bars for the agent.
 - `quote.py` prices a set of bars (§11).
 - `store.py` handles Firestore and GCS (§8).
 
@@ -196,10 +196,11 @@ only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
   and zoom in on what isn't clear,
   in `src/backend/config/system_prompt_pdf_import_agent.txt`. It names no score, font or engraver. Paths are
   `/workspace/input/score.pdf` and `/workspace/input/score_by_fermata.musicxml`.
-- **When only part of the score is chosen** (D-U9), the agent still gets the whole PDF, and the draft holds only the
-  chosen bars. One added sentence tells it to transcribe only the chosen bars, by their printed numbers, and to
-  output a file with only those bars; words outside the music (a title, credits, footnotes) are still all
-  transcribed (Alan, 2026-12-20). Alan words it before B2. With every bar chosen, the default, nothing is added.
+- **When only part of the score is chosen** (D-U9), the agent still gets the whole PDF and Fermata's whole draft, uncut
+  (Alan, 2026-12-27). One added paragraph (`system_prompt_pdf_import_agent_part.txt`) names the chosen bars and asks
+  for a file with only those bars and every word outside the music (Alan, 2026-12-20). `engrave_check` and `submit`
+  refuse a file that still holds the whole score. With every bar chosen, the default, nothing is added. All of it is in
+  the [selected pages spec](sig-246-selected-pages-spec.md).
 - **Prompt changes needed for rounds** (v2.6, worded by Alan before B2): `remaining` items use the bar numbering
   and staff numbers above, and `what` and `why` are written in plain words for a singer, because the user reads them.
   Each item says whether it is a known error to fix or a part not yet checked (`need`), and one change or check
@@ -411,19 +412,22 @@ uid, sessionId, status, createdAt, updatedAt, expiresAt          # while choosin
 round     1, 2, …                                                # the round being chosen, run, or last run (§8.10)
 file      {name, bytes, sha256, pageCount, path}                 # path: GCS source.pdf
 fermata   {copyistRev, readerVersion, readMs, refusal, reviewPath, musicPages, staffBars, unreadStaffBars}
-          # musicPages, staffBars, unreadStaffBars: telemetry only. No PDF page is shown or chosen: the UI draws the
-          # draft with OSMD and the user ticks OSMD's pages (UI spec §5.3, §5.5; D-U9)
+          # musicPages, staffBars, unreadStaffBars: telemetry only. The user ticks the PDF's pages, but the UI sends
+          # only their bars (UI spec §5.3, §5.5; D-U9)
 chosenBars [[first, last], …] | null   # round 1's chosen bars, in the draft's score order from 1; set at its Fix It
 questions [{id, kind, bar, bars, barIndexes, staves:[{partId, partName, staff, staffCount}], need, category,
             what, why}]
-          # bars: as printed, for the note's title; barIndexes: score order from 1, for placing the circle on
-          # OSMD's drawing. No boxes: the UI places every circle from OSMD's bar positions (UI spec §5.4).
+          # bars: as printed, for the note's title; barIndexes: score order from 1, for placing the circle
+          # (UI spec §5.4). No boxes here: they are in pages.json.
+          # staves: only the ones in doubt. For a "part" question, the staves of the part Fermata isn't sure of, not
+          # every staff of the line; a staff the PDF doesn't print on that line is left out (Alan, 2026-12-28)
           # Round 1: Fermata's questions, and the gate's P1 problems on the draft, kind "check", need "fix", with
           # their category (D15). Later rounds: the agent's items left, kind "agent", with its need (fix or check),
           # what and why (§8.10)
 draft     {title, composer, lyricist, parts:[{partId, name, staves}]}   # from FullScore of the draft (§12)
 repair    {attempt, quoteId, barRanges, title, credits, reservationId, execution, sandbox,
-           budgetUsd, spentUsd, startedAt, heartbeatAt, stage, fraction, etaSeconds, stopRequested}
+           budgetUsd, spentUsd, startedAt, heartbeatAt, stage, fraction, etaSeconds, stopRequested,
+           notes: [{at, text}], liveScore: {version, at} | null}      # the agent's notes and its last checked version (§8.6)
 rounds    [{round, credits, charged, spentUsd, ending, changes[], doubts[], remaining[]}]   # one per ended round
 checks    [{round, counts: {p0, p1, p2}, p0[], p1[], p2[]}]   # what the final check found, for our own study; at most
           # 100 of each level, counts has the real numbers. Never sent to the UI or the chat model (Alan, 2026-12-25)
@@ -452,7 +456,8 @@ followUp  {id, role, content, timestamp} | null                 # the chat model
 ### 8.2 GCS: `users/{uid}/sessions/{sid}/pdf-imports/{importId}/`
 
 ```
-source.pdf  review.json  draft.musicxml  draft_gate.json  facts_full.json  (written at the reading, §8.4)
+source.pdf  review.json  draft.musicxml  draft_gate.json  facts_full.json  pages.json  (written at the reading, §8.4)
+round_{round}_check_{version}.pdf   # each version the agent checked, as the check engraved it; kept for our own study
 runs/{attempt}/events.jsonl  looks/{n}.png  submits/{n}.musicxml  validation/{n}.json
 runs/{attempt}/session.json.gz  workspace.tar.gz  score_so_far.musicxml   # saved when a round runs out (§8.10)
 result.musicxml  full_score.json
@@ -508,13 +513,14 @@ create_import(session, file, replace):
   `draft_gate.json` the same way.
 - **The API image runs the validator** at the reading, so it gets the validator's dependencies (Verovio and the
   facts readers), not only the job image.
-- **The draft MusicXML goes to the client** (`GET …/draft.musicxml`, UI spec §6.1), so OSMD can draw it (D-U7). A
-  user could save it from the browser's developer tools; accepted (Alan, 2026-12-20).
+- **`pages.json`** says where each bar of the draft is printed: its PDF page, its line, and its box on every staff that
+  line shows, from Fermata's reading. The UI gets it with the PDF (`GET …/pages`, `GET …/source.pdf`, UI spec §6.1)
+  and draws the circles on the PDF's own pages (D-U7).
 - **Same file again:** a choosing import of the same user and Song with the same `sha256` and `copyistRev` is
   returned as is.
 
-**Trimming to the chosen bars:** two functions in `bars.py`, used by the job. The PDF itself is never cut: the
-agent gets all of it (D-U9).
+**Limiting to the chosen bars:** two functions in `bars.py`, used by the job. The agent gets the whole PDF (D-U9) and
+the whole draft: `trim_to_bars` is what the fake repair hands in.
 
 ```
 trim_to_bars(draft, barRanges):
@@ -574,13 +580,13 @@ repair(import, quoteId, credits, title):
 main(importId):
     rec = load; if rec.status is terminal: exit 0                   # idempotent on a retry
     heartbeat every 30 s: repair.heartbeatAt, stage, fraction, etaSeconds
-    draft_subset = trim_to_bars(draft, rec.chosenBars)                       # §8.4
     facts = facts_for_bars(facts_full.json, draft_gate.json, rec.chosenBars) # §8.4: no reader call
-    if PDF_IMPORT_REPAIR_MODE == fake: result = draft_subset after 20 s of fake progress; go to finish
+    if PDF_IMPORT_REPAIR_MODE == fake:
+        result = trim_to_bars(draft, rec.chosenBars) after 20 s of fake progress; go to finish
     budget = rec.repair.budgetUsd − rec.repair.spentUsd             # fixed at Fix It (§11); spend survives a retry
     sandbox = create_sandbox(ttl = MAX_WALL + 600)
     try:
-        round 1: put score.pdf (the whole PDF) and score_by_fermata.musicxml (draft_subset) into /workspace/input/
+        round 1: put score.pdf and score_by_fermata.musicxml, both whole, into /workspace/input/
         later rounds: restore the saved agent and its workspace, or start fresh (§8.10)
         outcome = run_agent(sandbox, budget, facts, stop = lambda: rec.repair.stopRequested)
         if the round ran out (§8.8): save_round(sandbox, outcome)              # §8.10, before the sandbox goes
@@ -737,7 +743,7 @@ save_round(sandbox, outcome):                                    # in the job, w
     the validator's findings add no circles: they are saved in `checks` (Alan, 2026-12-25)
     questions = one circle per item, with its bars in score order (barIndexes) and staves; the UI places it on
                 OSMD's drawing of the score so far; while no round has fixed anything, on Fermata's whole draft,
-                with the trimmed draft's bar i mapped back to the i-th chosen bar; an item with no bar → the title
+                with the result's bar i mapped back to the i-th chosen bar; an item with no bar → the title
                 area
     fixBars, checkSpots = the items' counts (§11): fix items' staff-bars, each counted once; 1 for a fix with no
                 bar or a check
@@ -834,12 +840,14 @@ Built from the harness, keeping Alan's decisions in `VALIDATION_CHECKS.md`:
    sign). Those are E8+E9, which is P2, so they don't block.
 5. **A selection that is part of the score** (D-U9). The check compares only the PDF bars lined up with the chosen
    bars (`facts_for_bars`, §8.4).
-   - The first chosen bar may not print a time signature, but the trimmed draft carries one. The validator must not
+   - The first chosen bar may not print a time signature, but the agent's file carries one. The validator must not
      count, as "in the file but not printed", the clef, key and time signature in force at the first kept bar.
    - Only the chosen bars' music is checked (Alan, 2026-12-20). Lyric lines and other words in the music are
      compared bar by bar where a PDF line is cut, not as a whole line.
    - Words outside the music (a title, credits, footnotes) are always checked, all of them, whatever is chosen
      (Alan, 2026-12-20).
+   - Extra bars are a warning, but a file that still holds the whole score is refused (P0), by a count of its bars
+     ([selected pages spec](sig-246-selected-pages-spec.md), §5).
 
 Speed: about 2 s for the largest score (Adam), locally.
 

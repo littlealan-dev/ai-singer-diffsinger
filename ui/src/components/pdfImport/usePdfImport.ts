@@ -5,7 +5,8 @@ import {
   createPdfImport,
   fetchPdfImport,
   fetchPdfImportAvailability,
-  fetchPdfImportScore,
+  fetchPdfImportFile,
+  fetchPdfImportPages,
   requestPdfImportQuote,
   startPdfImportRepair,
   stopPdfImport,
@@ -19,10 +20,11 @@ import {
 } from "../../analytics";
 import { progressPollDelayMs } from "../../progressPolling";
 import { errorCode, errorCopy } from "./copy";
-import { drawScore, type ScoreDrawing } from "./osmdPages";
+import { drawScore, type Drawing } from "./osmdPages";
+import { closePdf, openPdf, pdfDrawing, type PdfDoc } from "./pdfPages";
 import { mergeRanges, pageViews, startingTicks, type BarRange, type PageView } from "./pages";
 
-// One PDF import: the record (the server's, polled while it is being fixed), the pages drawn from it, and the user's
+// One PDF import: the record (the server's, polled while it is being fixed), the pages drawn for it, and the user's
 // choice of pages with its quote. The studio reloads the Song whenever the import ends or starts a new round, so the
 // score, the chat and the credits always come from the server (UI spec §5.1, §5.6).
 
@@ -48,7 +50,9 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   const [activeId, setActiveId] = useState<string | null>(null);
   // The PDF being read: its POST is in flight. `error` is set when that POST failed, so there is no record.
   const [reading, setReading] = useState<{ fileName: string; error: string | null } | null>(null);
-  const [drawn, setDrawn] = useState<{ key: string; drawing: ScoreDrawing } | null>(null);
+  const [drawn, setDrawn] = useState<{ key: string; drawing: Drawing } | null>(null);
+  // The agent's last checked version, drawn while it works.
+  const [live, setLive] = useState<{ id: string; at: string; pdf: PdfDoc } | null>(null);
   const [drawFailed, setDrawFailed] = useState(false);
   const [drawAttempt, setDrawAttempt] = useState(0);
   const [ticked, setTicked] = useState<boolean[]>([]);
@@ -147,16 +151,28 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   useEffect(() => {
     if (!drawKey || !drawId) return;
     let cancelled = false;
+    let pdf: PdfDoc | null = null;
     setDrawFailed(false);
     void (async () => {
       try {
-        const drawing = await drawScore(await fetchPdfImportScore(drawId, drawSoFar ? "score-so-far" : "draft"));
-        if (!cancelled) setDrawn({ key: drawKey, drawing });
+        let drawing: Drawing;
+        if (drawSoFar) {
+          drawing = await drawScore(await (await fetchPdfImportFile(drawId, "score-so-far.musicxml")).text());
+        } else {
+          const [file, map] = await Promise.all([fetchPdfImportFile(drawId, "source.pdf"), fetchPdfImportPages(drawId)]);
+          pdf = await openPdf(await file.arrayBuffer());
+          drawing = pdfDrawing(pdf, map);
+        }
+        if (cancelled) closePdf(pdf);
+        else setDrawn({ key: drawKey, drawing });
       } catch {
         if (!cancelled) setDrawFailed(true);
       }
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      closePdf(pdf);
+    };
   }, [drawKey, drawId, drawSoFar, drawAttempt]);
   const drawing = drawn && drawn.key === drawKey ? drawn.drawing : null;
   const views: PageView[] = useMemo(
@@ -180,7 +196,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   const choosing = active?.status === "choosing";
   const locked = (active?.round ?? 1) > 1;
   const barRanges: BarRange[] = useMemo(
-    () => mergeRanges(views.filter((_, i) => ticked[i]).map((v) => [...v.bars] as BarRange)),
+    () => mergeRanges(views.flatMap((v, i) => (ticked[i] && v.bars ? [[...v.bars] as BarRange] : []))),
     [views, ticked],
   );
   const canContinue = active?.canContinue !== false;
@@ -244,6 +260,27 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     };
   }, [repairingId, accept]);
 
+  // Each version the agent has checked replaces the one before. One that can't be loaded leaves that one up.
+  const liveAt = repairingId ? active?.repair?.liveScore?.at : undefined;
+  const liveVersion = active?.repair?.liveScore?.version;
+  useEffect(() => {
+    if (!repairingId || !liveAt || !liveVersion) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const file = await fetchPdfImportFile(repairingId, `live-score/${liveVersion}.pdf`);
+        const pdf = await openPdf(await file.arrayBuffer());
+        if (cancelled) closePdf(pdf);
+        else setLive({ id: repairingId, at: liveAt, pdf });
+      } catch (error) {
+        if (!cancelled) console.warn("live score not shown", error);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [repairingId, liveAt, liveVersion]);
+  useEffect(() => () => closePdf(live?.pdf), [live]);
+  useEffect(() => { if (!repairingId) setLive(null); }, [repairingId]);
+
   // While choosing there is no polling: a Fix It in another tab shows when this one is looked at again.
   useEffect(() => {
     if (!choosing || !activeId) return;
@@ -306,8 +343,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     accept(await cancelPdfImport(record.id));
   });
   const download = () => run(async (record) => {
-    const xml = await fetchPdfImportScore(record.id, "score-so-far");
-    const url = URL.createObjectURL(new Blob([xml], { type: "application/vnd.recordare.musicxml+xml" }));
+    const url = URL.createObjectURL(await fetchPdfImportFile(record.id, "score-so-far.musicxml"));
     const link = document.createElement("a");
     link.href = url;
     link.download = `${(title.trim() || startTitle).replace(/[/\\:*?"<>|]/g, "-")} (not finished).musicxml`;
@@ -319,6 +355,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
 
   return {
     limits, records, active, open, reading, load, follow, read, clearReading,
+    live: live?.id === repairingId ? live : null,
     drawing, drawFailed, retryDrawing: () => setDrawAttempt((n) => n + 1),
     views, ticked, setTicked, locked, viewer, setViewer,
     title, setTitle, quote, busy, problem, fix, stop, cancel, download,

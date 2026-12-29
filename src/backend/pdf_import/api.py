@@ -20,7 +20,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from google.api_core.exceptions import NotFound
 from lxml import etree
-from pydantic import BaseModel, model_serializer
+from pydantic import BaseModel, field_validator, model_serializer
 
 from src.backend import credits
 from src.backend.sing_all_store import active_job_for_song
@@ -28,12 +28,15 @@ from src.musicxml.full_score import full_score_from_musicxml
 
 from . import fermata, job
 from .finish import finish
+from .places import page_map
 from .quote import ImportErrorCode, PdfImportQuote, PdfQuestion, make_quote, reading_questions
 from .store import Store, event, now, prefix
 from .validate import Validation, long_rests, split_bars, validate
 from .validate.marks import _pdfium_lock
 
 logger = logging.getLogger(__name__)
+SHOWN_NOTES = 10
+MUSICXML = "application/vnd.recordare.musicxml+xml"
 
 
 class PdfImportAvailability(BaseModel):
@@ -61,6 +64,16 @@ class PdfDraftInfo(BaseModel):
     parts: list[PdfPart]
 
 
+class PdfNote(BaseModel):
+    at: str
+    text: str
+
+
+class LiveScore(BaseModel):
+    version: int
+    at: str
+
+
 class PdfRepair(BaseModel):
     attempt: int
     barRanges: list[tuple[int, int]]
@@ -71,6 +84,14 @@ class PdfRepair(BaseModel):
     etaSeconds: int | None
     startedAt: str
     stopRequested: bool
+    # What the agent is doing, in its own words: the latest few. The record keeps them all.
+    notes: list[PdfNote] = []
+    liveScore: LiveScore | None = None
+
+    @field_validator("notes")
+    @classmethod
+    def _latest(cls, notes):
+        return notes[-SHOWN_NOTES:]
 
 
 class PdfResult(BaseModel):
@@ -239,6 +260,7 @@ def _read(record, path, limits):
                         "draft.musicxml": draft.read_bytes(),
                         "facts_full.json": json.dumps(facts).encode(),
                         "draft_gate.json": json.dumps(asdict(gate)).encode(),
+                        "pages.json": json.dumps(page_map(score, review)).encode(),
                     }
                 )
                 info = PdfDraftInfo(
@@ -455,29 +477,38 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
             await job.start(store, record, await _body(request, "title_invalid"), save, explain)
         )
 
-    @router.get("/pdf-imports/{identifier}/draft.musicxml")
-    async def draft(request: Request, identifier: str):
-        store, record = await load(request, identifier)
+    async def file(store, record, name, media_type):
         if record["status"] in ("expired", "cancelled"):
             raise ImportErrorCode(410, "import_expired")
         try:
-            xml = await asyncio.to_thread(store.download, record, "draft.musicxml")
+            data = await asyncio.to_thread(store.download, record, name)
         except (FileNotFoundError, NotFound) as exc:
             raise ImportErrorCode(410, "import_expired") from exc
-        return Response(xml, media_type="application/vnd.recordare.musicxml+xml")
+        return Response(data, media_type=media_type)
+
+    @router.get("/pdf-imports/{identifier}/source.pdf")
+    async def source(request: Request, identifier: str):
+        return await file(*await load(request, identifier), "source.pdf", "application/pdf")
+
+    @router.get("/pdf-imports/{identifier}/pages")
+    async def pages(request: Request, identifier: str):
+        return await file(*await load(request, identifier), "pages.json", "application/json")
+
+    @router.get("/pdf-imports/{identifier}/live-score/{version}.pdf")
+    async def live_score(request: Request, identifier: str, version: int):
+        store, record = await load(request, identifier)
+        live = (record.get("repair") or {}).get("liveScore")
+        # Only while the agent works: a stopped repair is free, and leaves the user nothing.
+        if record["status"] != "repairing" or not live or not 1 <= version <= live["version"]:
+            raise ImportErrorCode(409, "nothing_to_download")
+        return await file(store, record, job.live_file(record, version), "application/pdf")
 
     @router.get("/pdf-imports/{identifier}/score-so-far.musicxml")
     async def score_so_far(request: Request, identifier: str):
         store, record = await load(request, identifier)
-        if record["status"] in ("expired", "cancelled"):
-            raise ImportErrorCode(410, "import_expired")
-        if not record.get("scoreSoFar"):
+        if record["status"] not in ("expired", "cancelled") and not record.get("scoreSoFar"):
             raise ImportErrorCode(409, "nothing_to_download")
-        try:
-            xml = await asyncio.to_thread(store.download, record, "score_so_far.musicxml")
-        except (FileNotFoundError, NotFound) as exc:
-            raise ImportErrorCode(410, "import_expired") from exc
-        return Response(xml, media_type="application/vnd.recordare.musicxml+xml")
+        return await file(store, record, "score_so_far.musicxml", MUSICXML)
 
     @router.post("/pdf-imports/{identifier}/stop")
     async def stop(request: Request, identifier: str) -> PdfImport:

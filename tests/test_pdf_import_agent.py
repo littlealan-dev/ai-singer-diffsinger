@@ -20,8 +20,10 @@ pytest.importorskip("google.adk", reason="pip install --no-deps -r requirements-
 from google.adk.models import BaseLlm, LlmResponse
 from google.genai import types
 
-from src.backend.pdf_import import agent, budget, job, sandbox
+from src.backend.pdf_import import agent, api, budget, job, sandbox
+from src.backend.pdf_import.bars import chosen_part
 from src.backend.pdf_import.validate import Problem, Validation
+from tests.test_pdf_bars import _facts as four_bars_in_the_pdf
 from tests.test_pdf_import import (  # noqa: F401 - fixtures
     _create,
     _wait,
@@ -102,7 +104,7 @@ class ScriptedModel(BaseLlm):
 
 
 def run_step(command):
-    return ("run", {"command": command})
+    return ("run", {"note": f"Running {command[:9]}", "command": command})
 
 
 def submit_step(changes=CHANGES, remaining=(), path="out.musicxml"):
@@ -110,10 +112,12 @@ def submit_step(changes=CHANGES, remaining=(), path="out.musicxml"):
     return ("submit", args)
 
 
-CHECK = ("engrave_check", {"score_path": "out.musicxml"})
-DRAWER = """import json, sys
+CHECK = ("engrave_check", {"note": "Checking my score.", "score_path": "out.musicxml"})
+DRAWER = """import json, os, sys
 score, out, option, lines = sys.argv[1:]
 assert open(score).read().startswith("<") and (out, option, lines) == ("check/engraved.pdf", "--lines", "0,2")
+os.makedirs("check", exist_ok=True)
+open(out, "wb").write(b"%PDF engraving of " + open(score, "rb").read())
 print(json.dumps(dict(pages=1, no_font=["\u12a0 (U+12A0)"] if "no font" in score else [])))
 """
 
@@ -164,11 +168,11 @@ def scripted(reading, monkeypatch, tmp_path):  # noqa: F811
     start = job.start
     monkeypatch.setattr(job, "start", lambda s, r, b, commit, _: start(s, r, b, commit, explain))
 
-    def go(steps, *, wait=True):
+    def go(steps, *, wait=True, ranges=((1, 4),)):
         model.steps[:] = steps
         record = _create(client, b"%PDF-example")
         path = f"/pdf-imports/{record['id']}"
-        quote = client.post(path + "/quote", json={"barRanges": [[1, 4]]}).json()
+        quote = client.post(path + "/quote", json={"barRanges": ranges}).json()
         body = {"quoteId": quote["quoteId"], "credits": quote["credits"], "title": "Example"}
         started = client.post(path + "/repair", json=body)
         assert started.status_code == 200, started.text
@@ -223,6 +227,7 @@ def test_a_file_that_does_not_open_goes_back_to_the_agent_and_a_good_one_ends_it
     assert seen[0]["tools"] == ["run", "look", "engrave_check", "submit"]
     assert seen[0]["system"] is None and seen[0]["forced"] is None
     assert "You have a budget of $2." in seen[0]["first"] and "/workspace/input/score.pdf" in seen[0]["first"]
+    assert "Only part of the score" not in seen[0]["first"] and "{" not in seen[0]["first"]
     (told,) = scripted.told
     assert told["type"] == "pdf_import_result" and told["changes"] == CHANGES
     assert told["credits_charged"] == price
@@ -443,9 +448,9 @@ def test_look_attaches_the_picture_to_the_next_turn(scripted):
     done, _, _ = scripted(
         [
             (run_step(f'"{sys.executable}" -c "{code}"; echo no > fake.png'), 0.1),
-            (("look", {"path": "page.png"}), 0.1),
-            (("look", {"path": "fake.png"}), 0.1),
-            (("look", {"path": "../../etc/passwd.png"}), 0.1),
+            (("look", {"note": "Looking.", "path": "page.png"}), 0.1),
+            (("look", {"note": "Looking.", "path": "fake.png"}), 0.1),
+            (("look", {"note": "Looking.", "path": "../../etc/passwd.png"}), 0.1),
             (run_step(FIX), 0.1),
             (submit_step(), 0.1),
         ]
@@ -459,7 +464,7 @@ def test_look_attaches_the_picture_to_the_next_turn(scripted):
 
 def test_the_agent_is_told_what_its_picture_cannot_show(scripted, caplog):
     def check(path):
-        return ("engrave_check", {"score_path": path})
+        return ("engrave_check", {"note": "Checking.", "score_path": path})
 
     steps = [
         run_step(f"{FIX}; cp out.musicxml 'no font.musicxml'"),
@@ -481,7 +486,133 @@ def test_the_agent_is_told_what_its_picture_cannot_show(scripted, caplog):
     assert "pdf_import_picture_no_font" in caplog.text and "pdf_import_picture_failed" in caplog.text
 
 
-def test_real_repairs_need_the_whole_score_and_a_working_set_up(scripted, monkeypatch):
+def test_the_user_sees_the_notes_and_each_new_checked_version(scripted):
+    same = "input/score_by_fermata.musicxml"
+    steps = [
+        ("engrave_check", {"note": "Checking the first reading.", "score_path": same}),
+        run_step(PART),
+        CHECK,
+        CHECK,  # nothing new, and the note is the last one again
+        ("engrave_check", {"note": "  Bar 2 was\n wrong. ", "score_path": "broken.musicxml"}),
+        run_step(FIX),
+        CHECK,
+        ("run", {"note": "Checking my score.", "command": "sleep 2"}),
+        submit_step(),
+    ]
+    _, path, _ = scripted([(step, 0.1) for step in steps], wait=False)
+    client = scripted.client
+    deadline = time.monotonic() + 30
+    while (live := client.get(path).json())["repair"]["liveScore"] is None or live["repair"]["liveScore"]["version"] < 2:
+        assert live["status"] == "repairing" and time.monotonic() < deadline
+        time.sleep(0.05)
+    assert [n["text"] for n in live["repair"]["notes"]] == [
+        "Checking the first reading.", "Running sed '1,/<", "Checking my score.", "Bar 2 was wrong.",
+        "Running sed 's/<s", "Checking my score.",
+    ]
+    first, second = (client.get(f"{path}/live-score/{n}.pdf") for n in (1, 2))
+    assert first.content.startswith(b"%PDF engraving of <score") and first.content != second.content
+    assert b"<step>C" in first.content and b"<step>C" not in second.content
+    assert client.get(f"{path}/live-score/3.pdf").status_code == 409
+    done = _wait(client, path)
+    assert done["status"] == "done", done["error"]
+    # Afterwards, the versions are only for our own study.
+    assert client.get(f"{path}/live-score/2.pdf").status_code == 409
+    assert scripted.store.download(scripted.store.get(done["id"], scripted.user.id), "round_1_check_2.pdf")
+
+
+def test_a_repair_goes_on_when_its_progress_cannot_be_saved(scripted, monkeypatch):
+    def fail(*_):
+        raise RuntimeError("the database is away")
+
+    monkeypatch.setattr(job.LiveRecord, "_update", fail)
+    done, _, _ = scripted([(run_step(FIX), 0.1), (CHECK, 0.1), (submit_step(), 0.1)])
+    assert done["status"] == "done" and done["repair"]["notes"] == [] and done["repair"]["liveScore"] is None
+
+
+def cut_step(ranges):
+    """The agent's own script: every note right, and only the chosen bars, given by their places."""
+    keep = [i for first, last in ranges for i in range(first, last + 1)]
+    script = (
+        "from xml.etree import ElementTree as E; t=E.parse('out.musicxml'); p=t.getroot().find('part'); "
+        f"[p.remove(m) for i,m in enumerate(p.findall('measure'),1) if i not in {keep}]; t.write('out.musicxml')"
+    )
+    return run_step(f'{FIX}; "{sys.executable}" -c "{script}"')
+
+
+@pytest.fixture
+def matched(monkeypatch):
+    """The first check matched the draft's four bars, numbered 0 to 3, to the four in the PDF."""
+    monkeypatch.setattr(api.fermata, "facts", lambda _: four_bars_in_the_pdf())
+    monkeypatch.setattr(api, "validate", lambda *_: Validation(line_up={i: i for i in range(1, 5)}))
+
+
+@pytest.mark.parametrize(
+    "ranges, bars, measures, count",
+    [([(2, 3)], "1–2", "2–3", 2), ([(1, 1), (3, 4)], "0 and 2–3", "1 and 3–4", 3)],
+    ids=["one range", "two ranges with the pickup"],
+)
+def test_only_the_chosen_bars_are_repaired(scripted, matched, ranges, bars, measures, count):
+    steps = [run_step(FIX), CHECK, submit_step(), cut_step(ranges), CHECK, submit_step()]
+    done, path, price = scripted([(step, 0.1) for step in steps], ranges=ranges)
+    assert done["status"] == "done", done["error"]
+    assert done["result"]["bars"] == count and done["result"]["charged"] == price
+    # The agent gets Fermata's whole draft, and is told which bars to hand in.
+    draft = (scripted.store.root / done["id"] / "draft.musicxml").read_bytes()
+    given = (scripted.boxes[0].folder / "input/score_by_fermata.musicxml").read_bytes()
+    assert given == draft and draft.count(b"<measure ") == 4
+    seen = scripted.model.seen
+    assert f"wanted: bars {bars}, which are measures {measures} of each part" in seen[0]["first"]
+    assert "{" not in seen[0]["first"]
+    # A file that still holds the whole score comes back from both tools.
+    refusal = f"This file has 4 bars. The task is bars {bars}: {count} bars."
+    checked, submitted = seen[2]["replies"][0], seen[3]["replies"][0]
+    assert checked["error"] == refusal and "differences" not in checked
+    assert submitted["accepted"] is False and submitted["errors"] == [refusal]
+    assert seen[5]["replies"][0]["differences"] == 0
+
+
+def test_a_whole_score_at_the_end_of_the_budget_counts_as_nothing_fixed(scripted, matched):
+    steps = [(run_step(FIX), 2.3), (submit_step(remaining=["bar 2: not checked"]), 0.1)]
+    ended, path, _ = scripted(steps, ranges=[(2, 3)])
+    assert ended["status"] == "choosing"
+    assert balance(scripted) == 500
+    assert scripted.told[-1]["fixed_something"] is False
+    assert scripted.client.get(path + "/score-so-far.musicxml").json() == {"code": "nothing_to_download"}
+
+
+@pytest.mark.parametrize(
+    "ranges, refused",
+    [([(1, 1), (3, 3)], {2: False, 3: True, 4: True}), ([(2, 3)], {2: False, 3: False, 4: True})],
+    ids=["the missed bar isn't chosen", "the missed bar is chosen"],
+)
+def test_a_bar_the_first_reading_missed(ranges, refused):
+    """The draft has three of the PDF's four bars: the one after its second bar is missing."""
+    numbers = "".join(f'<measure number="{i}"/>' for i in (1, 2, 4))
+    draft = f'<score-partwise><part id="P">{numbers}</part></score-partwise>'
+    part = chosen_part(draft, four_bars_in_the_pdf(), {1: 1, 2: 2, 3: 4}, ranges)
+
+    def file(count):
+        return f'<score-partwise><part id="P">{"<measure/>" * count}</part></score-partwise>'.encode()
+
+    assert {count: bool(part.refusal(file(count))) for count in refused} == refused
+    assert part.refusal(b"broken") is None  # the check says why it doesn't open
+
+
+@pytest.mark.parametrize("line_up", [{}, {1: 1, 2: 2, 3: None, 4: None}], ids=["no match", "one range matched"])
+def test_unmatched_bars_are_refused_before_any_credit_is_reserved(scripted, matched, monkeypatch, line_up):
+    monkeypatch.setattr(api, "validate", lambda *_: Validation(line_up=line_up))
+    client = scripted.client
+    record = _create(client, b"%PDF-example")
+    path = f"/pdf-imports/{record['id']}"
+    quote = client.post(path + "/quote", json={"barRanges": [[1, 2], [4, 4]]}).json()
+    body = {"quoteId": quote["quoteId"], "credits": quote["credits"], "title": "Example"}
+    refused = client.post(path + "/repair", json=body)
+    assert refused.status_code == 400 and refused.json() == {"code": "whole_score_only"}
+    assert client.get(path).json()["status"] == "choosing"
+    assert balance(scripted) == 500 and scripted.model.seen == []
+
+
+def test_a_real_repair_needs_a_working_set_up(scripted, monkeypatch):
     client = scripted.client
     record = _create(client, b"%PDF-example")
     path = f"/pdf-imports/{record['id']}"
@@ -490,9 +621,6 @@ def test_real_repairs_need_the_whole_score_and_a_working_set_up(scripted, monkey
         quote = client.post(path + "/quote", json={"barRanges": ranges}).json()
         body = {"quoteId": quote["quoteId"], "credits": quote["credits"], "title": "Example"}
         return client.post(path + "/repair", json=body)
-
-    assert fix([[1, 2]]).json() == {"code": "whole_score_only"}
-    assert client.get(path).json()["status"] == "choosing"
 
     def down():
         raise sandbox.SandboxError("docker image: not running")
@@ -571,7 +699,7 @@ def test_a_whole_repair_in_the_real_container(scripted, monkeypatch):
     monkeypatch.setattr(agent, "PICTURE", PICTURE)
     monkeypatch.setattr(sandbox, "open_sandbox", open_sandbox)
     picture = "from PIL import Image; Image.new('RGB', (40, 40)).save('page.png')"
-    steps = [run_step(f'python -c "{picture}"'), ("look", {"path": "page.png"}), run_step(FIX), CHECK, submit_step()]
+    steps = [run_step(f'python -c "{picture}"'), ("look", {"note": "Looking.", "path": "page.png"}), run_step(FIX), CHECK, submit_step()]
     done, _, price = scripted([(step, 0.1) for step in steps])
     assert done["status"] == "done", done["error"]
     assert balance(scripted) == 500 - price

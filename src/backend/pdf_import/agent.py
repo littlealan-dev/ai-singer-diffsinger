@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .bars import ChosenPart
 from .budget import MODEL, WRAP_RESERVE_USD, cost_usd, max_seconds
 from .sandbox import Sandbox, SandboxError
 from .validate import Problem, Validation, validate
@@ -28,9 +29,11 @@ WORKSPACE = "/workspace"
 PDF_IN = "input/score.pdf"
 DRAFT_IN = "input/score_by_fermata.musicxml"
 PROMPT = Path(__file__).resolve().parents[1] / "config" / "system_prompt_pdf_import_agent.txt"
+PROMPT_PART = PROMPT.with_name("system_prompt_pdf_import_agent_part.txt")
 
 PICTURE = "python /opt/runner/picture.py"  # in the sandbox image
 PICTURE_OUT = "check/engraved.pdf"
+MAX_PICTURE_BYTES = 10 * 1024 * 1024
 
 OUTPUT_CAP = 16 * 1024
 PICTURE_SECONDS = 60
@@ -58,6 +61,16 @@ NO_FONT = (
 
 class Stopped(Exception):
     """The user stopped the repair, or replaced the score."""
+
+
+class Live:
+    """What the user sees while the agent works. Called on the agent's thread, as each thing happens."""
+
+    def note(self, text: str) -> None:
+        """The agent's own line, as it starts a tool call."""
+
+    def checked(self, score: bytes, engraved: bytes) -> None:
+        """A score that opened in the check, and the PDF drawn from it."""
 
 
 @dataclass
@@ -104,8 +117,13 @@ def gemini():
     )
 
 
-def make_prompt(budget_usd: float) -> str:
+def make_prompt(budget_usd: float, part: ChosenPart | None = None) -> str:
     text = PROMPT.read_text(encoding="utf-8").strip()
+    wanted = ""
+    if part:  # only when part of the score is chosen
+        wanted = PROMPT_PART.read_text(encoding="utf-8").strip() + "\n\n"
+        wanted = wanted.replace("{BARS}", part.bars).replace("{MEASURES}", part.measures)
+    text = text.replace("{PART}", wanted)
     return text.replace("{WS}", WORKSPACE).replace("${BUDGET}", f"${budget_usd:.2f}")
 
 
@@ -123,13 +141,25 @@ def _cut(text: str) -> str:
 class RepairRun:
     """One run of the agent. `run` blocks; `stop` may be called from another thread."""
 
-    def __init__(self, sandbox: Sandbox, model, facts: dict, pdf: Path, workdir: Path, budget_usd: float):
+    def __init__(
+        self,
+        sandbox: Sandbox,
+        model,
+        facts: dict,
+        pdf: Path,
+        workdir: Path,
+        budget_usd: float,
+        part: ChosenPart | None = None,
+        live: Live | None = None,
+    ):
+        self.live = live or Live()
         self.sandbox = sandbox
         self.model = model
         self.facts = facts
         self.pdf = pdf
         self.workdir = workdir
         self.budget_usd = budget_usd
+        self.part = part
         self.started = time.monotonic()
         self.stage = "starting"
         self.spent = 0.0
@@ -202,7 +232,7 @@ class RepairRun:
         )
         runner = InMemoryRunner(agent=agent, app_name="pdf_import")
         session = await runner.session_service.create_session(app_name="pdf_import", user_id="repair")
-        prompt = make_prompt(self.budget_usd)
+        prompt = make_prompt(self.budget_usd, self.part)
         self._event("start", budget_usd=self.budget_usd, prompt=prompt)
 
         async def drive():
@@ -258,6 +288,9 @@ class RepairRun:
         return outcome
 
     def _validate(self, path: Path) -> Validation:
+        refusal = self.part and self.part.refusal(path.read_bytes())
+        if refusal:
+            return Validation(p0=[Problem("bars", [], [], None, refusal)])
         try:
             return validate(self.facts, path, self.pdf)
         except Exception as exc:
@@ -273,6 +306,22 @@ class RepairRun:
             raise Stopped
         return {"error": WRAP_REFUSAL, "budget": self._budget()} if self.wrapping else None
 
+    def _begin(self, note: str) -> dict | None:
+        refused = self._refused()
+        if not refused:
+            self._show(self.live.note, note)
+        return refused
+
+    def _show(self, tell, *args) -> None:
+        """A progress update that can't be shown never ends a paid run."""
+        try:
+            tell(*args)
+        except Exception as exc:
+            logger.warning("pdf_import_live_error type=%s", type(exc).__name__)
+
+    def _show_checked(self, source: Path) -> None:
+        self.live.checked(source.read_bytes(), self.sandbox.get(PICTURE_OUT, MAX_PICTURE_BYTES))
+
     def _score(self, path: str, name: str) -> Path:
         data = self.sandbox.get(path, MAX_SCORE_BYTES)
         if b"<!ENTITY" in data:
@@ -282,18 +331,19 @@ class RepairRun:
         return target
 
     def _tools(self) -> list:
-        # The docstrings and signatures are what the model is given: the tested ones, word for word, except `doubts` in submit.
-        def run(command: str, timeout_s: int = 60) -> dict:
-            """Run a bash command in the Linux sandbox (working directory /workspace) and return stdout, stderr and the exit code. timeout_s is the command's time limit in seconds. Output longer than 16 KB is cut."""
-            return self._refused() or self._run(command, timeout_s)
+        # The docstrings and signatures are what the model is given: the tested ones, word for word, except `doubts` in
+        # submit and every `note`. submit has no note: at the end of the budget a call without one would be refused.
+        def run(note: str, command: str, timeout_s: int = 60) -> dict:
+            """Run a bash command in the Linux sandbox (working directory /workspace) and return stdout, stderr and the exit code. timeout_s is the command's time limit in seconds. Output longer than 16 KB is cut. note is your progress note."""
+            return self._begin(note) or self._run(command, timeout_s)
 
-        def look(path: str) -> dict:
-            """Show a PNG image from the sandbox to you. The image is attached to your next turn. Give its path in the sandbox."""
-            return self._refused() or self._look(path)
+        def look(note: str, path: str) -> dict:
+            """Show a PNG image from the sandbox to you. The image is attached to your next turn. Give its path in the sandbox. note is your progress note."""
+            return self._begin(note) or self._look(path)
 
-        def engrave_check(score_path: str) -> dict:
-            """Re-engrave a MusicXML file and compare the engraving with the original PDF. The file is engraved with the PDF's own line breaks, so the page layout never counts, and compared bar by bar and staff by staff: bars, noteheads and their positions, accidentals, clefs, key and time signatures, rests, dots, flags, beams, articulations, fermatas, dynamics, hairpins, slurs and ties, octave signs, lyrics and other text. Returns every difference found, and writes the engraving to /workspace/check/engraved.pdf so you can look at it. score_path is the file's path in the sandbox."""
-            return self._refused() or self._check(score_path)
+        def engrave_check(note: str, score_path: str) -> dict:
+            """Re-engrave a MusicXML file and compare the engraving with the original PDF. The file is engraved with the PDF's own line breaks, so the page layout never counts, and compared bar by bar and staff by staff: bars, noteheads and their positions, accidentals, clefs, key and time signatures, rests, dots, flags, beams, articulations, fermatas, dynamics, hairpins, slurs and ties, octave signs, lyrics and other text. Returns every difference found, and writes the engraving to /workspace/check/engraved.pdf so you can look at it. score_path is the file's path in the sandbox. note is your progress note."""
+            return self._begin(note) or self._check(score_path)
 
         def submit(score_path: str, changes: list[str], doubts: list[str], remaining: list[str]) -> dict:
             """Hand in the MusicXML file. score_path is its path in the sandbox. changes lists what you changed (bars, staff, what); doubts lists the places where, after looking at the PDF, you yourself are still unsure what it shows (for each item the bar, the staff and what to compare with the PDF), or is empty; remaining lists what is still left to do (for each item the bar, the staff, what may be wrong or is unchecked, and why it wasn't done), or is empty. The file is then checked: if the check passes, the task is done; if it fails, you get the errors back and carry on working."""
@@ -347,6 +397,10 @@ class RepairRun:
             source = self._score(score_path, f"check_{self._checks}.musicxml")
         except ValueError as exc:
             return {"error": f"cannot read {score_path}: {exc}", "budget": self._budget()}
+        refusal = self.part and self.part.refusal(source.read_bytes())
+        if refusal:
+            self._event("engrave_check", path=score_path, refused=refusal)
+            return {"error": refusal, "budget": self._budget()}
         found = Validation()
         self.stage = "checking"
         try:
@@ -364,6 +418,8 @@ class RepairRun:
         for problem in problems:
             kinds[problem.category] = kinds.get(problem.category, 0) + 1
         picture = self._picture(score_path, line_starts)
+        if picture["engraved_pdf"]:
+            self._show(self._show_checked, source)
         self._event("engrave_check", path=score_path, by_kind=kinds, first=lines[:20], **picture)
         return {
             "differences": len(lines),
