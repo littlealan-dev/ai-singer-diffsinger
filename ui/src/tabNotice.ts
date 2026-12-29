@@ -23,7 +23,7 @@ if (typeof window !== "undefined") {
   window.addEventListener("keydown", unlock, true);
 }
 
-function chime() {
+export function chime() {
   if (!context) return;
   const ctx = context;
   void ctx.resume().then(() => {

@@ -1,0 +1,76 @@
+--- a/crates/fm-vector/src/page.rs
++++ b/crates/fm-vector/src/page.rs
+@@ -515,7 +515,13 @@
+             .map(|&d| (d, heads_of(gs, d, legacy::is_capella_head)))
+             .max_by_key(|&(_, n)| n)
+             .filter(|&(_, c)| named.is_none() && c > 2 * n);
+-        if let Some((d, c)) = capella {
++        // nor one that sets more of NoteWorthy's (a printer driver renames the font it embeds)
++        let noteworthy = legacy::DECODINGS
++            .iter()
++            .map(|&d| (d, heads_of(gs, d, legacy::is_noteworthy_head)))
++            .max_by_key(|&(_, n)| n)
++            .filter(|&(_, c)| named.is_none() && capella.is_none() && c > 2 * n);
++        if let Some((d, c)) = capella.or(noteworthy) {
+             (best, n) = (d, c);
+         }
+         let family = match named {
+@@ -530,6 +536,8 @@
+                 });
+                 if capella.is_some() {
+                     Family::Capella
++                } else if noteworthy.is_some() {
++                    Family::NoteWorthy
+                 } else if doremi {
+                     Family::Doremi
+                 } else {
+@@ -2019,6 +2027,49 @@
+         assert!(c.level(1.0));
+     }
+ 
++    /// The part of one font that sets `heads` of a notehead character and `letters` of a tall one.
++    fn role_of(name: Option<&str>, head: char, heads: usize, letters: usize) -> Option<Role> {
++        const KEY: u128 = 1 << 40;
++        let glyph = |c: char, high: f64| Drawn {
++            font: KEY,
++            code: 1,
++            chars: vec![c],
++            x0: 0.0,
++            x1_ink: 1.0,
++            x1_adv: None,
++            y: 0.0,
++            size: 1.0,
++            run: 0,
++            high,
++            sig: 0,
++            named: None,
++        };
++        let mut d = Collect::default();
++        d.drawn.extend((0..heads).map(|_| glyph(head, 0.2)));
++        d.drawn.extend((0..letters).map(|_| glyph('k', 0.7)));
++        if let Some(n) = name {
++            d.font_names.insert(KEY, n.to_string());
++        }
++        font_roles(std::iter::once(&d)).get(&KEY).map(|r| r.0)
++    }
++
++    #[test]
++    fn a_noteworthy_font_with_no_name_is_known_by_its_noteheads() {
++        let noteworthy = Some(Role::Main(Family::NoteWorthy));
++        assert_eq!(role_of(None, 'k', 8, 0), noteworthy);
++        assert_eq!(role_of(Some("TTC9o00"), 'k', 8, 56), noteworthy);
++        // too few noteheads, or too few among its glyphs
++        assert_eq!(role_of(None, 'k', 7, 0), None);
++        assert_eq!(role_of(None, 'k', 8, 57), None);
++        // the letters of a font of words stand too high for noteheads
++        assert_eq!(role_of(None, 'k', 0, 100), None);
++        // Sonata's black notehead, with no name and with one
++        assert_eq!(role_of(None, '\u{f0cf}', 8, 0), Some(Role::Main(Family::Either)));
++        assert_eq!(role_of(Some("Maestro"), '\u{f0cf}', 8, 0), Some(Role::Main(Family::Maestro)));
++        // capella's
++        assert_eq!(role_of(None, '\u{f0e5}', 8, 0), Some(Role::Main(Family::Capella)));
++    }
++
+     #[test]
+     fn a_small_staff_s_lines_known_to_a_tenth_are_a_staff() {
+         // a rehearsal piano's staff: its lines 3.12, 3.24, 3.0 and 3.24 apart as drawn

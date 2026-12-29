@@ -1,0 +1,16 @@
+[package]
+name = "fm-vector"
+version = "0.2.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+fm-transcribe = { git = "https://github.com/fermata-music/copyist", rev = "d14013965ffc3fdc3f52cb7b6872e4382f5aa226" }
+hayro-interpret = { version = "0.9", default-features = false, features = ["embed-fonts"] }
+hayro-font = { version = "0.5", default-features = false }
+hayro-syntax = { version = "0.9", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"], optional = true }
+
+[features]
+serde = ["dep:serde", "fm-transcribe/serde"]

@@ -8,6 +8,7 @@ from src.api.preprocess_sheet import (
     Lane, Option, Segment, Sheet, StaffLyricLine, clash_bars, line_voice_for_staff, melody_line_staffs,
     note_staffs_by_measure, staff_lyric_lines, staff_bar_kinds, lyric_bar_cases,
 )
+from src.api.voice_parts import source_bars
 
 
 class AssemblyError(ValueError):
@@ -32,7 +33,7 @@ def run_length_merge(per_measure: dict[int, dict]) -> list[dict]:
     """Merge equal actions only across consecutive measure numbers."""
     sections: list[dict] = []
     for measure, action in sorted(per_measure.items()):
-        if not isinstance(measure, int) or isinstance(measure, bool) or measure < 1:
+        if not isinstance(measure, int) or isinstance(measure, bool) or measure < 0:
             raise AssemblyError(f"Invalid measure number: {measure!r}")
         if not isinstance(action, dict) or "start_measure" in action or "end_measure" in action:
             raise AssemblyError(f"Invalid action at measure {measure}")
@@ -52,7 +53,7 @@ def expand(sections: list[dict]) -> dict[int, dict]:
         if not isinstance(section, dict):
             raise AssemblyError("Section must be an object")
         start, end = section.get("start_measure"), section.get("end_measure")
-        if (not isinstance(start, int) or isinstance(start, bool) or start < 1
+        if (not isinstance(start, int) or isinstance(start, bool) or start < 0
                 or not isinstance(end, int) or isinstance(end, bool) or end < start):
             raise AssemblyError(f"Invalid section range: {start!r}-{end!r}")
         action = {key: deepcopy(value) for key, value in section.items()
@@ -378,8 +379,8 @@ def assemble_plan(
         if not per_measure:
             raise AssemblyError(f"No measures for {lane.lane_id}")
         measure_numbers = sorted(per_measure)
-        if measure_numbers != list(range(1, measure_numbers[-1] + 1)):
-            raise AssemblyError(f"Gap in target span for {lane.lane_id}")
+        if measure_numbers != source_bars(score, lane.part_index):
+            raise AssemblyError(f"The bars of {lane.lane_id} are not those of its source part")
         sections = run_length_merge(per_measure)
         if expand(sections) != per_measure:
             raise AssemblyError(f"Round-trip mismatch for {lane.lane_id}")

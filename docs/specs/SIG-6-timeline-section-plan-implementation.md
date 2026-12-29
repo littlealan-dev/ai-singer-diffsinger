@@ -35,7 +35,7 @@ Inside `parse_voice_part_plan(...)`:
 - integer `start_measure` and `end_measure`
 - `start_measure <= end_measure`
 - sorted, non-overlapping
-- contiguous from `1..max_measure` (where `max_measure` is derived from target part span)
+- cover each bar number of the source part exactly once, and no other bar (`source_bars`, from the score file)
 - `rest` section disallows source fields
 - `derive` section requires at least one of `melody_source` or `lyric_source`
 - validate all source refs via existing part/voice-part resolvers

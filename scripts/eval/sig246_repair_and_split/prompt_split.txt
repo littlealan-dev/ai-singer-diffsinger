@@ -1,0 +1,9 @@
+The same file also gives each singer a part of their own, so that one singer can sing from it alone:
+
+- Add one part for each voice that is sung, after the transcribed parts. The transcribed parts stay as printed.
+- Give each added part an id that starts with `split-`, and name it after its voice, such as Soprano, Alto, Tenor or Bass.
+- Each added part runs from the first bar to the last on one staff, with one note at a time, and rests where its voice is silent.
+- A note that several voices share is in each of their parts.
+- Each added part has the words its voice sings, for every verse, under its own notes.
+
+The engrave_check tool compares the transcribed parts with the PDF. Under `split_parts` it lists the added parts, and any bar in them that is not full or has more than one note at a time.

@@ -92,6 +92,7 @@ class SessionState:
     share_token: Optional[str] = None
     # The memory store's player record; Firestore keeps it in a subcollection.
     player: Optional[Dict[str, Any]] = None
+    active_pdf_import_id: Optional[str] = None
 
     def song(self) -> Optional[Dict[str, Any]]:
         """The Song's identity, or None before the first upload."""
@@ -199,6 +200,9 @@ class WorkspacePersistence:
         def commit(data):
             song = songs.song_fields_at_upload(data, summary, file_name, self._now_value(),
                                                score_info=score_info, producer=producer)
+            imported = files.get("pdf_import_id")
+            if imported and data.get("activePdfImportId") != imported:
+                raise ValueError("PDF import was replaced before commit")
             player = {**songs.empty_player(snapshot["user_id"], score_id),
                       "reverb": reverb.DEFAULT_REVERB.stored()}
             return {
@@ -879,6 +883,7 @@ class FirestoreSessionStore(WorkspacePersistence):
             created_at=created_at,
             last_active_at=last_active,
             history=list(data.get("history") or []),
+            active_pdf_import_id=data.get("activePdfImportId"),
             files=dict(data.get("files") or {}),
             original_score=(
                 data.get("originalScore") if not self._backend_use_storage else None

@@ -19,8 +19,31 @@ function blockSoundfontsDirectoryPlugin() {
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { execSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+
+// PDF.js asks for these by name, when a PDF uses a font it doesn't hold: /pdfjs/cmaps/…, /pdfjs/standard_fonts/…
+function pdfjsFontsPlugin() {
+  const files = new Map<string, URL>();
+  for (const folder of ["cmaps", "standard_fonts"]) {
+    const from = new URL(`./node_modules/pdfjs-dist/${folder}/`, import.meta.url);
+    for (const name of readdirSync(from)) files.set(`pdfjs/${folder}/${name}`, new URL(name, from));
+  }
+  return {
+    name: "pdfjs-fonts",
+    configureServer(server: any) {
+      server.middlewares.use((req: any, res: any, next: any) => {
+        const file = files.get((req.url?.split("?")[0] || "").slice(1));
+        if (!file) return next();
+        res.setHeader("Content-Type", "application/octet-stream");
+        res.end(readFileSync(file));
+      });
+    },
+    generateBundle(this: any) {
+      for (const [fileName, file] of files) this.emitFile({ type: "asset", fileName, source: readFileSync(file) });
+    },
+  };
+}
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const packageJson = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
@@ -37,7 +60,7 @@ process.env.VITE_APP_VERSION ||= String(packageJson.version || "dev");
 process.env.VITE_APP_BUILD_NUMBER ||= resolveBuildNumber();
 
 export default defineConfig({
-  plugins: [react(), blockSoundfontsDirectoryPlugin()],
+  plugins: [react(), pdfjsFontsPlugin(), blockSoundfontsDirectoryPlugin()],
   server: {
     port: 5173,
     proxy: {
