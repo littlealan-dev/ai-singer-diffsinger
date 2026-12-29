@@ -715,6 +715,19 @@ test("packaging shows Mixing, then Packing the zip; the ended card downloads the
   expect(backend.downloads).toBe(2);
 });
 
+test("My songs says a Sing All is in progress, and its Song can't be deleted", async ({ page }) => {
+  await openSong(page, "sing-all-my-songs");
+  await page.route("**/songs?limit=*", (route) => route.fulfill({ json: { songs: [{ id: SONG, title: "Song", shared: false,
+    last_active_at: "2026-01-01T00:00:00Z", created_at: "2026-01-01T00:00:00Z", track_count: 0, status: "idle" }] } }));
+  await goToSong(page);
+  await openCard(page);
+  await page.getByTestId("sing-all-sing-it").click();
+  await expect(card(page)).toContainText("Packing the zip");
+  await page.getByTestId("my-songs").click();
+  await expect(page.getByTestId("song-job")).toHaveText("Sing All · In progress");
+  await expect(page.getByTestId("song-row").getByRole("button", { name: "Delete" })).toBeDisabled();
+});
+
 test("a job that ends while the tab is in the background chimes once and marks the title", async ({ page }) => {
   // A stand-in for Web Audio counts the chime's notes; the page is marked hidden by hand.
   await page.addInitScript(() => {

@@ -22,8 +22,8 @@ this:
   handwritten note.
 - **The chat** shows a card in the style of the Sing All card: the song title and composer, what will be fixed, the
   price, and a **Fix It** button.
-- **On Fix It**, the score is converted and checked, in about 10 minutes. The user may close the app; an email
-  follows.
+- **On Fix It**, the score is converted and checked, in about 10 minutes. The user may close the app. If they
+  leave it open in a background tab, it chimes when the repair ends, as for Sing All (§5.3).
 - **When it is done**, the score panel shows the new score, as if a MusicXML file had been uploaded. The chat asks
   whether to Sing All, or which part and verse to sing first.
 - **If the budget runs out first,** the studio goes back to choosing pages, as a new round. The score panel shows the
@@ -41,7 +41,7 @@ this:
 | 3 | Ticks or unticks pages | The table (pages, bars, circled bars, time, total) and the button price update | Ticks change |
 | 4 | Clicks a page | – | `PageViewer` opens inside the panel: the page at full width, with red circles. Hover or tap a circle for its handwritten note. ‹ › move between pages; Esc or ✕ closes. At 980 px wide or less, the viewer bar has its own **Fix It · N cr** |
 | 5 | Edits the title (optional) | The title field in the card | – |
-| 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} circled bars. About {m} min left. You can close SightSinger; I'll email you when it's ready." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
+| 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} circled bars. About {m} min left. You can close this page. Your score will be here when you come back." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
 | 7 | Waits, or leaves and comes back | – | – |
 | 8 | – | The card shows "✓ Fixed · {N} cr". (If the budget ran out first, the studio goes back to step 2 as the next round, §2.1.) Below it, the chat model's message, e.g. "Your score is ready… Shall I Sing All, or which part and verse would you like first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
 
@@ -64,8 +64,7 @@ progress until the job ends. Then:
 | **Partly fixed:** the agent listed changes and its file opens | this round's quote | **unchanged** (Alan, 2026-12-19); the score so far can be downloaded | the next round, showing the agent's file |
 | **Nothing fixed:** no changes listed, or the file doesn't open | none | unchanged | the next round, showing the same pages as before |
 
-The score is committed only when a round finishes. Each round that fixes something is charged. Email: "Your score is
-partly fixed" or "Your score isn't fixed yet", with the link to the Song and the 7-day limit.
+The score is committed only when a round finishes. Each round that fixes something is charged.
 
 **What round 2 changes** (and every round after it):
 
@@ -229,7 +228,7 @@ PDF to score
 each circled bar. A bar counts once on each staff.     # from round 2: "15 credits, plus 1 for every 3 bars to fix
                                                        # or spots to check."
 You have 120 cr · 74 left after      [ Fix It · 46 cr ]
-I'll email you when it's done. If you stop it, unused credits come back.      Cancel
+If you stop it, unused credits come back.                                    Cancel
 ```
 
 - **The reason section** (from round 2) comes from `import.lastRound` (§6.2). Its lines are UI copy; the chat
@@ -304,9 +303,23 @@ I'll email you when it's done. If you stop it, unused credits come back.      Ca
   of it (`repair.liveScore`, §6.1) is shown here, all its pages, under "Your score so far · Work in progress ·
   updated 2 min ago". It is for looking only. It is engraved with the PDF's line breaks, but its pages may break
   elsewhere. One that can't be loaded leaves the last one up. Before there is one: the ticked pages, small, with a
-  scan line animation (CSS only). With reduced motion, the scan line is replaced by a still progress bar.
-- **The agent's notes** are in the chat card while it works: the latest one large, the 3 before it small, under it.
-  They are the agent's own words (`repair.notes`). They never enter the chat history, and go when the repair ends.
+  scan line animation (CSS only). The scan line runs over the score so far too (Alan, 2026-12-29). With reduced
+  motion, the scan line is replaced by a still progress bar.
+- **The agent's notes** are in the chat card while it works (Alan, 2026-12-29): the latest one, with a dropdown button.
+  Opened, it shows every earlier note in a box four lines high with a scroll bar: in the order they came, each with its
+  time into the repair (m:ss), the newest at the bottom. The box follows the newest note, unless the user has scrolled
+  up. They are the agent's own words (`repair.notes`). They never enter the chat history, and go when the repair ends.
+- **The chime** (Alan, 2026-12-29): there is no email. When a repair that this tab saw running ends, however it ends,
+  the tab plays Sing All's chime once, unless its Song is in sight. In a background tab the title is also marked with
+  "●" until the user comes back (`noticeInBackground`).
+- **From another Song** (Alan, 2026-12-29: in progress, done or failed is enough; no progress bar, no stage): a button at
+  the top of the page says "PDF to score · In progress", then "Done" or "Failed", and opens the import's Song. My songs
+  says the same under the Song's title, and "Sing All · …" for a Sing All (`ui/src/jobMarks.ts`).
+  - **Failed** covers a crash and a round that ran out of budget, also one that fixed something: the card explains it.
+    For a Sing All it is only `failed`; `partial` says Done, and its card lists what is missing.
+  - A repair the user stopped or cancelled says nothing.
+  - Done and Failed stay until the Song is opened or deleted. The browser remembers the jobs it saw running
+    (`localStorage`, per user), so they outlive a reload. Another browser shows them once the Song is opened there.
 
 ### 5.4 Circles and their notes
 
@@ -488,7 +501,7 @@ export type PdfRepair = {
   etaSeconds: number | null;
   startedAt: string;
   stopRequested: boolean;
-  notes: { at: string; text: string }[];             // the agent's own lines on what it is doing: the latest 10
+  notes: { at: string; text: string }[];             // the agent's own lines on what it is doing, in order
   liveScore: { version: number; at: string } | null; // the last version it checked, as a PDF
 };
 
@@ -560,7 +573,7 @@ export type PdfImportQuote = {
 | Each round is charged when it fixes something, though the score is committed only when a round finishes (backend D4). Stopping charges nothing for that round. | say "If you stop it, unused credits come back" |
 | A terminal record never changes again. `followUp` is set in the same write that makes the status `done` or `failed`, or that starts the next round (`null` if the chat model failed) | stop polling at the first reply that isn't `repairing` |
 | One `choosing` or `repairing` import per Song, and one `repairing` per user | show one card per Song |
-| A choosing import expires 24 h after it is created in round 1, and 7 days after the last round ended later | show `expiresAt` nowhere; just handle `expired` (the round's email gives the 7 days) |
+| A choosing import expires 24 h after it is created in round 1, and 7 days after the last round ended later | show `expiresAt` nowhere; just handle `expired` |
 
 ### 6.4 Codes and their copy
 
@@ -646,7 +659,7 @@ No file names and no titles are logged.
 - the viewer opens, the circles sit on their bars and staves, one ellipse per system, the note opens with
   Fermata's `why`;
 - zooming the viewer from 50% to 300%: the page's width changes and it is drawn sharp; its bars and circles don't move;
-- while it works: the agent's notes in the card, and each new checked version in the panel;
+- while it works: the agent's latest note in the card, the earlier ones in its dropdown, and each new checked version in the panel;
 - Fix It at 980 px and at 640 px;
 - Top up;
 - Cancel;
@@ -672,7 +685,7 @@ No file names and no titles are logged.
 |---|---|---|
 | U1 | `PdfImportCard`, `PdfImportPanel`, `PagePicker`, `PageViewer`, the note wording, drawing the pages; reloading the Song in place and the shared polling helper; the §6.2 types and the API client; e2e tests on a mocked API | this spec |
 | U2 | Wire to dev: the availability check, create, quote, repair with the fake repair, stop, cancel, the workspace restore | backend B1 |
-| U3 | Real repair on dev: progress, the `followUp`, the email link opening the Song; rounds: the reason section, the score so far's pages, the agent's notes, Download and the Cancel reminder | backend B2 |
+| U3 | Real repair on dev: progress, the `followUp`, the chime; rounds: the reason section, the score so far's pages, the agent's notes, Download and the Cancel reminder | backend B2 |
 | U4 | Launch behind the flag; the copy into the message catalog | backend B3 |
 
 The prototype code under `ui/src/prototype/pdfImport/` is a reference, not production code. Rebuild the components

@@ -72,6 +72,11 @@ const ago = (at: string) => {
 /** The agent's last checked version, or before there is one, the chosen pages it works from. */
 function Working({ controls }: { controls: PdfImportControls }) {
   const { views, ticked, drawing, active, live } = controls;
+  // The line moves down the pages with the progress, so it needs no timer of its own.
+  const scan = (page: number, pages: number) => {
+    const at = (active?.repair?.fraction ?? 0) * pages;
+    return <div className="pdf-scan" style={{ animationDelay: `${-((at + page) % 1) * 4}s` }} />;
+  };
   if (live) {
     return (
       <div className="pdf-working" data-testid="pdf-live-score">
@@ -79,21 +84,20 @@ function Working({ controls }: { controls: PdfImportControls }) {
         {live.pdf.pages.map((size, i) => (
           <div key={i} className="pdf-working-page">
             <PdfPage doc={live.pdf.doc} page={i + 1} size={size} alt={`Your score so far, page ${i + 1}`} />
+            {scan(i, live.pdf.pages.length)}
           </div>
         ))}
       </div>
     );
   }
   const chosen = views.filter((_, i) => ticked[i]);
-  // The line moves down the pages with the progress, so it needs no timer of its own.
-  const at = (active?.repair?.fraction ?? 0) * chosen.length;
   return (
     <div className="pdf-working">
       <p className="pdf-small">Your pages, while the AI works. Your score so far will show here once the first fixes are in.</p>
       {chosen.map((view, i) => (
         <div key={view.sheet} className="pdf-working-page">
           <PageArt view={view} drawing={drawing} alt={`Page ${view.sheet + 1}`} />
-          <div className="pdf-scan" style={{ animationDelay: `${-((at + i) % 1) * 4}s` }} />
+          {scan(i, chosen.length)}
         </div>
       ))}
     </div>

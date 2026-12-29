@@ -119,6 +119,8 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     pages: pageMap(),
     liveReads: [] as string[],
     soFarReads: 0,
+    songs: [] as Json[],
+    newSession: SONG,
     hold: null as Promise<void> | null,
     entry(action: string, round: number) {
       backend.history.push({
@@ -159,8 +161,9 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     if (at === "/readyz") return json({ ready: true, status: "ready" });
     if (at === "/maintenance/status") return json({ enabled: false, allowed: true });
     if (at === "/api/voicebanks") return json({ voicebanks: [{ id: "voice-a", name: "Voice A" }] });
-    if (at === "/songs") return json({ songs: [] });
-    if (at === "/sessions" && method === "POST") return json({ session_id: SONG });
+    if (at === "/songs") return json({ songs: backend.songs });
+    if (at === `/songs/${SONG}` && method === "DELETE") return json({ deleted: true });
+    if (at === "/sessions" && method === "POST") return json({ session_id: backend.newSession });
     if (at === "/sing-all/active") return json({ job: null });
     if (at === "/pdf-imports/availability") return json({ enabled: true, maxBytes: 20 * 1024 * 1024, maxPages: 40 });
     if (at.endsWith("/pdf-imports") && method === "POST") {
@@ -559,35 +562,193 @@ test("while it works, the agent's notes are in the card and its last checked sco
   // Nothing yet: the chosen pages of the PDF, and no notes.
   await expect(panel(page)).toContainText("Your score so far will show here once the first fixes are in.");
   await expect(panel(page).locator(".pdf-working-page")).toHaveCount(2);
+  await expect(panel(page).locator(".pdf-scan")).toHaveCount(2);
   const notes = card(page).getByTestId("pdf-notes");
   await expect(notes).toHaveCount(0);
 
+  const at = (seconds: number) => new Date(Date.parse(backend.record!.repair!.startedAt) + seconds * 1000).toISOString();
   const works = (said: number, version: number | null) => {
     backend.record = { ...backend.record, repair: { ...backend.record!.repair,
-      notes: Array.from({ length: said }, (_, i) => ({ at: `2026-12-23T10:06:0${i}Z`, text: `Note ${i + 1}.` })),
+      notes: Array.from({ length: said }, (_, i) => ({ at: at(i * 10), text: `Note ${i + 1}.` })),
       liveScore: version && { version, at: new Date(Date.now() - 125_000 + version).toISOString() } } };
   };
-  works(6, 1);
-  await expect(notes.locator("p")).toHaveText(["Note 6.", "Note 5.", "Note 4.", "Note 3."]);
+  works(1, null);
+  await expect(notes).toHaveText("Note 1.");
+  await expect(notes.getByRole("button")).toHaveCount(0);
+  works(12, 1);
+  await expect(notes).toHaveText("Note 12.");
+  // Opened: every earlier note in order, four lines of them in sight, the newest at the bottom.
+  const more = notes.getByRole("button", { name: "Earlier progress notes" });
+  await more.click();
+  const log = notes.getByRole("list", { name: "Earlier notes" });
+  await expect(log.getByRole("listitem")).toHaveCount(11);
+  await expect(log).toBeInViewport({ ratio: 1 });
+  await expect(log.getByRole("listitem").nth(6)).toHaveText("1:00Note 7.");
+  const seen = () => log.evaluate((box) => {
+    const { top, bottom } = box.getBoundingClientRect();
+    return [...box.children].filter((li) => li.getBoundingClientRect().top >= top - 1 && li.getBoundingClientRect().bottom <= bottom + 1)
+      .map((li) => li.querySelector("span")!.textContent);
+  });
+  expect(await seen()).toEqual(["Note 8.", "Note 9.", "Note 10.", "Note 11."]);
   const live = panel(page).getByTestId("pdf-live-score");
   await expect(live).toContainText("Your score so far Work in progress · updated 2 min ago");
   await expect(live.locator("canvas")).toHaveCount(1);
   // One that can't be loaded leaves the last one up; the next one replaces it.
-  works(7, 2);
-  await expect(notes.locator("p").first()).toHaveText("Note 7.");
+  works(13, 2);
+  await expect.poll(seen).toEqual(["Note 9.", "Note 10.", "Note 11.", "Note 12."]);
+  // Scrolled up, it stays where the user is reading.
+  await log.evaluate((box) => { box.scrollTop = 0; });
   await expect.poll(() => backend.liveReads).toEqual(["1", "2"]);
   await expect(live.locator(".pdf-working-page")).toHaveCount(1);
-  works(7, 3);
+  await expect(live.locator(".pdf-working-page .pdf-scan")).toHaveCount(1); // the scan line goes on over it
+  works(14, 3);
   await expect(live.locator(".pdf-working-page")).toHaveCount(3);
+  await expect(notes.locator("p")).toHaveText("Note 14.");
+  expect(await seen()).toEqual(["Note 1.", "Note 2.", "Note 3.", "Note 4."]);
+  await more.click();
+  await expect(log).toHaveCount(0);
   await page.reload();
   await expect(live.locator(".pdf-working-page")).toHaveCount(3);
-  await expect(notes.locator("p").first()).toHaveText("Note 7.");
+  await expect(notes).toHaveText("Note 14.");
 
   await card(page).getByRole("button", { name: "Stop" }).click();
   await card(page).getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
   await expect(chat(page)).toContainText("Stopped. Nothing was charged.");
   await expect(panel(page)).toHaveCount(0);
   await expect(notes).toHaveCount(0);
+});
+
+/** Count the chime's first note (an audio library starts others). */
+async function countChimes(page: Page) {
+  await page.addInitScript(() => {
+    const counter = window as unknown as { chimes: number };
+    counter.chimes = 0;
+    const play = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (...when) {
+      if (this.frequency.value === 880) counter.chimes += 1;
+      return play.apply(this, when);
+    };
+  });
+  return () => page.evaluate(() => (window as unknown as { chimes: number }).chimes);
+}
+
+const jobRow = { id: SONG, title: "Test Hymn", last_active_at: "2026-01-01T00:00:00Z", created_at: "2026-01-01T00:00:00Z",
+  track_count: 0, status: "idle", shared: false };
+
+test("from another Song, a repair's state is at the top and in My songs, and it chimes when it ends", async ({ page }) => {
+  const chimes = await countChimes(page);
+  const backend = await start(page, "marks");
+  backend.songs = [jobRow];
+  const pill = page.getByTestId("pdf-pill");
+  const job = page.getByTestId("song-job");
+  const mySongs = async (text: string | null) => {
+    await page.getByTestId("my-songs").click();
+    await expect(page.getByTestId("song-row")).toHaveCount(1);
+    if (text === null) await expect(job).toHaveCount(0);
+    else await expect(job).toHaveText(text);
+  };
+  const close = () => page.getByRole("button", { name: "Close My songs" }).click();
+  await addPdf(page);
+  await fixIt(page).click();
+  await expect(card(page)).toContainText("Fixing your score");
+  await expect(pill).toHaveCount(0); // its own Song shows the card
+
+  backend.newSession = "song-other";
+  await page.getByTestId("new-song").click();
+  await expect(pill).toHaveText("PDF to score · In progress");
+  await page.reload();
+  await expect(pill).toHaveText("PDF to score · In progress");
+  await mySongs("PDF to score · In progress");
+  await page.mouse.click(10, 400); // the page has been used, so it may play sound
+  await page.getByTestId("my-songs").click();
+  backend.finish();
+  await expect(job).toHaveText("PDF to score · Done"); // while the list is open
+  await expect.poll(chimes).toBe(1);
+  await close();
+  await expect(pill).toHaveText("PDF to score · Done");
+  await page.reload();
+  await pill.click();
+  await expect(chat(page)).toContainText("Your score is ready.");
+  await expect(pill).toHaveCount(0);
+  await mySongs(null);
+});
+
+test("a repair that ran out says Failed from another Song, until its Song is deleted", async ({ page }) => {
+  const backend = await start(page, "marks-failed");
+  backend.songs = [jobRow];
+  await addPdf(page);
+  await fixIt(page).click();
+  await expect(card(page)).toContainText("Fixing your score");
+  backend.newSession = "song-other";
+  await page.getByTestId("new-song").click();
+  const pill = page.getByTestId("pdf-pill");
+  await expect(pill).toHaveText("PDF to score · In progress");
+  backend.record = backend.choosing({ round: 2, repair: backend.record!.repair,
+    lastRound: { round: 1, fixed: false, reason: "budget", charged: 0, chargedSoFar: 0, itemsLeft: 3 } });
+  await expect(pill).toHaveText("PDF to score · Failed");
+  await page.getByTestId("my-songs").click();
+  await expect(page.getByTestId("song-job")).toHaveText("PDF to score · Failed");
+  await page.getByTestId("song-row").getByRole("button", { name: "Delete" }).click();
+  await page.getByTestId("song-row").getByRole("button", { name: "Delete" }).click();
+  await expect(pill).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByTestId("my-songs")).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(pill).toHaveCount(0);
+});
+
+test("a repair that ends while the tab is in the background chimes once, also from another Song", async ({ page }) => {
+  const chimes = await countChimes(page);
+  // The page is marked hidden by hand.
+  const setHidden = (hidden: boolean) => page.evaluate((value) => {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+  const backend = await start(page, "chime");
+  const startRepair = async () => {
+    await addPdf(page);
+    await fixIt(page).click();
+    await expect(card(page)).toContainText("You can close this page. Your score will be here when you come back.");
+  };
+
+  // Its Song on screen.
+  await startRepair();
+  let title = await page.title();
+  await setHidden(true);
+  backend.finish();
+  await expect(chat(page)).toContainText("Fixed · 57 cr");
+  await expect.poll(() => page.title()).toBe(`● ${title}`);
+  await expect.poll(chimes).toBe(1);
+  await setHidden(false);
+  await expect.poll(() => page.title()).toBe(title);
+
+  // Another Song on screen: it chimes, and the Song on screen stays as it is.
+  await page.getByTestId("new-song").click();
+  await expect(page.getByText("Drop a PDF or MusicXML file here to begin.")).toBeVisible();
+  backend.record = null;
+  backend.history.length = 0;
+  backend.scored = false;
+  await startRepair();
+  await page.getByTestId("new-song").click();
+  await expect(page.getByText("Drop a PDF or MusicXML file here to begin.")).toBeVisible();
+  title = await page.title();
+  await setHidden(true);
+  backend.finish();
+  await expect.poll(() => page.title()).toBe(`● ${title}`);
+  await expect.poll(chimes).toBe(2);
+  await setHidden(false);
+  await expect(page.getByText("Drop a PDF or MusicXML file here to begin.")).toBeVisible();
+
+  // In sight, there is no chime.
+  backend.record = null;
+  backend.history.length = 0;
+  backend.scored = false;
+  await startRepair();
+  backend.finish();
+  await expect(chat(page)).toContainText("Fixed · 57 cr");
+  await page.waitForTimeout(500);
+  expect(await chimes()).toBe(2);
+  expect(await page.title()).not.toContain("●");
 });
 
 test("Stop asks first; nothing is charged and the studio is empty again", async ({ page }) => {

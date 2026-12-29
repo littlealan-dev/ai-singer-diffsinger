@@ -488,7 +488,9 @@ def test_the_agent_is_told_what_its_picture_cannot_show(scripted, caplog):
 
 def test_the_user_sees_the_notes_and_each_new_checked_version(scripted):
     same = "input/score_by_fermata.musicxml"
+    many = [f"Bar {n} is right." for n in range(1, 11)]
     steps = [
+        *[("run", {"note": note, "command": "true"}) for note in many],
         ("engrave_check", {"note": "Checking the first reading.", "score_path": same}),
         run_step(PART),
         CHECK,
@@ -506,7 +508,7 @@ def test_the_user_sees_the_notes_and_each_new_checked_version(scripted):
         assert live["status"] == "repairing" and time.monotonic() < deadline
         time.sleep(0.05)
     assert [n["text"] for n in live["repair"]["notes"]] == [
-        "Checking the first reading.", "Running sed '1,/<", "Checking my score.", "Bar 2 was wrong.",
+        *many, "Checking the first reading.", "Running sed '1,/<", "Checking my score.", "Bar 2 was wrong.",
         "Running sed 's/<s", "Checking my score.",
     ]
     first, second = (client.get(f"{path}/live-score/{n}.pdf") for n in (1, 2))

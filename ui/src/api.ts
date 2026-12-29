@@ -1786,7 +1786,7 @@ export type PdfRepair = {
   etaSeconds: number | null;
   startedAt: string;
   stopRequested: boolean;
-  notes?: { at: string; text: string }[];             // the agent's own lines on what it is doing: the latest 10
+  notes?: { at: string; text: string }[];             // the agent's own lines on what it is doing, in order
   liveScore?: { version: number; at: string } | null; // the last version it checked, as a PDF
 };
 

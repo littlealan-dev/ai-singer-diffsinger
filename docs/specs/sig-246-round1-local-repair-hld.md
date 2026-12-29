@@ -164,7 +164,7 @@ The agent runs code that the model writes, on input from an unknown PDF.
 ## 8. Not in this slice
 
 - Carrying on in round 2 and later: resuming the agent, and the lower price.
-- The card coming back after a crash (the repair ends as failed), and the email.
+- The card coming back after a crash (the repair ends as failed).
 - The Cloud Run Job, the cloud sandbox and everything in production.
 
 Choosing only some bars came later: see the [selected pages spec](sig-246-selected-pages-spec.md). Fix It is refused

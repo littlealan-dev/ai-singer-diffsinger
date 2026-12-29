@@ -53,7 +53,7 @@ In:
 - `POST` a PDF into a Song; the Fermata read; the questions for the UI; a quote for any set of bars.
 - Fix It: the credit reservation, the repair job, the agent, the sandbox, the validation, the commit to the Song,
   settlement or release, Stop, Cancel, expiry, and the restore on reload.
-- A chat message written by the chat model when the job ends, and an email.
+- A chat message written by the chat model when the job ends. No email (D7).
 - The **full-detail parsed score** (`FullScore`, §12): built here and used by this feature. Moving the existing
   code onto it is a later story.
 - Telemetry, the daily report section, the flag and the allowlist.
@@ -83,7 +83,7 @@ Out (separate stories):
    │                  │                                                                     │    (our image, no egress, no creds)
    │                  ├─ validator P0/P1/P2 (C6), runs here, never in the sandbox           │
    │                  ├─ settle or release credits (C7); commit the score; FullScore (C8)   │
-   │                  └─ chat message (chat model, main key) + Brevo email (C8)             │
+   │                  └─ chat message (chat model, main key) (C8)                           │
    └──polls GET /pdf-imports/{id} ◄── Firestore progress, heartbeat                         │
 ```
 
@@ -107,7 +107,7 @@ Three rules shape it:
 | C5 | **Sandbox**: an interface plus the Agent Platform implementation, and the in-image runner | client in C3; runner in the sandbox | `src/backend/pdf_import/sandbox.py`, `docker/pdf-import-sandbox/{Dockerfile,runner.py}`, `scripts/setup_pdf_import_sandbox.py` |
 | C6 | **Validator**: P0, P1 and P2 against the PDF | inside C3 (the `check` tool and the submit gate) | `src/backend/pdf_import/validate/` (ported from the harness, §9) |
 | C7 | **Credits**: a fixed reservation, settlement and release | C2 reserves; C3 settles or releases | uses `credits.py` (§10) |
-| C8 | **Finish**: commit to the Song, `FullScore`, chat message, email | inside C3 | `commit_score_file` (shared with upload), `src/backend/pdf_import/finish.py` |
+| C8 | **Finish**: commit to the Song, `FullScore`, chat message | inside C3 | `commit_score_file` (shared with upload), `src/backend/pdf_import/finish.py` |
 | C9 | **FullScore**: the lossless parsed score | anywhere MusicXML is read | `src/musicxml/full_score.py` (§12) |
 
 ### C1. Fermata reader service (`fermata-reader`)
@@ -652,13 +652,13 @@ submit(path, changes, doubts, remaining):
 
 ### 8.8 Finish (C8)
 
-| Outcome | Score | Credits | Status | Chat message (written by the chat model) | Email |
-|---|---|---|---|---|---|
-| passed: a submit passed P0, and its `remaining` is empty | commit | settle this round's quote | `done` | from the result payload: bars, parts, changes, doubts | "Your score is ready" |
-| **ran out, partly fixed:** the run ended any other way (budget, wall cap, the agent stopped without a passing submit, or a passing submit still listed `remaining`); the last submit listed `changes`; the candidate passes P0 | **none:** the Song's score doesn't change (Alan, 2026-12-19); the candidate becomes the score so far | settle this round's quote | `choosing`, round + 1 (§8.10) | from the round payload | "Your score is partly fixed" |
-| **ran out, nothing fixed:** as above, but no `changes` were listed, the candidate fails P0, or there is no candidate | none; the score so far doesn't change | release | `choosing`, round + 1 (§8.10) | from the round payload, `charged: 0` | "Your score isn't fixed yet" |
-| stopped | none | release this round's | round 1: `stopped`; later: `choosing`, the same round | none (the user did it) | none |
-| the job crashed and its retry crashed too, or it didn't start | none | release (the reservation TTL is the backstop) | `choosing`, the same round, with `error` set (`job_failed` or `job_start_failed`), in every round (Alan, 2026-12-23, UI spec D-U5) | from the failure payload: the error code, that nothing was charged, and that Fix It on the card tries again. The chat model explains it and suggests what to do | "We couldn't finish" |
+| Outcome | Score | Credits | Status | Chat message (written by the chat model) |
+|---|---|---|---|---|
+| passed: a submit passed P0, and its `remaining` is empty | commit | settle this round's quote | `done` | from the result payload: bars, parts, changes, doubts |
+| **ran out, partly fixed:** the run ended any other way (budget, wall cap, the agent stopped without a passing submit, or a passing submit still listed `remaining`); the last submit listed `changes`; the candidate passes P0 | **none:** the Song's score doesn't change (Alan, 2026-12-19); the candidate becomes the score so far | settle this round's quote | `choosing`, round + 1 (§8.10) | from the round payload |
+| **ran out, nothing fixed:** as above, but no `changes` were listed, the candidate fails P0, or there is no candidate | none; the score so far doesn't change | release | `choosing`, round + 1 (§8.10) | from the round payload, `charged: 0` |
+| stopped | none | release this round's | round 1: `stopped`; later: `choosing`, the same round | none (the user did it) |
+| the job crashed and its retry crashed too, or it didn't start | none | release (the reservation TTL is the backstop) | `choosing`, the same round, with `error` set (`job_failed` or `job_start_failed`), in every round (Alan, 2026-12-23, UI spec D-U5) | from the failure payload: the error code, that nothing was charged, and that Fix It on the card tries again. The chat model explains it and suggests what to do |
 
 - **When the budget runs out** (D4, decided by Alan on 2026-12-19), the import goes back to page choosing as the
   next round. The user sees the same screen, the same card with a reason section, and the same Fix It
@@ -702,10 +702,9 @@ submit(path, changes, doubts, remaining):
   3. asks whether to Sing All, or which part and verse to sing first.
 - **Order of the final writes:** commit (on success) → the chat model's message (30 s timeout, one retry) → **one**
   write that sets the terminal status (or the next round's `choosing` state), `result` or `error`, and `followUp`
-(`null` if the model failed) → the email.
+(`null` if the model failed).
   So the UI's first terminal poll already holds the message (UI spec §6.3).
-- **The email** goes through Brevo, English only, reusing `sing_all_mail.py`'s sending code. The link opens the
-  Song.
+- **No email** (Alan, 2026-12-29). An open tab chimes instead (UI spec §5.3).
 
 - **While an import is open, the Song has no score** (Alan, 2026-12-23, UI spec D-U3). After Replace, the old score stays
   stored until the commit, but a chat turn gets no score summary and no score tools, only a note that a PDF import is
@@ -719,7 +718,7 @@ submit(path, changes, doubts, remaining):
 - **Expiry:** a choosing import older than 24 h is marked `expired` and its files are deleted. This happens lazily
   on `GET`, and in the daily cleanup that already sweeps old jobs.
 - **Later rounds** expire 7 days after the last round ended, the same way, with the saved agent and the score so
-  far. The round's email says so.
+  far.
 - **Stuck jobs:** a repairing import whose `heartbeatAt` is more than 10 min old, and whose execution is no longer
   running, is handled as a crash (§8.8), with the credits released. This is checked lazily on `GET` and by the
   existing reservation-expiry job (whose 3 h TTL is the backstop).
@@ -1204,7 +1203,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 |---|---|---|
 | **B0. Before the build** (part done in phase 0) | The validator items in §9; check the template warm-pool cost and the GFS credits on the billing report; freeze prompt v2.5 and the wall cap from measured p95; measure long scores with no circles (8–12 pages) and a long PDF with a small part chosen (D17), and refit §11's cost fit on the current prompt; test resuming a saved agent and measure its size (§8.10) | each item has its result; §11's values hold, or Alan has agreed new ones |
 | **B1. Read and quote** | C1 `fermata-reader` service (code, image, deploy script) and its client; C2 endpoints, store, quote, cancel, expiry; FullScore v1 (§12.2–12.3, draft facts only); the shared `commit_score_file`; `PDF_IMPORT_REPAIR_MODE=fake` with the job's finish path | the UI can be built against dev with a fake repair |
-| **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); rounds: the endings when a round runs out or crashes (B1 ends a round-1 crash as `failed`; change it to `choosing`), no score for the chat model while an import is open (§8.8), saving and resuming the agent, the score so far, the next round's circles (§8.8, §8.10); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message, email); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
+| **B2. Repair** | C3 job (image, deploy scripts, `cloud_run_jobs.start_job_execution`); rounds: the endings when a round runs out or crashes (B1 ends a round-1 crash as `failed`; change it to `choosing`), no score for the chat model while an import is open (§8.8), saving and resuming the agent, the score so far, the next round's circles (§8.8, §8.10); C4 agent; C5 sandbox client, sandbox image and setup script; C6 validator port; C7 settle and release; C8 finish (commit, `full_score.json`, chat message); stop and stuck-job handling | an end-to-end Fix It on dev passes the 10-score benchmark at ≥ 99% (Alan's go-ahead needed for the LLM runs) |
 | **B3. Launch** | telemetry and the daily report section; prod template and job; allowlist testing; then the flag on | Alan's launch call |
 
 ## 17. Decisions for Alan
@@ -1217,7 +1216,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D4 | The budget runs out before the agent finishes | **Decided (Alan, 2026-12-19):** the import goes back to page choosing as the next round: the same screen with the score so far and the agent's items left circled, the same card with a reason section, the same Fix It, which resumes the same agent (§8.8, §8.10). If the last submit listed `changes` and its file opens, this round's quote is charged; else nothing is. Nothing is committed to the Song until a round finishes; the user can download the score so far. This replaces "charged only for a checked score". |
 | D5 | Wording of the circle notes | **Fermata's own explanation (`why`), word for word** (UI spec §5.4; Alan, 2026-12-25). Before, the UI worded them from `kind`, which was too broad and could misstate the problem. The check's problems had their own wording, by `category`, until they stopped being circled on 2026-12-29 (D15). |
 | D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
-| D7 | Email when the job ends | **Yes**, through Brevo, like Sing All. The UI promises it ("I'll email you when it's done"). |
+| D7 | Email when the job ends | **No** (Alan, 2026-12-29). The browser tab chimes, like Sing All (UI spec §5.3). Before, it was to be sent through Brevo. |
 | D8 | Keep the source PDF after `done`? | **Keep it 30 days, not shown in the UI**, for support and a future re-check, then delete it. It is deleted with the Song before that. |
 | D9 | Allow non-adjacent pages (e.g. 2, 3, 5)? | **Yes.** The quote gets one bar range per run of ticked pages, and the chosen bars are read as one score, in order. |
 | D10 | FullScore scope | **Build it in B1**, used for the card's facts and the result, and stored. Moving `parse_score` and synthesis onto it is its own story (§12.4). |
