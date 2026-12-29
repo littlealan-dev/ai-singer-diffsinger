@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from pydantic import BaseModel
@@ -94,26 +95,41 @@ def bar_places(score: FullScore, found: list[Place]) -> list[int]:
     return out
 
 
-def doubtful_staves(found: list[Place], names: dict[str, Staff], page: int, spot: list[Box]) -> list[Staff]:
-    """The staves the reader's boxes are on."""
+def _shared(a: Box, b: Box) -> float:
+    return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
-    def shared(a: Box, b: Box) -> float:
-        return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
-    boxes = [box for place in found if place.page == page for box in place.boxes]
+def occurrence(candidates: list[int], printed: dict[int, Place], page: int, spot: list[Box]) -> int | None:
+    """Measure labels can restart, even on one page. Never guess between equally plausible bars."""
+    here = [i for i in candidates if printed[i].page == page]
+    if len(here) <= 1:
+        return here[0] if here else None
+    overlaps = {
+        i: sum(_shared(area, box.bbox) for area in spot for box in printed[i].boxes)
+        for i in here
+    }
+    best = max(overlaps.values())
+    matches = [i for i in here if overlaps[i] == best]
+    return matches[0] if len(matches) == 1 else None
+
+
+def doubtful_staves(line: list[Place], names: dict[str, Staff], spot: list[Box]) -> list[Staff]:
+    """The staves the reader's boxes are on, limited to the identified system."""
+    boxes = [box for place in line for box in place.boxes]
     staves = {}
     for area in spot:
-        box = max(boxes, key=lambda b: shared(area, b.bbox), default=None)
-        if box and shared(area, box.bbox) and box.staff in names:
+        box = max(boxes, key=lambda b: _shared(area, b.bbox), default=None)
+        if box and _shared(area, box.bbox) and box.staff in names:
             staff = names[box.staff]
             staves[staff.partId, staff.staff] = staff
     return list(staves.values())
 
 
-def printed_staves(score: FullScore, found: list[Place], names: dict[str, Staff]) -> dict[int, set]:
-    """The (part, staff) pairs the PDF shows in each of the draft's bars, from 1."""
-    shown = [{(names[b.staff].partId, names[b.staff].staff) for b in p.boxes if b.staff in names} for p in found]
-    return {bar: shown[place] for bar, place in enumerate(bar_places(score, found), 1)}
+def mapped_boxes(place: Place, names: dict[str, Staff]) -> Iterator[tuple[StaffBar, Staff]]:
+    """Only a box the picker can draw can incur a circle charge."""
+    for box in place.boxes:
+        if box.staff in names:
+            yield box, names[box.staff]
 
 
 def staff_bars(score: FullScore, review: FermataReview) -> list[int]:
@@ -136,10 +152,7 @@ def page_map(score: FullScore, review: FermataReview) -> dict:
     for i, place in enumerate(found):
         for k, bar in enumerate(bars[i]):
             cells = []
-            for box in place.boxes:
-                staff = names.get(box.staff)
-                if staff is None:
-                    continue
+            for box, staff in mapped_boxes(place, names):
                 left, top, right, bottom = box.bbox
                 width = (right - left) / len(bars[i])  # a long rest's bars share its width
                 cells.append(

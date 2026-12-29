@@ -15,7 +15,7 @@ from src.musicxml.full_score import FullScore
 
 from .budget import expected_seconds
 from .fermata import FermataReview
-from .places import Staff, doubtful_staves, places, printed_staves, score_staves, staff_names
+from .places import Staff, bar_places, doubtful_staves, mapped_boxes, occurrence, places, score_staves, staff_names
 
 
 class ImportErrorCode(Exception):
@@ -55,58 +55,78 @@ class PdfImportQuote(BaseModel):
     expiresAt: str
 
 
+def _visible_runs(bars, doubtful, visible):
+    """A question pairs every bar with every listed staff. Split at gaps and changes of staff."""
+    wanted = {(s.partId, s.staff) for s in doubtful}
+    runs = []
+    run = []
+    for i in sorted(set(bars)):
+        rows = wanted & visible[i]
+        if not rows:
+            continue
+        if not run or i != run[-1] + 1 or rows != runs[-1][0]:
+            run = []
+            runs.append((rows, run))
+        run.append(i)
+    return runs
+
+
 def reading_questions(score: FullScore, review: FermataReview) -> list[dict]:
     """The reader's own doubts: the bars it couldn't read, and those it read but isn't sure of."""
-    indexes = defaultdict(list)
-    for m in score.measures:
-        indexes[m["number"]].append(m["index"])
-    staves = score_staves(score)
     found = places(review)
     names = staff_names(score, found)
+    staves = score_staves(score)
+    printed = {i: found[k] for i, k in enumerate(bar_places(score, found), 1)}
+    labels = {m["index"]: m["number"] for m in score.measures}
+    indexes = defaultdict(list)
     lines = defaultdict(list)
-    for place in found:
-        lines[place.line].append(place.number)
-    line_bars = {(p.page, p.number): lines[p.line] for p in found}
+    visible = {}
+    for i, place in printed.items():
+        indexes[labels[i]].append(i)
+        lines[place.line].append(i)
+        visible[i] = {(s.partId, s.staff) for _, s in mapped_boxes(place, names)}
 
     questions = []
     for q in review.questions:
-        labels = q.bars or [q.bar]
+        page = q.page + 1  # questions use zero-based pages
+        anchor = occurrence(indexes[q.bar], printed, page, q.spot)
+        if anchor is None:
+            continue
         doubtful = [names[s] for s in q.staves if s in names]
-        if q.kind == "part":  # `staves` lists the voices it may be; the spot is the staff that is printed
-            labels = line_bars.get((q.page + 1, q.bar), labels)
-            doubtful = doubtful_staves(found, names, q.page + 1, q.spot)
-        bars = sorted({i for n in labels for i in indexes[n]})
-        if not bars:
-            continue  # there is no bar to circle
-        questions.append(
-            PdfQuestion(
-                id=q.id,
+        if q.kind == "part":
+            # The voices in q.staves are alternatives. The spot identifies the printed row of this system.
+            bars = lines[printed[anchor].line]
+            if q.spot:
+                doubtful = doubtful_staves([printed[i] for i in bars], names, q.spot)
+            elif doubtful:
+                # A part question without a spot applies to the printed system as a whole.
+                doubtful = staves
+        else:
+            bars = []
+            for label in q.bars or [q.bar]:
+                # Follow an explicit run from its resolved start, including across a page turn.
+                if label == q.bar and not bars:
+                    i = anchor
+                elif bars and labels.get(bars[-1] + 1) == label:
+                    i = bars[-1] + 1
+                else:
+                    i = occurrence(indexes[label], printed, page, q.spot)
+                if i is not None:
+                    bars.append(i)
+
+        groups = _visible_runs(bars, doubtful, visible)
+        for rows, group in groups:
+            question = PdfQuestion(
+                id=q.id if len(groups) == 1 else f"{q.id}:{group[0]}",
                 kind=q.kind,
-                bar=labels[0],
-                bars=labels,
-                barIndexes=bars,
-                staves=doubtful or staves,
+                bar=labels[group[0]],
+                bars=[labels[i] for i in group],
+                barIndexes=group,
+                staves=[s for s in staves if (s.partId, s.staff) in rows],
                 why=q.why or None,
             )
-        )
-    return _dump(_on_paper(questions, printed_staves(score, found, names)))
-
-
-def _on_paper(questions, printed):
-    """Circle only what the PDF shows: a line may leave out staves that are silent there."""
-    kept = []
-    for q in questions:
-        if q.staves and q.barIndexes and any(printed.get(i) for i in q.barIndexes):
-            shown = set().union(*(printed.get(i, set()) for i in q.barIndexes))
-            q.staves = [s for s in q.staves if (s.partId, s.staff) in shown]
-            if not q.staves:
-                continue
-        kept.append(q)
-    return kept
-
-
-def _dump(questions):
-    return [q.model_dump(exclude_none=True) | {"bar": q.bar} for q in questions]
+            questions.append(question.model_dump(exclude_none=True))
+    return questions
 
 
 def _chosen(ranges, count):

@@ -1,10 +1,11 @@
 """Where the draft's bars are on the PDF's pages, and which staves a doubt is about."""
 
 import json
+from datetime import datetime, timezone
 
 from src.backend.pdf_import.fermata import FermataReview
 from src.backend.pdf_import.places import page_map, staff_bars
-from src.backend.pdf_import.quote import reading_questions
+from src.backend.pdf_import.quote import make_quote, reading_questions
 from src.musicxml.full_score import FullScore
 
 PARTS = [("P1", "Soprano", "S"), ("P2", "Alto", "A"), ("P3", "Piano", "Pno.")]
@@ -32,7 +33,7 @@ def review(*pages, questions=()):
                 dict(page=i, width_pt=600, height_pt=800, systems=1, bars=bars) for i, bars in enumerate(pages, 1)
             ],
             questions=[
-                dict(id="q", ask="", why="", choices=[], **q) for q in questions
+                dict(id=f"q{i}", ask="", why="", choices=[], **q) for i, q in enumerate(questions)
             ],
             stats=dict(ms=1, systems=1, bars=1, notes=1, syllables=1),
         )
@@ -87,3 +88,68 @@ def test_a_staff_in_doubt_is_the_only_one_circled():
     assert circled([[55, 401, 140, 419]]) == ([3, 4], [("Alto", 1)])
     # Without a place on the page, every staff the line shows.
     assert circled([]) == ([3, 4], [("Alto", 1), ("Piano", 1), ("Piano", 2)])
+
+
+def priced(draft, read, ranges):
+    """A quoted staff-bar must have a box the page picker can draw."""
+    questions = reading_questions(draft, read)
+    staves = [(p["id"], k) for p in draft.parts for k in range(1, p["staves"] + 1)]
+    order = {staff: i for i, staff in enumerate(staves, 1)}
+    visible = {
+        (bar["bar"], cell["staff"])
+        for page in page_map(draft, read)["pages"] for bar in page["bars"] for cell in bar["staves"]
+    }
+    for q in questions:
+        assert q["barIndexes"] and q["staves"]
+        for i in q["barIndexes"]:
+            for staff in q["staves"]:
+                assert (i, order[staff["partId"], staff["staff"]]) in visible
+    record = dict(id="i", uid="u", status="choosing", round=1, questions=questions,
+                  barCount=len(draft.measures), staffBars=staff_bars(draft, read))
+    return make_quote(record, {"barRanges": ranges}, "q", 100, datetime.now(timezone.utc))
+
+
+def test_a_question_only_counts_the_staves_printed_at_each_bar():
+    draft = score("1", "2")
+    q = dict(kind="ink", bar="1", bars=["1", "2"], staves=["Soprano"], page=0, spot=[])
+    read = review(line(100, "1", FULL), line(100, "2", FULL[1:]), questions=[q])
+    assert priced(draft, read, [[2, 2]])["credits"] == 21
+    assert priced(draft, read, [[1, 2]])["circledBars"] == 1
+    # Two reasons on the same cell still have separate notes and a single charge.
+    read.questions.append(read.questions[0].model_copy(update=dict(id="other", kind="other", staves=FULL[:2])))
+    items = reading_questions(draft, read)
+    assert len({item["id"] for item in items}) == len(items)
+    assert {item["kind"] for item in items if 1 in item["barIndexes"]} == {"ink", "other"}
+    assert priced(draft, read, [[1, 2]])["circledBars"] == 3
+    assert priced(draft, read, [[2, 2]])["circledBars"] == 1
+
+
+def test_an_unknown_staff_does_not_charge_every_other_staff():
+    q = dict(kind="ink", bar="1", bars=["1"], staves=["V"], page=0, spot=[[55, 101, 140, 119]])
+    for labels in (["V", "P.1", "P.2"], ["V", "Piano", "Piano.2"]):
+        read = review(line(100, "1", labels), questions=[q, dict(q, kind="part"), dict(q, kind="part", spot=[])])
+        result = priced(score("1"), read, [[1, 1]])
+        assert (result["bars"], result["circledBars"], result["credits"]) == (3, 0, 21)
+
+
+def test_restarted_numbering_does_not_charge_another_page():
+    draft = score("1", "2", "1", "2")
+    q = dict(kind="ink", bar="1", bars=["1"], staves=["Soprano"], page=0, spot=[])
+    read = review(line(100, "12", FULL), line(100, "12", FULL), questions=[q])
+    assert priced(draft, read, [[3, 4]])["credits"] == 21
+    assert priced(draft, read, [[1, 1], [3, 3]])["circledBars"] == 1
+    read.questions[0].page = 1
+    assert reading_questions(draft, read)[0]["barIndexes"] == [3]
+
+
+def test_restarted_numbering_on_the_same_page_uses_the_spot_and_its_system():
+    draft = score("1", "2", "1", "2")
+    q = dict(kind="ink", bar="1", bars=["1"], staves=["Alto"], page=0, spot=[[55, 441, 140, 459]])
+    read = review(line(100, "12", FULL) + line(400, "12", FULL), questions=[q])
+    assert reading_questions(draft, read)[0]["barIndexes"] == [3]
+    read.questions[0].bars = ["1", "2"]
+    assert reading_questions(draft, read)[0]["barIndexes"] == [3, 4]
+    read.questions[0].kind = "part"
+    assert reading_questions(draft, read)[0]["barIndexes"] == [3, 4]
+    read.questions[0].spot = []
+    assert priced(draft, read, [[1, 4]])["circledBars"] == 0

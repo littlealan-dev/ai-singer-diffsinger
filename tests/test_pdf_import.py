@@ -347,7 +347,16 @@ def _quote(client, record):
     response = client.post(path + "/quote", json={"barRanges": [[1, 2]]})
     assert response.status_code == 200, response.text
     q = response.json()
-    assert q["bars"] == 4  # two bars on two staves
+    # The selected bars can print different staves, even on the same page.
+    pages = client.get(path + "/pages").json()["pages"]
+    printed = {
+        (bar["bar"], cell["staff"])
+        for page in pages
+        for bar in page["bars"] if bar["bar"] in (1, 2)
+        for cell in bar["staves"]
+    }
+    assert q["bars"] == len(printed)
+    assert q["circledBars"] <= len(printed)
     return path, {"quoteId": q["quoteId"], "credits": q["credits"], "title": "Example"}
 
 
@@ -369,13 +378,15 @@ def reading(service, monkeypatch):
     from src.backend.pdf_import import api
 
     review = _review()
+    # Two printed staves, with the part question on the lower one only.
+    review.questions[0].spot = [review.pages[0].bars[1].bbox]
     notes = """<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration>
             <type>whole</type><lyric><text>day</text></lyric></note>"""
     measures = "".join(f'<measure number="{i}">{notes}</measure>' for i in range(1, 4))
     review.musicxml = f"""<score-partwise version="4.0"><part-list>
         <score-part id="P1"><part-name>Voice</part-name></score-part></part-list>
         <part id="P1"><measure number="0"><attributes><divisions>1</divisions>
-        <time><beats>4</beats><beat-type>4</beat-type></time></attributes>{notes}</measure>
+        <time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>{notes}</measure>
         {measures}</part></score-partwise>"""
     monkeypatch.setattr(api, "_inspect", lambda *_: (1, "other", None))
     monkeypatch.setattr(api.fermata, "read", lambda _: review)
