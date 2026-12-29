@@ -252,6 +252,17 @@ def build_prompt_bundle(
         voicebank_details_text = json.dumps(
             voicebank_details, indent=2, sort_keys=True, ensure_ascii=False
         )
+    if not compact_context and any(v.get("engine") == "chimera_soulx" for v in voicebank_details or []):
+        from src.chimera.composite import public_catalog
+        voicebank_details_text += "\nengine_capabilities=" + json.dumps(
+            {"chimera_soulx": public_catalog()}, ensure_ascii=False, separators=(",", ":"))
+        voicebank_details_text += (
+            "\nFor chimera_soulx use chimera.controls only. Apply each singer's defaults then "
+            "language_overrides for the score language. Use only writable fields within the "
+            "singer's limits. Keep written pitch unless asked to fit. Preserve singer identity. "
+            "Propose only changed values, show the quote's before and after values and "
+            "replay only the public arguments on confirmation. DiffSinger style fields only apply to DiffSinger."
+        )
     if not compact_context and any(v.get("engine") == "chimera" for v in voicebank_details or []):
         from src.chimera.catalog import CATALOG
         voicebank_details_text += "\nengine_capabilities=" + json.dumps({"chimera": CATALOG}, ensure_ascii=False)

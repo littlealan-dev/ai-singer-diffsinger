@@ -130,6 +130,26 @@ function vocalizeGermanFinalR(syls, api, body) {
   }
 }
 
+// After a "ch" the tongue tip comes up from far back: CHIMERA's gum-ridge [t] strikes the
+// palate on the way and sticks there, a hard release that sounds like "tsch" ("Nacht",
+// "Tochter"). Its dental [t̪] closes at the teeth, as German singers do.
+function dentalTAfterGermanCh(syls) {
+  let prev;
+  const assimilate = (c) => {
+    const out = c.ipa === "t" && (prev === "x" || prev === "ç") ? { ...c, ipa: "t̪" } : c;
+    prev = c.ipa;
+    return out;
+  };
+  for (const s of syls) {
+    if (!s.melisma) {
+      s.onset = s.onset.map(assimilate);
+      prev = undefined; // the vowel
+      s.coda = s.coda.map(assimilate);
+    }
+    if (s.phraseEnd) prev = undefined;
+  }
+}
+
 function g2pGerman(word, pieceStarts) {
   const w = word;
   const out = [];
@@ -1044,7 +1064,7 @@ const ah = () => ({ text: "ah", onset: [], nucleus: { ipa: "a", stress: 1 }, cod
  * @param api   the wasm singer (createSinger)
  * @returns { syls: Syllable[] (one per note), words: {measure, text, ipa}[], warnings: string[] }
  */
-export function lyricsToSyllables(notes, lang, api, body) {
+export function lyricsToSyllables(notes, lang, api, body, combined = false) {
   const warnings = [];
   const syls = new Array(notes.length).fill(null);
   const report = [];
@@ -1180,7 +1200,10 @@ export function lyricsToSyllables(notes, lang, api, body) {
     syls[i] ??= ah();
     syls[i].phraseEnd = !notes[i + 1] || notes[i + 1].t > t + dur + 0.001 || breathAfter.has(i);
   });
-  if (lang === "de") vocalizeGermanFinalR(syls, api, body);
+  if (lang === "de") {
+    vocalizeGermanFinalR(syls, api, body);
+    if (combined) dentalTAfterGermanCh(syls);
+  }
   const cons = (x) => x.ipa + (x.aspirated ? "ʰ" : "");
   const ipaOf = (s) => (s.melisma ? "~" : [...s.onset.map(cons), s.nucleus.ipa + (s.nucleus.nasalized ? "\u0303" : ""), ...s.coda.map(cons)].join(""));
   const wordIpa = report.map(({ measure, text, ws }) => ({ measure, text, ipa: ws.map(ipaOf).join(".") }));

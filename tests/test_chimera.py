@@ -37,7 +37,7 @@ def singer(monkeypatch):
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("CHIMERA_ENABLED", "true")
     monkeypatch.setenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", "60")
-    monkeypatch.delenv("VOICEBANK_MANIFEST_PATH", raising=False)
+    monkeypatch.setenv("VOICEBANK_MANIFEST_PATH", str(Path(__file__).parent/"fixtures/chimera_pilot.json"))
     return get_manifest_voicebank_metadata(SINGER)
 
 
@@ -343,7 +343,7 @@ def test_reference_audio(case, frames, template, shift, sha, singer):
 @built
 def test_mixed_routes(singer, monkeypatch, tmp_path):
     path = tmp_path / "singers.json"
-    data = json.loads(Path("env/voicebank_manifest.dev.json").read_text())
+    data = json.loads(Path("tests/fixtures/chimera_pilot.json").read_text())
     row = next(v for v in data["voicebanks"] if v["id"] == SINGER)
     row.update(
         languages=["es"], language_details={"es": {"label": "Spanish", "aliases": []}}
@@ -654,6 +654,8 @@ def test_stored_score_reaches_the_worker(singer, monkeypatch):
         "sessionId": "s",
         "userId": "u",
         "dispatchRoute": "chimera",
+        "engine": "chimera",
+        "chimeraPlan": request["_chimera"],
         "synthesisSpecJson": json.dumps(spec),
     }
     asyncio.run(o.run_dispatched_synthesis_job("job", job, attempt=1, worker_id="w"))

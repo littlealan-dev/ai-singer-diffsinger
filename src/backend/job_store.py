@@ -298,7 +298,7 @@ class JobStore:
             if not snapshot.exists:
                 return DispatchedJobClaim("missing", {})
             data = snapshot.to_dict() or {}
-            if synthesis_role is None and data.get("engine") == "chimera":
+            if synthesis_role is None and data.get("engine") in ("chimera","chimera_soulx"):
                 return DispatchedJobClaim("wrong_route", data)
             if synthesis_role is not None:
                 cpu = synthesis_role == "chimera"
@@ -307,8 +307,14 @@ class JobStore:
                     plan = spec.get("arguments", {}).get("_chimera")
                 except (TypeError, ValueError, AttributeError):
                     return DispatchedJobClaim("wrong_route", data)
-                if (cpu != bool(plan) or (cpu and not isinstance(plan, dict))
-                        or (cpu and (plan != data.get("chimeraPlan")
+                engine = data.get("engine","diffsinger")
+                combined = engine == "chimera_soulx"
+                if (engine not in ("diffsinger","chimera","chimera_soulx")
+                        or (combined and data.get("dispatchRoute") != (synthesis_role or "standard"))
+                        or (cpu or combined) != isinstance(plan, dict)
+                        or (plan is not None and (not isinstance(plan,dict) or plan.get("engine") != engine
+                                     or plan != data.get("chimeraPlan")
+                                     or not plan.get("pricingDigest")
                                      or plan.get("pricingDigest") != data.get("pricingDigest")))
                         or data.get("jobKind") != "synthesis"
                         or cpu != (data.get("dispatchRoute") == "chimera")

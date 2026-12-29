@@ -91,7 +91,7 @@ class _JobReservationGuard:
     def read(self, transaction: Any) -> str | None:
         for item in self._job["items"]:
             if choir.is_native(item) and not item.get("carried"):
-                if not choir.enabled(sing_all=True) or item["unitSeconds"] != choir.unit():
+                if not choir.enabled(sing_all=True, engine=item["engine"]) or item["unitSeconds"] != choir.unit(item["engine"]):
                     return "quote_changed"
         if self._job_ref.get(transaction=transaction).exists:
             return "sing_all_already_running"

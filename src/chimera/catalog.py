@@ -104,8 +104,13 @@ def digest(data):
     ).hexdigest()
 
 
-def unit():
-    value = os.getenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", "")
+def unit(engine="chimera"):
+    key = (
+        "CHIMERA_SOULX_VOCAL_CREDIT_DURATION_SECONDS"
+        if engine == "chimera_soulx"
+        else "CHIMERA_VOCAL_CREDIT_DURATION_SECONDS"
+    )
+    value = os.getenv(key, "")
     if not value.isascii() or not value.isdecimal() or len(value) > 9 or int(value) < 1:
         raise ValueError("CHIMERA vocal rate unavailable")
     return int(value)
@@ -132,7 +137,19 @@ def _compatible(wasm, modified_ns):
         return False
 
 
-def enabled(*, sing_all=False):
+def enabled(*, sing_all=False, engine="chimera"):
+    if engine == "chimera_soulx":
+        if os.getenv("CHIMERA_SOULX_ENABLED", "").lower() != "true":
+            return False
+        if sing_all and (
+            os.getenv("CHIMERA_SOULX_SING_ALL_ENABLED", "").lower() != "true"
+            or os.getenv("SING_ALL_SINGING_TRANSPORT", "dispatch") != "dispatch"
+        ):
+            return False
+        try:
+            return bool(unit(engine))
+        except ValueError:
+            return False
     # Phases 0 and 1 are strictly internal. Production admission belongs to Phase 2.
     if os.getenv("APP_ENV", "").lower() not in {"local", "dev", "test", "development"}:
         return False
@@ -150,6 +167,11 @@ def enabled(*, sing_all=False):
 
 
 def schema(singers=None):
+    if any(p.get("engine") == "chimera_soulx" for p in singers or []):
+        from . import composite
+
+        return composite.schema(singers[0] if len(singers) == 1 else None)
+
     def obj(props):
         return {"type": "object", "properties": props, "additionalProperties": False}
 
@@ -200,11 +222,22 @@ def _number(v, a, b):
 def validate(data, spec):
     if spec["type"] == "object":
         fields = spec["properties"]
-        if not isinstance(data, dict) or data.keys() - fields.keys():
+        if (
+            not isinstance(data, dict)
+            or data.keys() - fields.keys()
+            or set(spec.get("required", ())) - data.keys()
+        ):
             raise ValueError("Unsupported CHIMERA controls")
         return {k: validate(v, fields[k]) for k, v in data.items()}
+    if "enum" in spec and data not in spec["enum"]:
+        raise ValueError("Unsupported control value")
+    if spec["type"] == "integer" and type(data) is int:
+        _number(data, spec["minimum"], spec["maximum"])
+        return data
     if spec["type"] == "number":
-        return _number(data, spec["minimum"], spec["maximum"])
+        return _number(
+            data, spec.get("minimum", -math.inf), spec.get("maximum", math.inf)
+        )
     if spec["type"] == "boolean" and type(data) is bool:
         return data
     if (

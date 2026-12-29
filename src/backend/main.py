@@ -1543,7 +1543,7 @@ def create_app() -> FastAPI:
                                      instrumental_required=instrumental_required)
         try:
             binding = choir.refresh_retry(original, items)
-            if binding and not request.app.state.orchestrator._chimera_dispatcher:
+            if binding and any(i.get("engine")=="chimera" for i in items) and not request.app.state.orchestrator._chimera_dispatcher:
                 raise ValueError("Unavailable CPU route")
         except ValueError as exc:
             raise HTTPException(status_code=409, detail={"code": "quote_changed"}) from exc
@@ -1654,6 +1654,11 @@ def create_app() -> FastAPI:
             return {"blocked": "no_voice_for_language", "language": language,
                     "supported": supported}
         mode = "solfege" if solfege_only else str(choices.get("mode") or "lyrics")
+        if mode != "lyrics":
+            voicebanks = [b for b in voicebanks if b.get("engine") != "chimera_soulx"]
+            if language not in supported_singing_languages(voicebanks):
+                return {"blocked":"no_voice_for_language","language":language,
+                        "supported":supported_singing_languages(voicebanks)}
         if mode not in {"lyrics", "solfege", "both"}:
             raise HTTPException(status_code=422, detail={"code": "invalid_mode"})
         repeats_available = summary.get("repeat_expansion_available") is not False
@@ -1726,7 +1731,12 @@ def create_app() -> FastAPI:
         style: dict[str, Any] = {"note": note, "controls": {}, "changes": {}}
         style_blocked = False
         if note:
-            banks_by_id = {bank["id"]: bank for bank in voicebanks}
+            from src.chimera.composite import effective
+            banks_by_id = {
+                bank["id"]: {**effective(bank,language),"selected_language":language}
+                if bank.get("engine")=="chimera_soulx" and language in bank["languages"] else bank
+                for bank in voicebanks
+            }
             prior_style = await asyncio.to_thread(read_style, db, session_id)
             async def call_style(question: dict[str, Any], *,
                                  response_schema: dict[str, Any], style: bool) -> str:
@@ -1828,6 +1838,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail={"code": "quote_changed"})
         orchestrator: Orchestrator = request.app.state.orchestrator
         voicebanks = choir.voices(await orchestrator._get_voicebank_details())
+        if choices["mode"] != "lyrics":
+            voicebanks = [b for b in voicebanks if b.get("engine") != "chimera_soulx"]
         settings: Settings = request.app.state.settings
         try:
             score = await request.app.state.sessions.score_with_snapshot_musicxml(session_id, snapshot)
@@ -1948,8 +1960,8 @@ def create_app() -> FastAPI:
                 singer = next((v for v in get_enabled_manifest_voicebanks() if v["id"] == voicebank), None)
                 if not singer:
                     raise ValueError("Unavailable singer")
-                if singer.get("engine") == "chimera":
-                    unit_args["vocal_pricing_unit_seconds"] = unit()
+                if singer.get("engine") in ("chimera","chimera_soulx"):
+                    unit_args["vocal_pricing_unit_seconds"] = unit(singer["engine"])
             estimate = estimate_synthesis_credits(
                 **unit_args,
                 vocal_duration_seconds=duration_seconds,

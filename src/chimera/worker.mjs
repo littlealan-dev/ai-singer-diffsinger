@@ -29,7 +29,7 @@ async function main() {
     return { ...api.call("version"), articulators: api.call("articulators"), node: process.version };
   }
   const { projection, controls, limit } = JSON.parse(readFileSync(0, "utf8"));
-  const { body, vibrato, articHold, articOffsets, ...source } = controls;
+  const { body, vibrato, articHold, articOffsets, bodyShape, vowelRounding, dsp, soulx, ...source } = controls;
   const { notes, language } = projection;
   if (language === "en") {
     const dict = gunzipSync(readFileSync(new URL("./cmudict.txt.gz", import.meta.url)));
@@ -37,10 +37,10 @@ async function main() {
       throw Error("Could not load the English pronunciation dictionary");
     }
   }
-  const { syls, warnings } = lyricsToSyllables(notes, language, api, body);
+  const { syls, warnings } = lyricsToSyllables(notes, language, api, body, Boolean(soulx));
   if (warnings.length) throw Error(warnings.slice(0, 3).join(" / "));
   const song = {
-    sampleRate: 48000, language, body, vibrato, source, articHold, articOffsets, tail: 0.6,
+    sampleRate: 48000, language, body, bodyShape, combinedSinger: Boolean(soulx), vowelRounding: vowelRounding?.amount, vibrato, source, articHold, articOffsets, tail: 0.6,
     notes: notes.map(({ t, dur, midi }, i) => {
       const syl = syls[i];
       if (!syl || !syl.nucleus) throw Error("Missing lyric nucleus");
@@ -59,6 +59,7 @@ async function main() {
     appendFileSync(output, Buffer.from(block.buffer));
     i+=block.length;
   }
+  if (soulx) writeFileSync(output + ".segments", JSON.stringify(plan.segments), {flag:"wx"});
   return { render_frames: plan.samples };
 }
 if (import.meta.main) {

@@ -88,3 +88,6 @@ scripts/reporting/
 
 # Git
 .git/
+
+# Staged privately for the GPU worker builds only.
+baked_soulx/

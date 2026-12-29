@@ -14366,7 +14366,8 @@ def test_without_premium_routing_jobs_skip_the_allowlist(client, monkeypatch):
 def test_gpu_render_slots_let_one_render_per_gpu_process_run_at_once(client, monkeypatch):
     _, app = client
     orchestrator = app.state.orchestrator
-    monkeypatch.setattr(orchestrator, "_gpu_render_slots", asyncio.Semaphore(2))
+    from src.soulx.runtime import RenderPool
+    monkeypatch.setattr(orchestrator, "_gpu_render_slots", RenderPool(2))
     running = 0
     peak = 0
 

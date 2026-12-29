@@ -7,20 +7,28 @@ from .engine import bind_price
 
 
 def voices(banks):
-    return [v for v in banks if v.get("engine") != "chimera" or enabled(sing_all=True)]
+    return [
+        v
+        for v in banks
+        if v.get("engine") not in ("chimera", "chimera_soulx")
+        or enabled(sing_all=True, engine=v["engine"])
+    ]
 
 
 def is_native(item):
-    return item.get("type") == "take" and item.get("engine") == "chimera"
+    return item.get("type") == "take" and item.get("engine") in (
+        "chimera",
+        "chimera_soulx",
+    )
 
 
 def _price(item, plan):
     secs = item["estimatedSeconds"]
-    price = max(1, credits_for_duration(secs, unit()))
+    price = max(1, credits_for_duration(secs, unit(plan["engine"])))
     frozen = bind_price(plan, secs, price, item_id=item["itemId"])
     item.update(
-        engine="chimera",
-        unitSeconds=unit(),
+        engine=plan["engine"],
+        unitSeconds=unit(plan["engine"]),
         creditsReserved=price,
         pricingVersion=frozen["pricingVersion"],
         pricingDigest=frozen["pricingDigest"],
@@ -39,7 +47,9 @@ async def bind_items(
     sid,
     language,
 ):
-    native = {b["id"]: b for b in banks if b.get("engine") == "chimera"}
+    native = {
+        b["id"]: b for b in banks if b.get("engine") in ("chimera", "chimera_soulx")
+    }
     if not native:
         return
     selected = {
@@ -74,6 +84,7 @@ async def bind_items(
 def refresh_retry(original, items):
     from src.api.voicebank_cache import get_manifest_voicebank_metadata
 
+    from . import composite
     from .engine import revision
 
     requested = [i for i in items if is_native(i) and not i.get("carried")]
@@ -83,10 +94,15 @@ def refresh_retry(original, items):
         plan = item["chimeraPlan"]
         profile = get_manifest_voicebank_metadata(plan["singer"])
         if (
-            not enabled(sing_all=True)
+            not enabled(sing_all=True, engine=plan["engine"])
             or not profile.get("enabled")
             or digest(profile) != plan["profile"]
-            or revision() != plan["revision"]
+            or (
+                composite.revision()
+                if plan["engine"] == composite.ENGINE
+                else revision()
+            )
+            != plan["revision"]
         ):
             raise ValueError("CHIMERA singer has changed")
         _price(item, plan)

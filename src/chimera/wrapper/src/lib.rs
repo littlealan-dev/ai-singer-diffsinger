@@ -33,6 +33,9 @@ use std::collections::BTreeMap;
 mod final_t;
 mod nasal_gr;
 mod english_fv;
+mod english_th;
+mod english_vowels;
+mod nasal_h;
 
 const BLOCK: usize = 128;
 /// a phrase is scheduled this long before its first gesture is due (s)
@@ -58,6 +61,10 @@ struct EventIn {
 struct SongIn {
     #[serde(default)]
     language: String,
+    #[serde(default)]
+    combined_singer: bool,
+    #[serde(default)]
+    vowel_rounding: Option<f64>,
     #[serde(default = "default_fs")]
     sample_rate: f64,
     #[serde(default)]
@@ -229,9 +236,12 @@ fn prepare(st: &mut State, req: &Value) -> Res {
     // automation and explicit velum controls from other wrapper callers.
     let adapt_t = song.language == "en" && song.gestures.is_empty()
         && !song.artic_hold.contains_key("velum") && !song.artic_offsets.contains_key("velum");
-    // Leave manual articulation and custom anatomy entirely in the caller's hands.
+    // Leave explicit articulation in the caller's hands. The combined bass
+    // uses calibrated throat and lip offsets alongside pronunciation corrections.
     let adapt_english = adapt_t && song.artic_offsets.is_empty()
         && song.artic_hold.is_empty() && song.body_shape.is_empty();
+    let adapt_combined = adapt_t && song.combined_singer && song.artic_hold.is_empty()
+        && song.artic_offsets.keys().all(|k| matches!(k.as_str(), "larynx" | "lipProt"));
     let mut matched = vec![false; offsets.len()];
     let mut count = 0usize;
     let mut earliest = f64::INFINITY;
@@ -259,8 +269,10 @@ fn prepare(st: &mut State, req: &Value) -> Res {
                 if is_vowel(&s.ipa, body) {
                     continue;
                 }
-                all_ipa.push_str(&s.ipa);
-                all_ipa.push(' ');
+                if phoneme(&s.ipa, body).is_none() {
+                    all_ipa.push_str(&s.ipa);
+                    all_ipa.push(' ');
+                }
             }
         }
         let plan = plan_song(&notes, &SongOptions { body, bpm: 60.0, t0: g[0].t, vibrato: song.vibrato });
@@ -279,15 +291,42 @@ fn prepare(st: &mut State, req: &Value) -> Res {
             }
         }
         gestures.iter_mut().for_each(&shift);
+        if song.combined_singer && song.language == "de" && song.gestures.is_empty() {
+            nasal_h::adapt(g, &plan.segments, &mut gestures);
+        }
         if adapt_t {
             final_t::adapt(g, &plan.segments, &mut gestures, &mut voice, style);
             if gestures.len() + 1 > 16_384 {
                 return Err("phrase exceeds gesture capacity".into());
             }
         }
-        if adapt_english {
+        if adapt_english || adapt_combined {
             nasal_gr::adapt(&plan.segments, &mut gestures, body);
+            if song.combined_singer {
+                english_th::adapt(&mut gestures, body);
+                english_vowels::adapt(&plan.segments, &mut gestures, body);
+            }
             frication.plan(&plan.segments, &mut gestures, body, end);
+        }
+        if let Some(amount) = song.vowel_rounding.filter(|a| *a > 0.0) {
+            // Round spread vowels only. Preserve timing, jaw and tongue.
+            let width = artic_key("lipWidth")?;
+            let proj = artic_key("lipProt")?;
+            for seg in plan.segments.iter().filter(|s| s.kind == "vowel") {
+                let Some(v) = chimera::phonetics::planner::vowel_artic(&seg.ipa, body) else { continue };
+                let Some(w) = v.get(width).filter(|w| *w >= 0.45) else { continue };
+                let dur = seg.t1 - seg.t0;
+                let edge = (dur * 0.25).min(0.084);
+                let mut targets = Targets::default();
+                for (key, val) in [(width, w * 0.21), (proj, (v.get(proj).unwrap_or(0.) + 0.87).min(1.35))] {
+                    let value = val + offsets.iter().find(|(k,_)| *k == key).map_or(0., |(_,d)| *d);
+                    if clamp_artic(key, value) != value { return Err("rounding exceeds articulation range".into()); }
+                    targets.set(ControlKey::Artic(key), value);
+                }
+                gestures.push(Gesture::new(seg.t0+edge, seg.t1-edge, edge, edge,
+                    amount*(dur/0.36).min(1.), targets).label("round"));
+            }
+            if gestures.len() + 1 > 16_384 { return Err("phrase exceeds gesture capacity".into()); }
         }
         count += gestures.len();
         if count > 200_000 { return Err("gesture budget exceeded".into()); }

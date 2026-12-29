@@ -1,20 +1,24 @@
 {
-  "version": 1,
-  "generated_at": "2026-05-12T00:00:00Z",
+  "version": 2,
+  "generated_at": "2026-12-29T01:38:31Z",
   "voicebanks": [
     {
-      "id": "chimera_female_rehearsal",
-      "name": "CHIMERA Rehearsal · Female",
-      "engine": "chimera",
+      "id": "chimera_soulx_soprano",
+      "name": "CHIMERA + SoulX · Soprano",
+      "engine": "chimera_soulx",
       "enabled": true,
       "profile_gender": "female",
       "supported_gender_presentations": [
         "female"
       ],
+      "supported_voice_types": [
+        "soprano"
+      ],
+      "fit_template": "soprano",
+      "supported_range": "C4 - A5",
       "languages": [
-        "de",
-        "la",
-        "en"
+        "en",
+        "de"
       ],
       "language_details": {
         "en": {
@@ -25,12 +29,6 @@
           "label": "German",
           "aliases": [
             "Deutsch"
-          ]
-        },
-        "la": {
-          "label": "Ecclesiastical Latin",
-          "aliases": [
-            "Church Latin"
           ]
         }
       },
@@ -39,24 +37,90 @@
         "female": 1,
         "child": 0
       },
-      "fit_template": "alto",
       "synthesis_control_defaults": {
-        "vibrato": 10
+        "pressure": 9,
+        "tension": 0.55,
+        "breathiness": 0.15,
+        "brightness": 0.25,
+        "fry": 0,
+        "roughness": 0.1,
+        "voiced": true,
+        "vibratoDepth": 0,
+        "vibratoRate": 6,
+        "glide": 0.06,
+        "vibrato": 10,
+        "drift": 5,
+        "articOffsets": {},
+        "articHold": {},
+        "bodyShape": {},
+        "soulx": {
+          "prompt_id": "vocalset-f8-v1",
+          "auto_shift": false,
+          "pitch_shift": 0,
+          "n_steps": 32,
+          "cfg": 1.0,
+          "use_fp16": false,
+          "seed": 42
+        },
+        "vowelRounding": {
+          "amount": 0
+        },
+        "dsp": {
+          "reference_gain": 0.5550071476620217,
+          "resonance": {
+            "reference_strength": 0,
+            "envelope_shift_down_fraction": 0,
+            "low_weight_db": 0
+          },
+          "continuity": {
+            "revision": "round19",
+            "amplitude_loss_gt": 0.25,
+            "operator": "OR",
+            "phase_rotation_degrees_gt": 36
+          }
+        }
+      },
+      "synthesis_control_limits": {},
+      "language_overrides": {
+        "de": {
+          "body": {
+            "female": 1,
+            "child": 0
+          },
+          "synthesis_control_defaults": {
+            "pressure": 6.2,
+            "tension": 0.43,
+            "breathiness": 0.2,
+            "brightness": 0.1,
+            "roughness": 0.05,
+            "vibratoRate": 5.5,
+            "vibrato": 15,
+            "drift": 2.5,
+            "articOffsets": {
+              "larynx": -0.5,
+              "lipProt": 0.1
+            }
+          }
+        }
       }
     },
     {
-      "id": "chimera_male_rehearsal",
-      "name": "CHIMERA Rehearsal · Male",
-      "engine": "chimera",
+      "id": "chimera_soulx_alto",
+      "name": "CHIMERA + SoulX · Alto",
+      "engine": "chimera_soulx",
       "enabled": true,
-      "profile_gender": "male",
+      "profile_gender": "female",
       "supported_gender_presentations": [
-        "male"
+        "female"
       ],
+      "supported_voice_types": [
+        "alto"
+      ],
+      "fit_template": "alto",
+      "supported_range": "G3 - D5",
       "languages": [
-        "de",
-        "la",
-        "en"
+        "en",
+        "de"
       ],
       "language_details": {
         "en": {
@@ -68,11 +132,107 @@
           "aliases": [
             "Deutsch"
           ]
+        }
+      },
+      "voice_colors": [],
+      "body": {
+        "female": 1,
+        "child": 0
+      },
+      "synthesis_control_defaults": {
+        "pressure": 9,
+        "tension": 0.55,
+        "breathiness": 0.15,
+        "brightness": 0.25,
+        "fry": 0,
+        "roughness": 0.1,
+        "voiced": true,
+        "vibratoDepth": 0,
+        "vibratoRate": 6,
+        "glide": 0.06,
+        "vibrato": 10,
+        "drift": 5,
+        "articOffsets": {},
+        "articHold": {},
+        "bodyShape": {},
+        "soulx": {
+          "prompt_id": "vocalset-f8-v1",
+          "auto_shift": false,
+          "pitch_shift": 0,
+          "n_steps": 32,
+          "cfg": 1.0,
+          "use_fp16": false,
+          "seed": 42
         },
-        "la": {
-          "label": "Ecclesiastical Latin",
+        "vowelRounding": {
+          "amount": 0
+        },
+        "dsp": {
+          "reference_gain": 0.4674286622616308,
+          "resonance": {
+            "reference_strength": 0,
+            "envelope_shift_down_fraction": 0,
+            "low_weight_db": 0
+          },
+          "continuity": {
+            "revision": "round19",
+            "amplitude_loss_gt": 0.25,
+            "operator": "OR",
+            "phase_rotation_degrees_gt": 36
+          }
+        }
+      },
+      "synthesis_control_limits": {},
+      "language_overrides": {
+        "de": {
+          "body": {
+            "female": 0.85,
+            "child": 0
+          },
+          "synthesis_control_defaults": {
+            "pressure": 6.2,
+            "tension": 0.43,
+            "breathiness": 0.2,
+            "brightness": 0.1,
+            "roughness": 0.05,
+            "vibratoRate": 5.5,
+            "vibrato": 15,
+            "drift": 2.5,
+            "articOffsets": {
+              "larynx": -0.5,
+              "lipProt": 0.1
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "chimera_soulx_tenor",
+      "name": "CHIMERA + SoulX · Tenor",
+      "engine": "chimera_soulx",
+      "enabled": true,
+      "profile_gender": "male",
+      "supported_gender_presentations": [
+        "male"
+      ],
+      "supported_voice_types": [
+        "tenor"
+      ],
+      "fit_template": "tenor",
+      "supported_range": "C3 - A4",
+      "languages": [
+        "en",
+        "de"
+      ],
+      "language_details": {
+        "en": {
+          "label": "English",
+          "aliases": []
+        },
+        "de": {
+          "label": "German",
           "aliases": [
-            "Church Latin"
+            "Deutsch"
           ]
         }
       },
@@ -81,9 +241,167 @@
         "female": 0,
         "child": 0
       },
-      "fit_template": "bass",
       "synthesis_control_defaults": {
-        "vibrato": 10
+        "pressure": 9,
+        "tension": 0.55,
+        "breathiness": 0.15,
+        "brightness": 0.25,
+        "fry": 0,
+        "roughness": 0.1,
+        "voiced": true,
+        "vibratoDepth": 0,
+        "vibratoRate": 6,
+        "glide": 0.06,
+        "vibrato": 10,
+        "drift": 5,
+        "articOffsets": {},
+        "articHold": {},
+        "bodyShape": {},
+        "soulx": {
+          "prompt_id": "vocalset-m5-v1",
+          "auto_shift": false,
+          "pitch_shift": 0,
+          "n_steps": 32,
+          "cfg": 1.0,
+          "use_fp16": false,
+          "seed": 42
+        },
+        "vowelRounding": {
+          "amount": 0
+        },
+        "dsp": {
+          "reference_gain": 0.5853857567464096,
+          "resonance": {
+            "reference_strength": 0,
+            "envelope_shift_down_fraction": 0,
+            "low_weight_db": 0
+          },
+          "continuity": {
+            "revision": "round19",
+            "amplitude_loss_gt": 0.25,
+            "operator": "OR",
+            "phase_rotation_degrees_gt": 36
+          }
+        }
+      },
+      "synthesis_control_limits": {},
+      "language_overrides": {
+        "de": {
+          "body": {
+            "female": 0,
+            "child": 0
+          },
+          "synthesis_control_defaults": {
+            "pressure": 6.2,
+            "tension": 0.43,
+            "breathiness": 0.2,
+            "brightness": 0.1,
+            "roughness": 0.05,
+            "vibratoRate": 5.5,
+            "vibrato": 15,
+            "drift": 2.5,
+            "articOffsets": {
+              "larynx": -0.5,
+              "lipProt": 0.1
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "chimera_soulx_bass",
+      "name": "CHIMERA + SoulX · Bass",
+      "engine": "chimera_soulx",
+      "enabled": true,
+      "profile_gender": "male",
+      "supported_gender_presentations": [
+        "male"
+      ],
+      "supported_voice_types": [
+        "bass"
+      ],
+      "fit_template": "bass",
+      "supported_range": "E2 - D4",
+      "languages": [
+        "en",
+        "de"
+      ],
+      "language_details": {
+        "en": {
+          "label": "English",
+          "aliases": []
+        },
+        "de": {
+          "label": "German",
+          "aliases": [
+            "Deutsch"
+          ]
+        }
+      },
+      "voice_colors": [],
+      "body": {
+        "female": 0,
+        "child": 0
+      },
+      "synthesis_control_defaults": {
+        "pressure": 6.2,
+        "tension": 0.43,
+        "breathiness": 0.2,
+        "brightness": 0.1,
+        "fry": 0,
+        "roughness": 0.05,
+        "voiced": true,
+        "vibratoDepth": 0,
+        "vibratoRate": 5.5,
+        "glide": 0.06,
+        "vibrato": 15,
+        "drift": 2.5,
+        "articOffsets": {
+          "larynx": -0.5,
+          "lipProt": 0.1
+        },
+        "articHold": {},
+        "bodyShape": {
+          "scale": 1.1,
+          "pharynx": 1.06,
+          "foldLength": 1.2
+        },
+        "soulx": {
+          "prompt_id": "vocalset-m8-v1",
+          "auto_shift": false,
+          "pitch_shift": 0,
+          "n_steps": 32,
+          "cfg": 1.0,
+          "use_fp16": false,
+          "seed": 42
+        },
+        "vowelRounding": {
+          "amount": 1.55
+        },
+        "dsp": {
+          "reference_gain": 0.4314331533406746,
+          "resonance": {
+            "reference_strength": 0.78,
+            "envelope_shift_down_fraction": 0.14,
+            "low_weight_db": 5.0
+          },
+          "continuity": {
+            "revision": "round19",
+            "amplitude_loss_gt": 0.25,
+            "operator": "OR",
+            "phase_rotation_degrees_gt": 36
+          }
+        }
+      },
+      "synthesis_control_limits": {},
+      "language_overrides": {
+        "de": {
+          "body": {
+            "female": 0,
+            "child": 0
+          },
+          "synthesis_control_defaults": {}
+        }
       }
     },
     {
@@ -94,7 +412,22 @@
       "profile_image": "keiro_revenant.webp",
       "selector_image": "keiro_revenant.webp",
       "path_hint": "Keiro_Revenant_v170/configs",
-      "languages": ["ar", "de", "en", "es", "fr", "it", "ja", "ko", "pl", "pt", "ru", "th", "uk", "zh"],
+      "languages": [
+        "ar",
+        "de",
+        "en",
+        "es",
+        "fr",
+        "it",
+        "ja",
+        "ko",
+        "pl",
+        "pt",
+        "ru",
+        "th",
+        "uk",
+        "zh"
+      ],
       "has_duration_model": true,
       "has_pitch_model": true,
       "has_variance_model": true,
@@ -111,16 +444,46 @@
         "embeds/growl"
       ],
       "voice_colors": [
-        {"name": "01: standard", "suffix": "embeds/standard"},
-        {"name": "02: native", "suffix": "embeds/native"},
-        {"name": "03: cold", "suffix": "embeds/cold"},
-        {"name": "04: fragile", "suffix": "embeds/fragile"},
-        {"name": "05: mellow", "suffix": "embeds/mellow"},
-        {"name": "06: aggressive", "suffix": "embeds/aggressive"},
-        {"name": "07: solid", "suffix": "embeds/solid"},
-        {"name": "08: vocal fry", "suffix": "embeds/vf"},
-        {"name": "09: whisper", "suffix": "embeds/whisper"},
-        {"name": "10: growl", "suffix": "embeds/growl"}
+        {
+          "name": "01: standard",
+          "suffix": "embeds/standard"
+        },
+        {
+          "name": "02: native",
+          "suffix": "embeds/native"
+        },
+        {
+          "name": "03: cold",
+          "suffix": "embeds/cold"
+        },
+        {
+          "name": "04: fragile",
+          "suffix": "embeds/fragile"
+        },
+        {
+          "name": "05: mellow",
+          "suffix": "embeds/mellow"
+        },
+        {
+          "name": "06: aggressive",
+          "suffix": "embeds/aggressive"
+        },
+        {
+          "name": "07: solid",
+          "suffix": "embeds/solid"
+        },
+        {
+          "name": "08: vocal fry",
+          "suffix": "embeds/vf"
+        },
+        {
+          "name": "09: whisper",
+          "suffix": "embeds/whisper"
+        },
+        {
+          "name": "10: growl",
+          "suffix": "embeds/growl"
+        }
       ],
       "default_voice_color": "01: standard",
       "pitch_expression": 1.0,
@@ -128,8 +491,12 @@
       "hop_size": 512,
       "use_lang_id": true,
       "profile_gender": "male",
-      "supported_voice_types": ["tenor"],
-      "supported_gender_presentations": ["male"],
+      "supported_voice_types": [
+        "tenor"
+      ],
+      "supported_gender_presentations": [
+        "male"
+      ],
       "selection_priority": 20
     },
     {
@@ -140,14 +507,21 @@
       "profile_image": "printto_magicbeat_indigo.png",
       "selector_image": "printto_magicbeat_headshot.png",
       "path_hint": "PM-31_Commercial_Indigo",
-      "languages": ["en", "es", "ja", "th"],
+      "languages": [
+        "en",
+        "es",
+        "ja",
+        "th"
+      ],
       "phonemizer_dictionaries": {
         "en": "dsdur/dsdict-en.yaml",
         "es": "dsdur/dsdict-es.yaml",
         "ja": "dsdur/dsdict-ja.yaml",
         "th": "dsdur/dsdict-th.yaml"
       },
-      "language_notes": {"es": "Best-effort Spanish approximation using PM-31's shared native phoneme inventory."},
+      "language_notes": {
+        "es": "Best-effort Spanish approximation using PM-31's shared native phoneme inventory."
+      },
       "japanese_dictionary_form": "kana",
       "has_duration_model": true,
       "has_pitch_model": true,
@@ -162,13 +536,34 @@
         "dsmain/embeds/acoustic/V5_Light"
       ],
       "voice_colors": [
-        {"name": "01: Default", "suffix": "dsmain/embeds/acoustic/V5_Default"},
-        {"name": "02: Natural (English Ex)", "suffix": "dsmain/embeds/acoustic/V5_Extra_English"},
-        {"name": "03: Solid", "suffix": "dsmain/embeds/acoustic/V5_Solid"},
-        {"name": "04: Dark (Japanese Ex)", "suffix": "dsmain/embeds/acoustic/V5_Dark"},
-        {"name": "05: Soft", "suffix": "dsmain/embeds/acoustic/V5_Soft"},
-        {"name": "06: Sweet", "suffix": "dsmain/embeds/acoustic/V5_Sweet"},
-        {"name": "07: Light", "suffix": "dsmain/embeds/acoustic/V5_Light"}
+        {
+          "name": "01: Default",
+          "suffix": "dsmain/embeds/acoustic/V5_Default"
+        },
+        {
+          "name": "02: Natural (English Ex)",
+          "suffix": "dsmain/embeds/acoustic/V5_Extra_English"
+        },
+        {
+          "name": "03: Solid",
+          "suffix": "dsmain/embeds/acoustic/V5_Solid"
+        },
+        {
+          "name": "04: Dark (Japanese Ex)",
+          "suffix": "dsmain/embeds/acoustic/V5_Dark"
+        },
+        {
+          "name": "05: Soft",
+          "suffix": "dsmain/embeds/acoustic/V5_Soft"
+        },
+        {
+          "name": "06: Sweet",
+          "suffix": "dsmain/embeds/acoustic/V5_Sweet"
+        },
+        {
+          "name": "07: Light",
+          "suffix": "dsmain/embeds/acoustic/V5_Light"
+        }
       ],
       "default_voice_color": "03: Solid",
       "pitch_expression": 0.75,
@@ -177,9 +572,20 @@
           {
             "id": "pm31_indigo_es_rolled_r",
             "logical_symbol": "@pm31_indigo_es_rr_roll",
-            "collapse_phonemes": ["r", "a", "r", "a", "r"],
-            "expand_phonemes": ["r", "r"],
-            "prefix_frames": [1],
+            "collapse_phonemes": [
+              "r",
+              "a",
+              "r",
+              "a",
+              "r"
+            ],
+            "expand_phonemes": [
+              "r",
+              "r"
+            ],
+            "prefix_frames": [
+              1
+            ],
             "main_onset_frames": 1
           }
         ]
@@ -188,25 +594,123 @@
         "es": [
           {
             "id": "pm31_indigo_es_gw_onset",
-            "prefix_phonemes": ["g", "w"],
+            "prefix_phonemes": [
+              "g",
+              "w"
+            ],
             "preserve_following_syllable_onsets": true,
-            "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
           },
-          {"id": "pm31_indigo_es_kw_onset", "prefix_phonemes": ["k", "w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_indigo_es_bw_onset", "prefix_phonemes": ["b", "w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_indigo_es_pw_onset", "prefix_phonemes": ["p", "w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_indigo_es_by_onset", "prefix_phonemes": ["b", "y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_indigo_es_ty_onset", "prefix_phonemes": ["t", "y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_indigo_es_my_onset", "prefix_phonemes": ["m", "y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_indigo_es_ky_onset", "prefix_phonemes": ["k", "y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
+          {
+            "id": "pm31_indigo_es_kw_onset",
+            "prefix_phonemes": [
+              "k",
+              "w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_indigo_es_bw_onset",
+            "prefix_phonemes": [
+              "b",
+              "w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_indigo_es_pw_onset",
+            "prefix_phonemes": [
+              "p",
+              "w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_indigo_es_by_onset",
+            "prefix_phonemes": [
+              "b",
+              "y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_indigo_es_ty_onset",
+            "prefix_phonemes": [
+              "t",
+              "y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_indigo_es_my_onset",
+            "prefix_phonemes": [
+              "m",
+              "y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_indigo_es_ky_onset",
+            "prefix_phonemes": [
+              "k",
+              "y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
           {
             "id": "pm31_indigo_es_rolled_r_onset",
             "logical_adapter_id": "pm31_indigo_es_rolled_r",
-            "prefix_phonemes": ["r", "r"],
+            "prefix_phonemes": [
+              "r",
+              "r"
+            ],
             "preserve_following_syllable_onsets": true,
             "max_forced_following_onsets": 1,
             "following_syllable_vowel_frame_ratio": 0.5,
-            "onset_timing": {"frame_ratio": 0.06, "min_frames": 1, "max_frames": 3}
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 1,
+              "max_frames": 3
+            }
           }
         ]
       },
@@ -215,8 +719,12 @@
       "use_lang_id": false,
       "profile_gender": "male",
       "supported_range": "C3 - C5 (tenor)",
-      "supported_voice_types": ["tenor"],
-      "supported_gender_presentations": ["male"],
+      "supported_voice_types": [
+        "tenor"
+      ],
+      "supported_gender_presentations": [
+        "male"
+      ],
       "selection_priority": 20
     },
     {
@@ -227,14 +735,21 @@
       "profile_image": "printto_magicbeat_scarlet.png",
       "selector_image": "printto_magicbeat_headshot.png",
       "path_hint": "PM-31_Commercial_Scarlet",
-      "languages": ["en", "es", "ja", "th"],
+      "languages": [
+        "en",
+        "es",
+        "ja",
+        "th"
+      ],
       "phonemizer_dictionaries": {
         "en": "dsdur/dsdict-en.yaml",
         "es": "dsdur/dsdict-es.yaml",
         "ja": "dsdur/dsdict-ja.yaml",
         "th": "dsdur/dsdict-th.yaml"
       },
-      "language_notes": {"es": "Best-effort Spanish approximation using PM-31's shared native phoneme inventory."},
+      "language_notes": {
+        "es": "Best-effort Spanish approximation using PM-31's shared native phoneme inventory."
+      },
       "japanese_dictionary_form": "kana",
       "has_duration_model": true,
       "has_pitch_model": true,
@@ -249,13 +764,34 @@
         "dsmain/embeds/acoustic/ALTER"
       ],
       "voice_colors": [
-        {"name": "A1: Solid", "suffix": "dsmain/embeds/acoustic/DEFAULT"},
-        {"name": "A2: New Casual", "suffix": "dsmain/embeds/acoustic/V4"},
-        {"name": "A3: Soft", "suffix": "dsmain/embeds/acoustic/CLEAR"},
-        {"name": "A4: Adult", "suffix": "dsmain/embeds/acoustic/ADULT"},
-        {"name": "B1: RE", "suffix": "dsmain/embeds/acoustic/RE"},
-        {"name": "B2: Alter", "suffix": "dsmain/embeds/acoustic/ALTER"},
-        {"name": "C: Casual (Obsolete)", "suffix": "dsmain/embeds/acoustic/CASUAL"}
+        {
+          "name": "A1: Solid",
+          "suffix": "dsmain/embeds/acoustic/DEFAULT"
+        },
+        {
+          "name": "A2: New Casual",
+          "suffix": "dsmain/embeds/acoustic/V4"
+        },
+        {
+          "name": "A3: Soft",
+          "suffix": "dsmain/embeds/acoustic/CLEAR"
+        },
+        {
+          "name": "A4: Adult",
+          "suffix": "dsmain/embeds/acoustic/ADULT"
+        },
+        {
+          "name": "B1: RE",
+          "suffix": "dsmain/embeds/acoustic/RE"
+        },
+        {
+          "name": "B2: Alter",
+          "suffix": "dsmain/embeds/acoustic/ALTER"
+        },
+        {
+          "name": "C: Casual (Obsolete)",
+          "suffix": "dsmain/embeds/acoustic/CASUAL"
+        }
       ],
       "default_voice_color": "A4: Adult",
       "pitch_expression": 0.75,
@@ -264,9 +800,20 @@
           {
             "id": "pm31_scarlet_es_rolled_r",
             "logical_symbol": "@pm31_scarlet_es_rr_roll",
-            "collapse_phonemes": ["r", "a", "r", "a", "r"],
-            "expand_phonemes": ["r", "r"],
-            "prefix_frames": [1],
+            "collapse_phonemes": [
+              "r",
+              "a",
+              "r",
+              "a",
+              "r"
+            ],
+            "expand_phonemes": [
+              "r",
+              "r"
+            ],
+            "prefix_frames": [
+              1
+            ],
             "main_onset_frames": 1
           }
         ]
@@ -275,25 +822,123 @@
         "es": [
           {
             "id": "pm31_scarlet_es_gw_onset",
-            "prefix_phonemes": ["g", "w"],
+            "prefix_phonemes": [
+              "g",
+              "w"
+            ],
             "preserve_following_syllable_onsets": true,
-            "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
           },
-          {"id": "pm31_scarlet_es_kw_onset", "prefix_phonemes": ["k", "w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_scarlet_es_bw_onset", "prefix_phonemes": ["b", "w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_scarlet_es_pw_onset", "prefix_phonemes": ["p", "w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_scarlet_es_by_onset", "prefix_phonemes": ["b", "y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_scarlet_es_ty_onset", "prefix_phonemes": ["t", "y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_scarlet_es_my_onset", "prefix_phonemes": ["m", "y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "pm31_scarlet_es_ky_onset", "prefix_phonemes": ["k", "y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
+          {
+            "id": "pm31_scarlet_es_kw_onset",
+            "prefix_phonemes": [
+              "k",
+              "w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_scarlet_es_bw_onset",
+            "prefix_phonemes": [
+              "b",
+              "w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_scarlet_es_pw_onset",
+            "prefix_phonemes": [
+              "p",
+              "w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_scarlet_es_by_onset",
+            "prefix_phonemes": [
+              "b",
+              "y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_scarlet_es_ty_onset",
+            "prefix_phonemes": [
+              "t",
+              "y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_scarlet_es_my_onset",
+            "prefix_phonemes": [
+              "m",
+              "y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "pm31_scarlet_es_ky_onset",
+            "prefix_phonemes": [
+              "k",
+              "y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
           {
             "id": "pm31_scarlet_es_rolled_r_onset",
             "logical_adapter_id": "pm31_scarlet_es_rolled_r",
-            "prefix_phonemes": ["r", "r"],
+            "prefix_phonemes": [
+              "r",
+              "r"
+            ],
             "preserve_following_syllable_onsets": true,
             "max_forced_following_onsets": 1,
             "following_syllable_vowel_frame_ratio": 0.5,
-            "onset_timing": {"frame_ratio": 0.06, "min_frames": 1, "max_frames": 3}
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 1,
+              "max_frames": 3
+            }
           }
         ]
       },
@@ -302,8 +947,12 @@
       "use_lang_id": false,
       "profile_gender": "male",
       "supported_range": "C3 - C5 (tenor)",
-      "supported_voice_types": ["tenor"],
-      "supported_gender_presentations": ["male"],
+      "supported_voice_types": [
+        "tenor"
+      ],
+      "supported_gender_presentations": [
+        "male"
+      ],
       "selection_priority": 20
     },
     {
@@ -314,7 +963,12 @@
       "profile_image": "qixuan.png",
       "selector_image": "qixuan_headshot.png",
       "path_hint": "Qixuan_v2.7.0_DiffSinger_OpenUtau",
-      "languages": ["en", "es", "ja", "zh"],
+      "languages": [
+        "en",
+        "es",
+        "ja",
+        "zh"
+      ],
       "phonemizer_dictionaries": {
         "en": "dsdur/dsdict-en.yaml",
         "es": "dsdur/dsdict-es.yaml",
@@ -322,7 +976,9 @@
         "zh": "dsdur/dsdict-zh.yaml"
       },
       "japanese_dictionary_form": "romaji",
-      "language_notes": {"es": "Best-effort Spanish approximation using Qixuan's native EN, JA, and ZH phonemes."},
+      "language_notes": {
+        "es": "Best-effort Spanish approximation using Qixuan's native EN, JA, and ZH phonemes."
+      },
       "has_duration_model": true,
       "has_pitch_model": true,
       "has_variance_model": true,
@@ -330,15 +986,32 @@
       "voice_colors": [],
       "default_voice_color": null,
       "pitch_expression": 1.0,
-      "synthesis_control_defaults": {"airiness": 0.0, "clarity": 170.0, "gender": 20.83},
+      "synthesis_control_defaults": {
+        "airiness": 0.0,
+        "clarity": 170.0,
+        "gender": 20.83
+      },
       "pronunciation_adapters": {
         "es": [
           {
             "id": "qixuan_es_jp_rolled_r",
             "logical_symbol": "@qixuan_es_rr_roll",
-            "collapse_phonemes": ["ja/r", "ja/a", "ja/r", "ja/a", "ja/r"],
-            "expand_phonemes": ["ja/r", "ja/a", "ja/r"],
-            "prefix_frames": [1, 1],
+            "collapse_phonemes": [
+              "ja/r",
+              "ja/a",
+              "ja/r",
+              "ja/a",
+              "ja/r"
+            ],
+            "expand_phonemes": [
+              "ja/r",
+              "ja/a",
+              "ja/r"
+            ],
+            "prefix_frames": [
+              1,
+              1
+            ],
             "main_onset_frames": 1
           }
         ]
@@ -347,22 +1020,125 @@
         "es": [
           {
             "id": "qixuan_es_gw_onset",
-            "prefix_phonemes": ["en/g", "ja/w"],
+            "prefix_phonemes": [
+              "en/g",
+              "ja/w"
+            ],
             "preserve_following_syllable_onsets": true,
             "onset_timing": {
               "frame_ratio": 0.06,
               "min_frames": 2,
               "max_frames": 5
             }
+          },
+          {
+            "id": "qixuan_es_kw_onset",
+            "prefix_phonemes": [
+              "en/k",
+              "ja/w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "qixuan_es_bw_onset",
+            "prefix_phonemes": [
+              "en/b",
+              "ja/w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "qixuan_es_pw_onset",
+            "prefix_phonemes": [
+              "ja/p",
+              "ja/w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "qixuan_es_by_onset",
+            "prefix_phonemes": [
+              "en/b",
+              "ja/y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "qixuan_es_ty_onset",
+            "prefix_phonemes": [
+              "ja/t",
+              "ja/y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "qixuan_es_my_onset",
+            "prefix_phonemes": [
+              "ja/m",
+              "ja/y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "qixuan_es_ky_onset",
+            "prefix_phonemes": [
+              "en/k",
+              "ja/y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "qixuan_es_rolled_r_onset",
+            "logical_adapter_id": "qixuan_es_jp_rolled_r",
+            "prefix_phonemes": [
+              "ja/r",
+              "ja/a",
+              "ja/r"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "max_forced_following_onsets": 1,
+            "following_syllable_vowel_frame_ratio": 0.5,
+            "onset_timing": {
+              "frame_ratio": 0.1,
+              "min_frames": 1,
+              "max_frames": 4
+            }
           }
-          ,{"id": "qixuan_es_kw_onset", "prefix_phonemes": ["en/k", "ja/w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}}
-          ,{"id": "qixuan_es_bw_onset", "prefix_phonemes": ["en/b", "ja/w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}}
-          ,{"id": "qixuan_es_pw_onset", "prefix_phonemes": ["ja/p", "ja/w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}}
-          ,{"id": "qixuan_es_by_onset", "prefix_phonemes": ["en/b", "ja/y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}}
-          ,{"id": "qixuan_es_ty_onset", "prefix_phonemes": ["ja/t", "ja/y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}}
-          ,{"id": "qixuan_es_my_onset", "prefix_phonemes": ["ja/m", "ja/y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}}
-          ,{"id": "qixuan_es_ky_onset", "prefix_phonemes": ["en/k", "ja/y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}}
-          ,{"id": "qixuan_es_rolled_r_onset", "logical_adapter_id": "qixuan_es_jp_rolled_r", "prefix_phonemes": ["ja/r", "ja/a", "ja/r"], "preserve_following_syllable_onsets": true, "max_forced_following_onsets": 1, "following_syllable_vowel_frame_ratio": 0.5, "onset_timing": {"frame_ratio": 0.10, "min_frames": 1, "max_frames": 4}}
         ]
       },
       "sample_rate": 44100,
@@ -370,8 +1146,12 @@
       "use_lang_id": true,
       "profile_gender": "female",
       "optimal_range": "C4 - C6 (soprano)",
-      "supported_voice_types": ["soprano"],
-      "supported_gender_presentations": ["female"],
+      "supported_voice_types": [
+        "soprano"
+      ],
+      "supported_gender_presentations": [
+        "female"
+      ],
       "selection_priority": 10
     },
     {
@@ -380,7 +1160,14 @@
       "storage_object": "assets/voicebanks/Umidaji_DS_v110.zip",
       "name": "Umidaji DS v110",
       "path_hint": "Umidaji_DS_v110",
-      "languages": ["en", "es", "ja", "ko", "pt", "zh"],
+      "languages": [
+        "en",
+        "es",
+        "ja",
+        "ko",
+        "pt",
+        "zh"
+      ],
       "has_duration_model": true,
       "has_pitch_model": true,
       "has_variance_model": false,
@@ -392,23 +1179,122 @@
         "embeds/umidaji-snow"
       ],
       "voice_colors": [
-        {"name": "01 Rainbow", "suffix": "embeds/umidaji-rainbow"},
-        {"name": "02 Sun", "suffix": "embeds/umidaji-sun"},
-        {"name": "03 Moon", "suffix": "embeds/umidaji-moon"},
-        {"name": "04 Cloud", "suffix": "embeds/umidaji-cloud"},
-        {"name": "05 Snow", "suffix": "embeds/umidaji-snow"}
+        {
+          "name": "01 Rainbow",
+          "suffix": "embeds/umidaji-rainbow"
+        },
+        {
+          "name": "02 Sun",
+          "suffix": "embeds/umidaji-sun"
+        },
+        {
+          "name": "03 Moon",
+          "suffix": "embeds/umidaji-moon"
+        },
+        {
+          "name": "04 Cloud",
+          "suffix": "embeds/umidaji-cloud"
+        },
+        {
+          "name": "05 Snow",
+          "suffix": "embeds/umidaji-snow"
+        }
       ],
       "default_voice_color": "01 Rainbow",
       "pitch_expression": 1.0,
       "onset_anchor_adapters": {
         "es": [
-          {"id": "umidaji_es_kw_onset", "prefix_phonemes": ["es/k", "es/w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "umidaji_es_bw_onset", "prefix_phonemes": ["es/b", "es/w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "umidaji_es_pw_onset", "prefix_phonemes": ["es/p", "es/w"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "umidaji_es_by_onset", "prefix_phonemes": ["es/b", "es/y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "umidaji_es_ty_onset", "prefix_phonemes": ["es/t", "es/y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "umidaji_es_my_onset", "prefix_phonemes": ["es/m", "es/y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}},
-          {"id": "umidaji_es_ky_onset", "prefix_phonemes": ["es/k", "es/y"], "preserve_following_syllable_onsets": true, "onset_timing": {"frame_ratio": 0.06, "min_frames": 2, "max_frames": 5}}
+          {
+            "id": "umidaji_es_kw_onset",
+            "prefix_phonemes": [
+              "es/k",
+              "es/w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "umidaji_es_bw_onset",
+            "prefix_phonemes": [
+              "es/b",
+              "es/w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "umidaji_es_pw_onset",
+            "prefix_phonemes": [
+              "es/p",
+              "es/w"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "umidaji_es_by_onset",
+            "prefix_phonemes": [
+              "es/b",
+              "es/y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "umidaji_es_ty_onset",
+            "prefix_phonemes": [
+              "es/t",
+              "es/y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "umidaji_es_my_onset",
+            "prefix_phonemes": [
+              "es/m",
+              "es/y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          },
+          {
+            "id": "umidaji_es_ky_onset",
+            "prefix_phonemes": [
+              "es/k",
+              "es/y"
+            ],
+            "preserve_following_syllable_onsets": true,
+            "onset_timing": {
+              "frame_ratio": 0.06,
+              "min_frames": 2,
+              "max_frames": 5
+            }
+          }
         ]
       },
       "sample_rate": 44100,
@@ -421,7 +1307,16 @@
       "storage_object": "assets/voicebanks/Nishiren.Diffsinger.v2.0.zip",
       "name": "Nishiren DS v2.0",
       "path_hint": "Nishiren Diffsinger v2.0",
-      "languages": ["en", "es", "fr", "it", "ja", "ko", "th", "zh"],
+      "languages": [
+        "en",
+        "es",
+        "fr",
+        "it",
+        "ja",
+        "ko",
+        "th",
+        "zh"
+      ],
       "has_duration_model": true,
       "has_pitch_model": true,
       "has_variance_model": true,
@@ -434,12 +1329,30 @@
         "dsmain/2P"
       ],
       "voice_colors": [
-        {"name": "Standard", "suffix": "dsmain/Standard"},
-        {"name": "Sweet", "suffix": "dsmain/Sweet"},
-        {"name": "Soft", "suffix": "dsmain/Soft"},
-        {"name": "Power", "suffix": "dsmain/Power"},
-        {"name": "Emotional", "suffix": "dsmain/Emotional"},
-        {"name": "2P", "suffix": "dsmain/2P"}
+        {
+          "name": "Standard",
+          "suffix": "dsmain/Standard"
+        },
+        {
+          "name": "Sweet",
+          "suffix": "dsmain/Sweet"
+        },
+        {
+          "name": "Soft",
+          "suffix": "dsmain/Soft"
+        },
+        {
+          "name": "Power",
+          "suffix": "dsmain/Power"
+        },
+        {
+          "name": "Emotional",
+          "suffix": "dsmain/Emotional"
+        },
+        {
+          "name": "2P",
+          "suffix": "dsmain/2P"
+        }
       ],
       "default_voice_color": "Standard",
       "pitch_expression": 1.0,
@@ -453,7 +1366,16 @@
       "storage_object": "assets/voicebanks/Apollo_DS_1.0_TENSION.zip",
       "name": "Apollo DS 1.0 (TENSION)",
       "path_hint": "Apollo_DS_1.0_TENSION",
-      "languages": ["en", "es", "fr", "ja", "ko", "pt", "ru", "zh"],
+      "languages": [
+        "en",
+        "es",
+        "fr",
+        "ja",
+        "ko",
+        "pt",
+        "ru",
+        "zh"
+      ],
       "has_duration_model": true,
       "has_pitch_model": false,
       "has_variance_model": true,
@@ -466,12 +1388,30 @@
         "Apollo-whisper"
       ],
       "voice_colors": [
-        {"name": "Apollo", "suffix": "Apollo"},
-        {"name": "Bass", "suffix": "Apollo-bass"},
-        {"name": "Whisper", "suffix": "Apollo-whisper"},
-        {"name": "Hard", "suffix": "apollo-hard"},
-        {"name": "Legacy", "suffix": "apollo-legacy"},
-        {"name": "Soft", "suffix": "apollo-soft"}
+        {
+          "name": "Apollo",
+          "suffix": "Apollo"
+        },
+        {
+          "name": "Bass",
+          "suffix": "Apollo-bass"
+        },
+        {
+          "name": "Whisper",
+          "suffix": "Apollo-whisper"
+        },
+        {
+          "name": "Hard",
+          "suffix": "apollo-hard"
+        },
+        {
+          "name": "Legacy",
+          "suffix": "apollo-legacy"
+        },
+        {
+          "name": "Soft",
+          "suffix": "apollo-soft"
+        }
       ],
       "default_voice_color": "Apollo",
       "pitch_expression": 1.0,
@@ -487,7 +1427,17 @@
       "profile_image": "liee_immortal_idol_2025.png",
       "selector_image": "liee_immortal_idol_2025.png",
       "path_hint": "Diffsinger LIEE Immortal Idol (JubiLIEE 2025)",
-      "languages": ["en", "es", "fr", "it", "ja", "pt", "pt-eu", "zh", "zh-yue"],
+      "languages": [
+        "en",
+        "es",
+        "fr",
+        "it",
+        "ja",
+        "pt",
+        "pt-eu",
+        "zh",
+        "zh-yue"
+      ],
       "phonemizer_dictionaries": {
         "en": "dsdur/dsdict-en.yaml",
         "es": "dsdur/dsdict-es.yaml",
@@ -503,12 +1453,22 @@
         "zh": {
           "label": "Mandarin Chinese",
           "romanization": "Pinyin",
-          "aliases": ["Mandarin", "Putonghua", "普通话", "國語"]
+          "aliases": [
+            "Mandarin",
+            "Putonghua",
+            "普通话",
+            "國語"
+          ]
         },
         "zh-yue": {
           "label": "Cantonese Chinese",
           "romanization": "Jyutping",
-          "aliases": ["Cantonese", "Yue Chinese", "粤语", "廣東話"]
+          "aliases": [
+            "Cantonese",
+            "Yue Chinese",
+            "粤语",
+            "廣東話"
+          ]
         }
       },
       "japanese_dictionary_form": "kana",
@@ -519,16 +1479,846 @@
       "voice_colors": [],
       "default_voice_color": null,
       "pitch_expression": 0.75,
-      "synthesis_control_defaults": {"airiness": 0.0, "intensity": 0.75, "clarity": 100.0, "gender": 0.0},
+      "synthesis_control_defaults": {
+        "airiness": 0.0,
+        "intensity": 0.75,
+        "clarity": 100.0,
+        "gender": 0.0
+      },
       "sample_rate": 44100,
       "hop_size": 512,
       "use_lang_id": false,
       "profile_gender": "genderless",
       "supported_range": "D2 - D6",
       "optimal_range": "C3 - G5 (alto)",
-      "supported_voice_types": ["soprano", "alto", "tenor", "bass"],
-      "supported_gender_presentations": ["female", "male", "genderless"],
+      "supported_voice_types": [
+        "soprano",
+        "alto",
+        "tenor",
+        "bass"
+      ],
+      "supported_gender_presentations": [
+        "female",
+        "male",
+        "genderless"
+      ],
       "selection_priority": 1
     }
-  ]
+  ],
+  "engine_capabilities": {
+    "chimera_soulx": {
+      "chimera_revision": "ee2eb0281ac72d1f1dda711ede810908f28b05dc",
+      "soulx_revision": "81aeb3ae772c70093c3de74dc23c92d983801ae4",
+      "controls": {
+        "pressure": {
+          "type": "number",
+          "default": 9,
+          "min": 2,
+          "max": 22,
+          "unit": "cmH2O",
+          "writable": true,
+          "description": "Lung pressure in cmH₂O.",
+          "scope": "source",
+          "bounds_source": "engine UI"
+        },
+        "tension": {
+          "type": "number",
+          "default": 0.55,
+          "min": 0,
+          "max": 1,
+          "unit": "fraction",
+          "writable": true,
+          "description": "lax to pressed",
+          "scope": "source",
+          "bounds_source": "engine"
+        },
+        "breathiness": {
+          "type": "number",
+          "default": 0.15,
+          "min": 0,
+          "max": 1,
+          "unit": "fraction",
+          "writable": true,
+          "description": "fold opening",
+          "scope": "source",
+          "bounds_source": "engine"
+        },
+        "brightness": {
+          "type": "number",
+          "default": 0.25,
+          "min": 0,
+          "max": 1,
+          "unit": "fraction",
+          "writable": true,
+          "description": "Higher values sharpen vocal fold closure.",
+          "scope": "source",
+          "bounds_source": "engine"
+        },
+        "fry": {
+          "type": "number",
+          "default": 0,
+          "min": 0,
+          "max": 1,
+          "unit": "fraction",
+          "writable": true,
+          "description": "vocal fry",
+          "scope": "source",
+          "bounds_source": "engine"
+        },
+        "roughness": {
+          "type": "number",
+          "default": 0.1,
+          "min": 0,
+          "max": 1,
+          "unit": "fraction",
+          "writable": true,
+          "description": "jitter and shimmer",
+          "scope": "source",
+          "bounds_source": "engine"
+        },
+        "voiced": {
+          "type": "boolean",
+          "default": true,
+          "unit": "boolean",
+          "writable": true,
+          "description": "false suppresses fold vibration",
+          "scope": "source",
+          "bounds_source": "engine"
+        },
+        "vibratoDepth": {
+          "type": "number",
+          "default": 0,
+          "min": 0,
+          "max": 120,
+          "unit": "cents",
+          "writable": true,
+          "description": "Background vibrato depth. Independent of the held-vowel setting.",
+          "scope": "source",
+          "bounds_source": "engine UI"
+        },
+        "vibratoRate": {
+          "type": "number",
+          "default": 6,
+          "min": 3.5,
+          "max": 7.5,
+          "unit": "Hz",
+          "writable": true,
+          "description": "Rate of vibrato cycles in Hz.",
+          "scope": "source",
+          "bounds_source": "engine UI"
+        },
+        "glide": {
+          "type": "number",
+          "default": 0.06,
+          "min": 0.005,
+          "max": 0.6,
+          "unit": "s",
+          "writable": true,
+          "description": "Glide time away from scored pitch targets.",
+          "scope": "source",
+          "bounds_source": "engine UI"
+        },
+        "vibrato": {
+          "type": "number",
+          "default": 35,
+          "min": 0,
+          "max": 80,
+          "unit": "cents",
+          "writable": true,
+          "description": "Vibrato depth on held vowels.",
+          "scope": "held vowel",
+          "bounds_source": "engine UI"
+        },
+        "drift": {
+          "type": "number",
+          "default": 5,
+          "enum": [
+            2.5,
+            5
+          ],
+          "unit": "cents",
+          "writable": false,
+          "description": "Slow pitch variation. The listed values are the reviewed profile defaults."
+        },
+        "body": {
+          "female": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "unit": "fraction",
+            "writable": false,
+            "description": "Female blend weight",
+            "bounds_source": "wrapper"
+          },
+          "child": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "unit": "fraction",
+            "writable": false,
+            "description": "Child blend weight",
+            "bounds_source": "wrapper"
+          }
+        },
+        "bodyShape": {
+          "scale": {
+            "type": "number",
+            "default": null,
+            "unit": "scale",
+            "writable": false,
+            "description": "Overall body size relative to the adult male preset. Inherit the body blend unless the profile overrides it.",
+            "male_female_child": [
+              1,
+              0.9,
+              0.74
+            ]
+          },
+          "pharynx": {
+            "type": "number",
+            "default": null,
+            "unit": "scale",
+            "writable": false,
+            "description": "Additional scaling of pharynx length. Inherit the body blend unless the profile overrides it.",
+            "male_female_child": [
+              1,
+              0.88,
+              0.8
+            ]
+          },
+          "tongueRadius": {
+            "type": "number",
+            "default": null,
+            "unit": "cm",
+            "writable": false,
+            "description": "Tongue body radius before overall scaling. Inherit the body blend unless the profile overrides it.",
+            "male_female_child": [
+              2.25,
+              2.2,
+              2.15
+            ]
+          },
+          "lipWidth": {
+            "type": "number",
+            "default": null,
+            "unit": "cm",
+            "writable": false,
+            "description": "Maximum lip width before overall scaling. Inherit the body blend unless the profile overrides it.",
+            "male_female_child": [
+              4.6,
+              4.4,
+              4
+            ]
+          },
+          "foldLength": {
+            "type": "number",
+            "default": null,
+            "unit": "scale",
+            "writable": false,
+            "description": "Vibrating fold length relative to the adult male preset. Inherit the body blend unless the profile overrides it.",
+            "male_female_child": [
+              1,
+              0.67,
+              0.35
+            ]
+          },
+          "openPhase": {
+            "type": "number",
+            "default": null,
+            "unit": "fraction",
+            "writable": false,
+            "description": "Additional fraction of the cycle spent with folds apart relative to the adult male preset. Inherit the body blend unless the profile overrides it.",
+            "male_female_child": [
+              0,
+              0.13,
+              0.13
+            ]
+          }
+        },
+        "articHold": {
+          "jaw": {
+            "type": "number",
+            "default": null,
+            "min": -0.1,
+            "max": 2.6,
+            "unit": "cm",
+            "writable": true,
+            "description": "Jaw opening absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0.6
+          },
+          "tbX": {
+            "type": "number",
+            "default": null,
+            "min": 1,
+            "max": 4.8,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue body X absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 2.9
+          },
+          "tbY": {
+            "type": "number",
+            "default": null,
+            "min": 4.8,
+            "max": 9.2,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue body Y absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 6.85
+          },
+          "ttX": {
+            "type": "number",
+            "default": null,
+            "min": 3.5,
+            "max": 8,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue tip X absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 6.45
+          },
+          "ttY": {
+            "type": "number",
+            "default": null,
+            "min": 5,
+            "max": 10.8,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue tip Y absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 7.3
+          },
+          "ttCurl": {
+            "type": "number",
+            "default": null,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Retroflex curl absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0
+          },
+          "root": {
+            "type": "number",
+            "default": null,
+            "min": -1,
+            "max": 1,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue root advance absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0
+          },
+          "lipAp": {
+            "type": "number",
+            "default": null,
+            "min": -0.4,
+            "max": 2.4,
+            "unit": "cm",
+            "writable": true,
+            "description": "Lip aperture absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0.7
+          },
+          "lipProt": {
+            "type": "number",
+            "default": null,
+            "min": -0.2,
+            "max": 1.5,
+            "unit": "cm",
+            "writable": true,
+            "description": "Lip protrusion absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0.2
+          },
+          "lipWidth": {
+            "type": "number",
+            "default": null,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Lip spread absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0.5
+          },
+          "labiodental": {
+            "type": "number",
+            "default": null,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Lower lip against upper teeth absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0
+          },
+          "velum": {
+            "type": "number",
+            "default": null,
+            "min": -0.25,
+            "max": 1.4,
+            "unit": "cm²",
+            "writable": true,
+            "description": "Velopharyngeal port area absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": -0.15
+          },
+          "larynx": {
+            "type": "number",
+            "default": null,
+            "min": -1.6,
+            "max": 1.6,
+            "unit": "cm",
+            "writable": true,
+            "description": "Larynx height absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0
+          },
+          "epilarynx": {
+            "type": "number",
+            "default": null,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Epilarynx narrowing absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0
+          },
+          "ventricular": {
+            "type": "number",
+            "default": null,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "False fold narrowing absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0
+          },
+          "lateral": {
+            "type": "number",
+            "default": null,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Lateral channel opening absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0
+          },
+          "dorsum": {
+            "type": "number",
+            "default": null,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Tongue dorsum depression absolute hold. Null disables the hold.",
+            "bounds_source": "wrapper",
+            "neutral": 0
+          }
+        },
+        "articOffsets": {
+          "jaw": {
+            "type": "number",
+            "default": 0,
+            "min": -0.7,
+            "max": 2.0,
+            "unit": "cm",
+            "writable": true,
+            "description": "Jaw opening delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "tbX": {
+            "type": "number",
+            "default": 0,
+            "min": -1.9,
+            "max": 1.9,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue body X delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "tbY": {
+            "type": "number",
+            "default": 0,
+            "min": -2.05,
+            "max": 2.35,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue body Y delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "ttX": {
+            "type": "number",
+            "default": 0,
+            "min": -2.95,
+            "max": 1.55,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue tip X delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "ttY": {
+            "type": "number",
+            "default": 0,
+            "min": -2.3,
+            "max": 3.5,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue tip Y delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "ttCurl": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Retroflex curl delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "root": {
+            "type": "number",
+            "default": 0,
+            "min": -1,
+            "max": 1,
+            "unit": "cm",
+            "writable": true,
+            "description": "Tongue root advance delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "lipAp": {
+            "type": "number",
+            "default": 0,
+            "min": -1.1,
+            "max": 1.7,
+            "unit": "cm",
+            "writable": true,
+            "description": "Lip aperture delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "lipProt": {
+            "type": "number",
+            "default": 0,
+            "min": -0.4,
+            "max": 1.3,
+            "unit": "cm",
+            "writable": true,
+            "description": "Lip protrusion delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "lipWidth": {
+            "type": "number",
+            "default": 0,
+            "min": -0.5,
+            "max": 0.5,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Lip spread delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "labiodental": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Lower lip against upper teeth delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "velum": {
+            "type": "number",
+            "default": 0,
+            "min": -0.1,
+            "max": 1.55,
+            "unit": "cm²",
+            "writable": true,
+            "description": "Velopharyngeal port area delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "larynx": {
+            "type": "number",
+            "default": 0,
+            "min": -1.6,
+            "max": 1.6,
+            "unit": "cm",
+            "writable": true,
+            "description": "Larynx height delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "epilarynx": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Epilarynx narrowing delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "ventricular": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "False fold narrowing delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "lateral": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Lateral channel opening delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          },
+          "dorsum": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1,
+            "unit": "normalized",
+            "writable": true,
+            "description": "Tongue dorsum depression delta. Check all planned targets too.",
+            "bounds_source": "neutral-relative"
+          }
+        },
+        "soulx": {
+          "prompt_id": {
+            "type": "string",
+            "default": null,
+            "enum": [
+              "vocalset-f8-v1",
+              "vocalset-m5-v1",
+              "vocalset-m8-v1"
+            ],
+            "unit": "id",
+            "writable": false,
+            "description": "Required VocalSet prompt. Set by singer."
+          },
+          "auto_shift": {
+            "type": "boolean",
+            "default": false,
+            "unit": "boolean",
+            "writable": false,
+            "description": "Match prompt pitch automatically. Disabled for scores."
+          },
+          "pitch_shift": {
+            "type": "integer",
+            "default": 0,
+            "min": -36,
+            "max": 36,
+            "unit": "semitones",
+            "writable": false,
+            "description": "Additional shift. Locked to zero.",
+            "bounds_source": "SoulX webui_svc.py"
+          },
+          "n_steps": {
+            "type": "integer",
+            "default": 32,
+            "min": 1,
+            "max": 200,
+            "unit": "steps",
+            "writable": false,
+            "description": "Diffusion steps per segment. Fixed for cost and quality.",
+            "bounds_source": "SoulX webui_svc.py"
+          },
+          "cfg": {
+            "type": "number",
+            "default": 1.0,
+            "min": 0,
+            "max": 10,
+            "step": 0.1,
+            "unit": "scale",
+            "writable": false,
+            "description": "Classifier-free guidance. Web UI and audition default 1.0.",
+            "bounds_source": "SoulX webui_svc.py",
+            "infer_default": 3.0
+          },
+          "use_fp16": {
+            "type": "boolean",
+            "default": false,
+            "unit": "boolean",
+            "writable": false,
+            "description": "CUDA half precision. Requires separate validation."
+          },
+          "seed": {
+            "type": "integer",
+            "default": 42,
+            "min": 0,
+            "max": 10000,
+            "unit": "seed",
+            "writable": false,
+            "description": "Reset isolated random state per outer conversion chunk.",
+            "bounds_source": "SoulX webui_svc.py"
+          }
+        },
+        "vowelRounding": {
+          "amount": {
+            "type": "number",
+            "default": 0,
+            "min": 0,
+            "max": 1.55,
+            "unit": "multiplier",
+            "writable": true,
+            "description": "Narrow and project spread vowels for rounder diction. Zero disables.",
+            "bounds_source": "SightSinger local audition"
+          }
+        },
+        "dsp": {
+          "reference_gain": {
+            "type": "number",
+            "default": null,
+            "unit": "linear gain",
+            "writable": false,
+            "description": "Required calibration for dry repair reference."
+          },
+          "resonance": {
+            "reference_strength": {
+              "type": "number",
+              "default": 0,
+              "min": 0,
+              "max": 0.78,
+              "unit": "fraction",
+              "writable": true,
+              "description": "Restore vowel harmonic balance toward the dry physical voice.",
+              "bounds_source": "SightSinger local audition"
+            },
+            "envelope_shift_down_fraction": {
+              "type": "number",
+              "default": 0,
+              "min": 0,
+              "max": 0.14,
+              "unit": "fraction",
+              "writable": true,
+              "description": "Lower vowel resonance for a deeper tone without transposing the melody.",
+              "bounds_source": "SightSinger local audition"
+            },
+            "low_weight_db": {
+              "type": "number",
+              "default": 0,
+              "min": 0,
+              "max": 5,
+              "unit": "dB",
+              "writable": true,
+              "description": "Emphasize lower harmonics for a fuller, warmer vowel.",
+              "bounds_source": "SightSinger local audition"
+            }
+          },
+          "continuity": {
+            "revision": {
+              "type": "string",
+              "default": "round19",
+              "enum": [
+                "round19"
+              ],
+              "unit": "id",
+              "writable": false,
+              "description": "Adaptive harmonic repair."
+            },
+            "amplitude_loss_gt": {
+              "type": "number",
+              "default": 0.25,
+              "unit": "fraction",
+              "writable": false,
+              "description": "Eligible harmonic amplitude loss threshold."
+            },
+            "operator": {
+              "type": "string",
+              "default": "OR",
+              "enum": [
+                "OR"
+              ],
+              "unit": "id",
+              "writable": false,
+              "description": "Combine loss and rotation tests."
+            },
+            "phase_rotation_degrees_gt": {
+              "type": "number",
+              "default": 36,
+              "unit": "degrees",
+              "writable": false,
+              "description": "Eligible phase rotation threshold."
+            }
+          }
+        }
+      },
+      "pitch_policy": {
+        "type": "string",
+        "default": "written",
+        "enum": [
+          "written",
+          "fit"
+        ],
+        "unit": "policy",
+        "writable": true,
+        "description": "Score pitch or fit once to singer."
+      },
+      "worker_inputs": {
+        "score": "prepared part, verse, lyrics, tempo and transposition",
+        "notes": "timed syllables and projected MIDI",
+        "f0": "first shifted note then scored targets",
+        "scoredGlide_ms": 30,
+        "events": "timed SourcePatch",
+        "gestures": [
+          "jaw",
+          "tbX",
+          "tbY",
+          "ttX",
+          "ttY",
+          "ttCurl",
+          "root",
+          "lipAp",
+          "lipProt",
+          "lipWidth",
+          "labiodental",
+          "velum",
+          "larynx",
+          "epilarynx",
+          "ventricular",
+          "lateral",
+          "dorsum",
+          "abduction",
+          "closure",
+          "breath",
+          "f0",
+          "vibrato"
+        ],
+        "bends": "score automation",
+        "pt_wav": "private prompt",
+        "pt_f0": "prompt RMVPE",
+        "gt_wav": "dry CHIMERA",
+        "gt_f0": "dry RMVPE"
+      },
+      "runtime": {
+        "bundle": "satb-candidate-v1",
+        "device": "cuda",
+        "sampleRate": 48000,
+        "lead_s": 0.4,
+        "tail_s": 0.6,
+        "dry_peak": 0.891,
+        "dry_encoding": "PCM_16",
+        "svc_sample_rate": 24000,
+        "guide_hz": 50,
+        "model": "model-svc.pt",
+        "config": "soulxsinger.yaml",
+        "f0_model": "rmvpe",
+        "content_model": "whisper-base"
+      }
+    }
+  }
 }

@@ -169,7 +169,12 @@ async def _midi(job: dict, snapshot: dict, orchestrator: Any, *,
 
 
 def _credit_file(voice: str, voice_name: str) -> tuple[str, bytes]:
-    if voicebank_cache.get_manifest_voicebank_metadata(voice).get("engine") == "chimera":
+    engine = voicebank_cache.get_manifest_voicebank_metadata(voice).get("engine")
+    if engine == "chimera_soulx":
+        from src.chimera.catalog import ROOT
+        return "CHIMERA-SoulX.txt", (ROOT / "CHIMERA-LICENSE").read_bytes() + b"\n" + (
+            ROOT.parent / "soulx" / "NOTICES.txt").read_bytes()
+    if engine == "chimera":
         from src.chimera.catalog import ROOT
         return "CHIMERA.txt", (ROOT / "CHIMERA-LICENSE").read_bytes()
     root = voicebank_cache._local_voicebanks_root()

@@ -12,6 +12,14 @@ steps:
         PY="$$(command -v python3 || echo /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3)"
         exec "$$PY" scripts/bake_voicebanks.py --manifest env/voicebank_manifest.prod.json \
           --bucket "${_VOICEBANK_BUCKET}" --out baked_voicebanks
+  # Immutable private release prepared with scripts/bake_soulx.py. Never fetch models at runtime.
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -ec
+      - |
+        PY="$$(command -v python3 || echo /usr/lib/google-cloud-sdk/platform/bundledpythonunix/bin/python3)"
+        exec "$$PY" scripts/bake_soulx.py --bucket "${_VOICEBANK_BUCKET}"
   - name: gcr.io/cloud-builders/docker
     args:
       - build

@@ -1,6 +1,10 @@
-# SightSinger CHIMERA internal pilot
+# SightSinger CHIMERA wrapper
 
-The development manifest enables two rehearsal singers. `chimera_female_rehearsal` uses the pure female body with optional Alto fitting (G3–D5). `chimera_male_rehearsal` uses the pure male body with optional Bass fitting (E2–D4). Both sing at written pitch by default. The templates guide octave fitting only. Both profiles set held-vowel vibrato to 10 cents for practice, overriding the pinned CHIMERA [singing default of 35 cents](https://github.com/jamesondh/chimera-vocal-synth/blob/ee2eb0281ac72d1f1dda711ede810908f28b05dc/crates/chimera-cli/src/render.rs#L607). Background vibrato stays at its native default of 0 cents.
+For the active English and German SATB singers, see the [combined worker guide](../soulx/README.md). The rest of this document describes the archived CPU pilot and its regression fixtures.
+
+## Archived internal pilot
+
+The archived pilot fixture enables two rehearsal singers. `chimera_female_rehearsal` uses the pure female body with optional Alto fitting (G3–D5). `chimera_male_rehearsal` uses the pure male body with optional Bass fitting (E2–D4). Both sing at written pitch by default. The templates guide octave fitting only. Both profiles set held-vowel vibrato to 10 cents for practice, overriding the pinned CHIMERA [singing default of 35 cents](https://github.com/jamesondh/chimera-vocal-synth/blob/ee2eb0281ac72d1f1dda711ede810908f28b05dc/crates/chimera-cli/src/render.rs#L607). Background vibrato stays at its native default of 0 cents.
 
 Both development singers offer English, German and Ecclesiastical Latin. English loads the pinned CHIMERA distribution’s CMUdict (see [its license](CMUDICT-LICENSE.txt)) in the CPU worker. Dictionary changes participate in the release digest.
 
@@ -36,7 +40,7 @@ CHIMERA_VOCAL_CREDIT_DURATION_SECONDS=60
 CHIMERA_SING_ALL_ENABLED=true
 ```
 
-With the local Firebase emulators running, use `./scripts/start_all_dev.sh` and `./scripts/stop_all_dev.sh` from the repository root. The start script includes the CPU worker when `CHIMERA_ENABLED=true`. Shutdown checks the worker PID file even if the flag has since changed. Firebase runs separately.
+With the local Firebase emulators running, use `./scripts/start_all_dev.sh` and `./scripts/stop_all_dev.sh` from the repository root. The current stack scripts manage only the shared synthesis workers. Start and stop the archived CPU service separately for pilot fixtures. Firebase runs separately.
 
 Use `./scripts/start_chimera_worker_dev.sh` and `./scripts/stop_chimera_worker_dev.sh` to manage just the worker. Check readiness with `curl -fsS http://127.0.0.1:8006/readyz` and inspect `logs/chimera_worker_dev.log` if startup fails.
 

@@ -1,0 +1,11 @@
+VocalSet 1.2, Julia Wilkins, Prem Seetharaman, Alison Wahl and Bryan Pardo
+https://zenodo.org/records/1442513
+Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+Selected, trimmed and level-matched arpeggio excerpts from F8, M5 and M8
+served as conversion references. The package contains synthesized takes.
+
+SoulX-Singer by Soul AI Lab
+https://github.com/Soul-AILab/SoulX-Singer
+Apache License 2.0
+https://www.apache.org/licenses/LICENSE-2.0

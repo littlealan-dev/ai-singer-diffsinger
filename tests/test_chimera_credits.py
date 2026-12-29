@@ -26,16 +26,21 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.mark.parametrize("parent", [False, True])
-def test_native_claim_and_settle(parent, monkeypatch):
+@pytest.mark.parametrize("route", ["chimera", "standard", "premium"])
+def test_native_claim_and_settle(parent, route, monkeypatch):
+    kind = "chimera" if route == "chimera" else "chimera_soulx"
+    key = kind.upper() + "_VOCAL_CREDIT_DURATION_SECONDS"
+    monkeypatch.setenv(kind.upper() + "_ENABLED", "true")
+    monkeypatch.setenv(kind.upper() + "_SING_ALL_ENABLED", "true")
     db = Client(project=project, credentials=AnonymousCredentials())
     monkeypatch.setattr(firebase_app, "_firestore_client", db)
     monkeypatch.setenv("APP_ENV", "test")
     monkeypatch.setenv("CHIMERA_ENABLED", "true")
-    monkeypatch.setenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", "60")
+    monkeypatch.setenv(key, "60")
     uid = uuid.uuid4().hex
     jid = uuid.uuid4().hex
     credits.get_or_create_credits(uid, "test@example.com")
-    plan = engine.bind_price({}, 60, 1, item_id="P")
+    plan = engine.bind_price({"engine": kind}, 60, 1, item_id="P")
     fields = {
         k: plan[k]
         for k in ("engine", "pricingDigest", "pricingVersion", "pricingUnitSeconds")
@@ -64,12 +69,12 @@ def test_native_claim_and_settle(parent, monkeypatch):
             "items": [item],
             "quote": {"total": 1, "scoreVersion": 1},
         }
-        monkeypatch.setenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", "45")
+        monkeypatch.setenv(key, "45")
         assert (
             sing_all_store.create_job_with_reservations(parent_doc).status == "refused"
         )
         assert not db.collection("credit_reservations").document(jid).get().exists
-        monkeypatch.setenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", "60")
+        monkeypatch.setenv(key, "60")
         reserved = sing_all_store.create_job_with_reservations(parent_doc)
     else:
         estimate = estimate_synthesis_credits(
@@ -106,7 +111,7 @@ def test_native_claim_and_settle(parent, monkeypatch):
             sessionId="sid",
             status="queued",
             jobKind="synthesis",
-            dispatchRoute="chimera",
+            dispatchRoute=route,
             chimeraPlan=plan,
             synthesisSpecJson=json.dumps({"arguments": {"_chimera": plan}}),
             **fields,
@@ -119,11 +124,12 @@ def test_native_claim_and_settle(parent, monkeypatch):
             jid, worker_id="cpu", max_attempts=2, lease_seconds=60, synthesis_role=role
         )
 
-    assert claim("gpu").outcome == "wrong_route"
+    for wrong in {"standard", "premium", "chimera"} - {route}:
+        assert claim(wrong).outcome == "wrong_route"
     assert "dispatchAttempt" not in job.get().to_dict()
-    assert claim("chimera").attempt == 1
-    assert claim("chimera").outcome == "busy"
-    monkeypatch.setenv("CHIMERA_VOCAL_CREDIT_DURATION_SECONDS", "45")
+    assert claim(route).attempt == 1
+    assert claim(route).outcome == "busy"
+    monkeypatch.setenv(key, "45")
 
     def settle():
         return credits.settle_credits_and_complete_job(
@@ -150,7 +156,9 @@ def test_native_claim_and_settle(parent, monkeypatch):
     assert job.get().to_dict()["status"] == "completed"
 
 
-@pytest.mark.parametrize("case", ["render", "cancel", "invalid_lyrics"])
+@pytest.mark.parametrize(
+    "case", ["render", "cancel", "invalid_lyrics", "combined", "conversion_error"]
+)
 def test_http_worker(monkeypatch, case):
     import asyncio
     import socket
@@ -160,6 +168,10 @@ def test_http_worker(monkeypatch, case):
     import httpx
     import uvicorn
     from test_chimera import SINGER, VECTORS, args, song
+
+    combined = case in ("combined", "conversion_error")
+    if combined and not Path("baked_soulx/chimera_sing.wasm").exists():
+        pytest.skip("Stage the local SoulX bundle for the composite worker test")
 
     from src.api.voicebank_cache import get_manifest_voicebank_metadata
     from src.backend import main
@@ -175,6 +187,9 @@ def test_http_worker(monkeypatch, case):
         url = "http://127.0.0.1:" + str(listener.getsockname()[1])
         for name, value in {
             "APP_ENV": "test",
+            "VOICEBANK_MANIFEST_PATH": str(
+                Path(__file__).parent / "fixtures/chimera_pilot.json"
+            ),
             "CHIMERA_ENABLED": "true",
             "CHIMERA_VOCAL_CREDIT_DURATION_SECONDS": "60",
             "SESSION_STORE": "firestore",
@@ -191,8 +206,24 @@ def test_http_worker(monkeypatch, case):
             "BACKEND_AUDIO_FORMAT": "wav",
         }.items():
             monkeypatch.setenv(name, value)
+        if combined:
+            monkeypatch.delenv("VOICEBANK_MANIFEST_PATH")
+            monkeypatch.setenv("SYNTHESIS_WORKER_ROLE", "standard")
+            monkeypatch.setenv("SYNTHESIS_WORKER_URL", url)
+            monkeypatch.setenv("CHIMERA_SOULX_ENABLED", "true")
+            monkeypatch.setenv("CHIMERA_SOULX_VOCAL_CREDIT_DURATION_SECONDS", "60")
         app = main.create_app()
         worker = app.state.orchestrator
+        if combined:
+
+            async def convert(folder, controls, watch):
+                assert controls["soulx"]["prompt_id"] == "vocalset-m8-v1"
+                assert (folder / "voice.f32.segments").is_file()
+                if case == "conversion_error":
+                    raise RuntimeError("SVC unavailable")
+                return folder / "voice.f32"
+
+            monkeypatch.setattr(worker._gpu_render_slots, "convert", convert)
         worker._router.call_tool = Mock(
             side_effect=AssertionError("Unexpected MCP call")
         )
@@ -206,12 +237,17 @@ def test_http_worker(monkeypatch, case):
             sid = (await api._sessions.create_session(uid)).id
             request = args("la")
             score = song(VECTORS[1])
+            if combined:
+                request.update(language="de", voicebank="chimera_soulx_bass")
+                score = song({"notes": [(52, 10, "Nacht", "single")], "bpm": 60})
             if case == "invalid_lyrics":
                 # A valid letter sequence which the Latin reader cannot sing.
                 score["parts"][0]["notes"][0]["lyric"] = "zzz"
                 score["parts"][0]["notes"][0]["syllabic"] = "single"
             full = engine.resolve_settings(
-                get_manifest_voicebank_metadata(SINGER), request, duration=10
+                get_manifest_voicebank_metadata(request["voicebank"]),
+                request,
+                duration=10,
             )
             plan = engine.bind_price(full, 10, 1, item_id="P")
             request["_chimera"] = plan
@@ -260,12 +296,15 @@ def test_http_worker(monkeypatch, case):
                     userId=uid,
                     sessionId=sid,
                     status="queued",
-                    audioTrack={"score_zero_seconds": 0.4, "engine": "chimera"},
+                    audioTrack={"score_zero_seconds": 0.4, "engine": plan["engine"]},
                     chimeraPlan=plan,
                     **fields,
                 )
             )
-            route = api._chimera_dispatcher.route
+            dispatcher = (
+                api._synthesis_dispatcher if combined else api._chimera_dispatcher
+            )
+            route = dispatcher.route
             config = uvicorn.Config(
                 app, lifespan="off", log_level="error", access_log=False
             )
@@ -277,7 +316,8 @@ def test_http_worker(monkeypatch, case):
                         await serving
                     await asyncio.sleep(0.01)
                 async with httpx.AsyncClient() as client:
-                    assert (await client.post(url + "/sessions")).status_code == 404
+                    if not combined:
+                        assert (await client.post(url + "/sessions")).status_code == 404
                     assert (await client.post(route.endpoint(jid))).status_code == 401
                     await api._dispatch_synthesis_job(
                         sid,
@@ -296,11 +336,9 @@ def test_http_worker(monkeypatch, case):
                                 break
                             await asyncio.sleep(0.05)
                         assert worker._job_store.stop_job(jid) == "stopped"
-                    await asyncio.wait_for(
-                        asyncio.gather(*api._chimera_dispatcher._http_tasks), 25
-                    )
+                    await asyncio.wait_for(asyncio.gather(*dispatcher._http_tasks), 25)
                     result = job.get().to_dict()
-                    if case != "render":
+                    if case not in ("render", "combined"):
                         expected = "cancelled" if case == "cancel" else "failed"
                         assert result["status"] == expected, result.get("errorMessage")
                         assert (

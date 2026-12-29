@@ -107,6 +107,17 @@ def _load_voicebank_manifest_for_path(manifest_path: str) -> Dict[str, Any]:
         if not isinstance(enabled, bool):
             raise ValueError(f"Voicebank manifest entry {voicebank_id} missing boolean enabled flag")
         engine = entry.get("engine", "diffsinger")
+        if engine == "chimera_soulx":
+            from src.chimera.composite import validate_profile
+            if voicebank_id in seen or data.get("version") != 2:
+                raise ValueError("Duplicate singer or invalid manifest version")
+            try:
+                validate_profile(entry, data.get("engine_capabilities",{}).get(engine))
+            except (KeyError, TypeError, AttributeError) as exc:
+                raise ValueError(f"Malformed composite singer {voicebank_id}") from exc
+            seen.add(voicebank_id)
+            normalized.append(dict(entry))
+            continue
         if engine == "chimera":
             from src.chimera.catalog import validate_profile
             if voicebank_id in seen:
@@ -400,6 +411,7 @@ def _load_voicebank_manifest_for_path(manifest_path: str) -> Dict[str, Any]:
         "version": data.get("version"),
         "generated_at": data.get("generated_at"),
         "voicebanks": normalized,
+        "engine_capabilities": data.get("engine_capabilities",{}),
     }
 
 
@@ -428,6 +440,11 @@ def get_manifest_voicebank_metadata(voicebank_id: str) -> Dict[str, Any]:
     return {}
 
 
+def get_engine_capabilities(engine: str) -> Dict[str, Any]:
+    manifest = _load_voicebank_manifest_for_path(str(_voicebank_manifest_path().resolve()))
+    return manifest["engine_capabilities"][engine]
+
+
 def get_enabled_manifest_voicebanks() -> List[Dict[str, Any]]:
     """Return manifest entries that are enabled for the active environment."""
     from src.chimera.catalog import enabled
@@ -435,7 +452,7 @@ def get_enabled_manifest_voicebanks() -> List[Dict[str, Any]]:
     return [
         dict(entry)
         for entry in _load_voicebank_manifest_for_path(manifest_path)["voicebanks"]
-        if entry.get("enabled") is True and (entry.get("engine") != "chimera" or enabled())
+        if entry.get("enabled") is True and (entry.get("engine") not in ("chimera","chimera_soulx") or enabled(engine=entry["engine"]))
     ]
 
 
@@ -738,7 +755,7 @@ def _check_voicebank_id(voicebank_id: str) -> None:
         raise ValueError("voicebank is required.")
     if "/" in voicebank_id or "\\" in voicebank_id:
         raise ValueError("voicebank must be an ID (directory name).")
-    if get_manifest_voicebank_metadata(voicebank_id).get("engine") == "chimera":
+    if get_manifest_voicebank_metadata(voicebank_id).get("engine") in ("chimera","chimera_soulx"):
         raise FileNotFoundError("CHIMERA singers have no DiffSinger models or dictionaries")
     manifest_ids = _load_manifest_voicebank_ids()
     if manifest_ids and voicebank_id not in manifest_ids:
@@ -796,7 +813,7 @@ def _list_voicebank_ids_local() -> List[str]:
     if not root.exists():
         return []
     manifest_entries = get_enabled_manifest_voicebanks()
-    manifest_ids = [str(entry["id"]) for entry in manifest_entries if isinstance(entry.get("id"), str) and entry.get("engine") != "chimera"]
+    manifest_ids = [str(entry["id"]) for entry in manifest_entries if isinstance(entry.get("id"), str) and entry.get("engine") not in ("chimera","chimera_soulx")]
     if manifest_ids:
         ids = []
         for voicebank_id in manifest_ids:
@@ -817,7 +834,7 @@ def _list_voicebank_ids_gcs() -> List[str]:
         [
             str(entry["id"])
             for entry in get_enabled_manifest_voicebanks()
-            if entry.get("engine") != "chimera" and isinstance(entry.get("id"), str)
+            if entry.get("engine") not in ("chimera","chimera_soulx") and isinstance(entry.get("id"), str)
         ]
     )
 
@@ -849,7 +866,7 @@ def missing_baked_voicebanks(manifest_path: Path, baked_root: Path) -> List[str]
     return [
         str(entry["id"])
         for entry in _load_voicebank_manifest_for_path(str(Path(manifest_path).resolve()))["voicebanks"]
-        if entry.get("enabled") is True and entry.get("engine") != "chimera" and _baked_voicebank_root(baked_root, str(entry["id"])) is None
+        if entry.get("enabled") is True and entry.get("engine") not in ("chimera","chimera_soulx") and _baked_voicebank_root(baked_root, str(entry["id"])) is None
     ]
 
 

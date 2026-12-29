@@ -122,7 +122,7 @@ def choices_hash(choices: Mapping[str, Any], style: Mapping[str, Any] | None,
                  items: Sequence[Mapping[str, Any]] = ()) -> str:
     """Bind the quoted work and its controls to the eventual Sing it request."""
     payload = {"choices": choices, "style": style or {}}
-    native = {item["itemId"]: item["chimeraPlan"] for item in items if item.get("engine") == "chimera"}
+    native = {item["itemId"]: item["chimeraPlan"] for item in items if item.get("engine") in ("chimera","chimera_soulx")}
     if native:
         payload["native"] = native
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
@@ -539,7 +539,7 @@ def quote_lines(items: Sequence[Mapping[str, Any]], *,
         "takes": len(takes), "secondsEach": duration_seconds,
         "credits": sum(int(item["creditsReserved"]) for item in takes),
     }]
-    if any(t.get("engine") == "chimera" for t in takes):
+    if any(t.get("engine") in ("chimera","chimera_soulx") for t in takes):
         lines[0]["rates"] = [
             {"rowId":t["rowId"], "mode":t["mode"], "engine":t.get("engine","diffsinger"),
              "unit":t["unitSeconds"],"credits":t["creditsReserved"],
@@ -619,9 +619,14 @@ def style_changes(
         bank = voicebanks[row["voice"]]
         defaults = bank.get("synthesis_control_defaults") or {}
         current = controls[row_id]
-        if bank.get("engine") == "chimera":
+        if bank.get("engine") in ("chimera","chimera_soulx"):
             from src.chimera.catalog import resolve_controls
-            _, edits = resolve_controls(bank, current.get("chimera", {}).get("controls", {}))
+            from src.chimera.composite import resolve
+            patch = current.get("chimera", {}).get("controls", {})
+            if bank["engine"] == "chimera_soulx":
+                _, edits = resolve(bank, bank["selected_language"], patch)
+            else:
+                _, edits = resolve_controls(bank, patch)
             if edits:
                 changes[row_id] = {"native": {k: f"{a} → {b}" for k,(a,b) in edits.items()}}
             continue
@@ -862,7 +867,7 @@ def decide(
                      and now - latest > timedelta(minutes=20)
                      and any(item["type"] == "take" and item.get("status")
                              in {"queued", "running"} for item in items))
-        if stuck and stage == "singing" and any(i.get("engine") == "chimera" for i in items):
+        if stuck and stage == "singing" and any(i.get("engine") in ("chimera","chimera_soulx") for i in items):
             # Do not release a healthy sibling's hold during a slow CPU attempt.
             if any(c.get("status") == "running" and isinstance(c.get("leaseExpiresAt"), datetime)
                    and c["leaseExpiresAt"] > now for c in children.values()):

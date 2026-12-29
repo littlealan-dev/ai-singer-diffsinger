@@ -216,7 +216,7 @@ def create_synthesis_quote(
         "expiresAt": now + timedelta(seconds=DEFAULT_RESERVATION_TTL_SECONDS),
     }
     if "chimera_plan" in render_choices:
-        payload.update(engine="chimera", publicChimera=estimate.get("public_chimera", {}), vocalPricingUnitSeconds=vocal["pricing_unit_seconds"],
+        payload.update(engine=render_choices["chimera_plan"]["engine"], publicChimera=estimate.get("public_chimera", {}), vocalPricingUnitSeconds=vocal["pricing_unit_seconds"],
                        pricingDigest=render_choices["chimera_plan"]["pricingDigest"])
     get_firestore_client().collection("synthesis_quotes").document(quote_id).create(payload)
     return {"quote_id": quote_id, "render_choices_hash": render_hash, **payload}
@@ -773,10 +773,10 @@ def reserve_credits(
                 or tuple(quote_data.get("billingComponents") or ["vocal"]) != requested_components
             ):
                 return ReserveCreditsResult(status="infra_error", estimated_credits=estimated_credits)
-            if quote_data.get("engine") == "chimera":
+            if quote_data.get("engine") in ("chimera","chimera_soulx"):
                 from src.chimera.catalog import unit, enabled
-                if (not enabled() or quote_data.get("vocalPricingUnitSeconds") != unit()
-                        or (pricing_unit_seconds is not None and pricing_unit_seconds != unit())
+                if (not enabled(engine=quote_data["engine"]) or quote_data.get("vocalPricingUnitSeconds") != unit(quote_data["engine"])
+                        or (pricing_unit_seconds is not None and pricing_unit_seconds != unit(quote_data["engine"]))
                         or not quote_data.get("pricingDigest")
                         or quote_data["pricingDigest"] != quote_data.get("renderChoices", {}).get("chimera_plan", {}).get("pricingDigest")):
                     return ReserveCreditsResult(status="refused", estimated_credits=estimated_credits)
@@ -921,8 +921,8 @@ def reserve_credits(
             billable_duration_seconds=billable_duration_seconds,
             billing_reference_job_id=billing_reference_job_id,
         )
-        if quote_id and quote_data.get("engine") == "chimera":
-            metadata_fields.update(engine="chimera", pricingUnitSeconds=quote_data["vocalPricingUnitSeconds"],
+        if quote_id and quote_data.get("engine") in ("chimera","chimera_soulx"):
+            metadata_fields.update(engine=quote_data["engine"], pricingUnitSeconds=quote_data["vocalPricingUnitSeconds"],
                                    pricingVersion=quote_data["pricingVersion"], pricingDigest=quote_data["pricingDigest"])
         transaction.set(res_ref, _reservation_doc(
             job_id=job_id,
@@ -1658,7 +1658,7 @@ def settle_credits_and_complete_job(
         if stale_cpu_claim(job_id, job):
             return CompleteJobAndSettleCreditsResult(status="stale_claim", actual_credits=0, overdrafted=False)
         rate = VOCAL_CREDIT_DURATION_SECONDS
-        if res_data.get("engine") == "chimera" or job.get("engine") == "chimera":
+        if res_data.get("engine") in ("chimera","chimera_soulx") or job.get("engine") in ("chimera","chimera_soulx"):
             rate = res_data.get("pricingUnitSeconds")
             plan = job.get("chimeraPlan") or {}
             if (type(rate) is not int or rate <= 0 or not res_data.get("pricingDigest")
@@ -1816,9 +1816,9 @@ def settle_credits_and_complete_job(
                     job_kind=res_data.get("jobKind"), score_id=res_data.get("scoreId"),
                     score_version_no=res_data.get("scoreVersionNo"),
                 ),
-                **({"pricingUnitSeconds": rate, "engine": "chimera",
+                **({"pricingUnitSeconds": rate, "engine": res_data["engine"],
                     "pricingVersion": res_data["pricingVersion"], "pricingDigest": res_data["pricingDigest"]}
-                   if res_data.get("engine") == "chimera" else {}),
+                   if res_data.get("engine") in ("chimera","chimera_soulx") else {}),
                 "amount": -actual_credits_for_job,
                 "reservedDelta": -estimated_credits,
                 "reservedAfter": accounting.new_reserved,
@@ -1858,7 +1858,7 @@ def settle_credits_and_complete_job(
                 },
                 "quote_id": res_data.get("quoteId"),
                 "pricing_version": res_data.get("pricingVersion", SYNTHESIS_PRICING_VERSION),
-                **({"vocal_pricing_unit_seconds": rate} if res_data.get("engine") == "chimera" else {}),
+                **({"vocal_pricing_unit_seconds": rate} if res_data.get("engine") in ("chimera","chimera_soulx") else {}),
             },
             "updatedAt": now,
         }

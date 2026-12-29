@@ -11,6 +11,7 @@ import re
 import tempfile
 from pathlib import Path
 
+from . import composite
 from .catalog import (
     CATALOG,
     PIN,
@@ -196,7 +197,12 @@ async def _run(projection, controls, limit, output, watch=None):
     ).encode()
     if len(payload) > 2_000_000:
         raise ValueError("CHIMERA plan too large")
-    cmd = ["node", "--max-old-space-size=256", str(ROOT / "worker.mjs"), str(WASM)]
+    binary = WASM
+    if "soulx" in controls:
+        from src.soulx.runtime import wasm
+
+        binary = wasm()
+    cmd = ["node", "--max-old-space-size=256", str(ROOT / "worker.mjs"), str(binary)]
     cmd.append(str(output))
     child = await asyncio.create_subprocess_exec(
         *cmd,
@@ -252,17 +258,29 @@ def resolve_settings(profile, args, *, duration, limit=300, prior=None):
         )
     ) or args.get("solfege_pronunciation_patch"):
         raise ValueError("Use only native CHIMERA controls for this singer")
-    request = validate(args.get("chimera", {}), schema())
+    combined = profile.get("engine") == composite.ENGINE
+    fields = (
+        composite.schema(composite.effective(profile, args["language"]))
+        if combined
+        else schema()
+    )
+    request = validate(args.get("chimera", {}), fields)
     if bool(request.get("base_take_id")) != bool(prior):
         raise ValueError("Invalid reference take")
     policy = request.get("pitch_policy", (prior or {}).get("pitch_policy", "written"))
-    controls, changes = resolve_controls(
-        profile, request.get("controls", {}), (prior or {}).get("controls")
-    )
+    patch = request.get("controls", {})
+    previous = (prior or {}).get("controls")
+    if combined:
+        controls, changes = composite.resolve(
+            profile, args["language"], patch, previous
+        )
+    else:
+        controls, changes = resolve_controls(profile, patch, previous)
     return {
-        "engine": "chimera",
+        "engine": profile["engine"],
         "singer": profile["id"],
-        "revision": revision(),
+        **({"language": args["language"]} if combined else {}),
+        "revision": composite.revision() if combined else revision(),
         "profile": digest(profile),
         "controls": controls,
         "pitch_policy": policy,
@@ -273,27 +291,54 @@ def resolve_settings(profile, args, *, duration, limit=300, prior=None):
     }
 
 
-async def render(score, args, watch=None):
+async def render(score, args, watch=None, *, pool=None):
     frozen = args["_chimera"]
-    if frozen["revision"] != revision() or frozen["singer"] != args["voicebank"]:
+    combined = frozen["engine"] == composite.ENGINE
+    if combined:
+        from src.api.voicebank_cache import get_manifest_voicebank_metadata
+
+        profile = get_manifest_voicebank_metadata(frozen["singer"])
+        if (
+            pool is None
+            or digest(profile) != frozen["profile"]
+            or frozen["language"] != args["language"]
+            or profile["engine"] != composite.ENGINE
+        ):
+            raise ValueError("Composite singer or language mismatch")
+    if (
+        frozen["revision"] != (composite.revision() if combined else revision())
+        or frozen["singer"] != args["voicebank"]
+    ):
         raise ValueError("CHIMERA version or singer changed")
     projection = project(
         score, args, frozen["fit_template"], frozen["pitch_policy"], frozen["limit"]
     )
     with tempfile.TemporaryDirectory(prefix="chimera-") as tmp:
         file = Path(tmp) / "voice.f32"
+
+        async def progress(fraction):
+            await watch(0.45 * fraction)
+
         plan = await asyncio.wait_for(
             _run(
                 projection,
                 frozen["controls"],
                 frozen["limit"],
                 file,
-                watch,
+                progress if combined and watch else watch,
             ),
             600,
         )
         import numpy as np
 
+        if combined:
+            if watch:
+                await watch(0.5)
+            file = await asyncio.wait_for(
+                pool.convert(Path(tmp), frozen["controls"], watch), 1650
+            )
+            if watch:
+                await watch(1.0)
         pcm = np.fromfile(file, dtype="<f4")
         if (
             len(pcm) != plan["render_frames"]
@@ -316,10 +361,11 @@ def bind_price(plan, duration, credits, *, item_id, instrumental=0):
 
     from .catalog import unit
 
+    engine = plan.get("engine", "chimera")
     price = {
-        "pricingUnitSeconds": unit(),
+        "pricingUnitSeconds": unit(engine),
         "pricingVersion": SYNTHESIS_PRICING_VERSION,
-        "engine": "chimera",
+        "engine": engine,
     }
     price["pricingDigest"] = digest(
         [price, item_id, round(duration * 1000), credits, instrumental]

@@ -87,7 +87,7 @@ class SingAllRunner:
             settings = getattr(self.orchestrator, "_settings", None)
             render_transport = (getattr(settings, "sing_all_singing_transport", "dispatch")
                                 == "render_job")
-            if any(item.get("engine") == "chimera" for item in job.get("items", [])):
+            if any(item.get("engine") in ("chimera","chimera_soulx") for item in job.get("items", [])):
                 render_transport = False
             if job.get("status") not in ACTIVE_JOB_STATUSES:
                 if render_transport:
@@ -555,7 +555,7 @@ class SingAllRunner:
         }
         if item["mode"] == "solfege":
             args["solfege_pronunciation_patch"] = True
-        if item.get("engine") == "chimera":
+        if item.get("engine") in ("chimera","chimera_soulx"):
             if (item["chimeraPlan"]["singer"] != row["voice"]
                     or item["mode"] != "lyrics" or defer_dispatch):
                 raise ValueError("CHIMERA take changed")

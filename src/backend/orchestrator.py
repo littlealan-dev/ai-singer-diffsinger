@@ -368,7 +368,8 @@ class Orchestrator:
         self._premium_routing = PremiumSynthesisRouting(settings.synthesis_premium_routing)
         # One render slot per GPU MCP process: each serves one call at a time,
         # so MCP_GPU_WORKERS renders run at once and later ones wait for a slot.
-        self._gpu_render_slots = asyncio.Semaphore(max(1, settings.mcp_gpu_workers))
+        from src.soulx.runtime import RenderPool
+        self._gpu_render_slots = RenderPool(max(1, settings.mcp_gpu_workers))
         # Outside "inline" mode a preprocess job runs on the worker service,
         # inside the worker's request, rather than as a task in this process.
         self._preprocess_dispatcher = PreprocessDispatcher(
@@ -414,6 +415,7 @@ class Orchestrator:
         ]
         for task in tasks:
             task.cancel()
+        await self._gpu_render_slots.close()
         remaining = max(0.0, deadline - time.monotonic())
         if tasks and remaining <= 0:
             self._logger.warning(
@@ -955,7 +957,8 @@ class Orchestrator:
         synth_args.setdefault("expand_repeats", False)
         synth_args["score"] = score
         if synth_args.get("_chimera"):
-            async with self._cpu_slots:
+            combined = synth_args["_chimera"].get("engine") == "chimera_soulx"
+            async with self._gpu_render_slots.slot(True) if combined else self._cpu_slots:
                 return await self._render_and_save_audio(
                     session_id, score, synth_args, job_id=job_id, user_id=user_id,
                     output_storage_path=output_storage_path)
@@ -966,7 +969,7 @@ class Orchestrator:
             synth_args["voice_id"] = self._settings.default_voice_id
         if job_id is not None:
             synth_args["progress_job_id"] = job_id
-        async with self._gpu_render_slots:
+        async with self._gpu_render_slots.slot(False):
             return await self._render_and_save_audio(
                 session_id,
                 score,
@@ -999,7 +1002,8 @@ class Orchestrator:
                 ):
                     raise SynthesisStopped
 
-            synth_result = await render(score, synth_args, monitor)
+            synth_result = await render(score, synth_args, monitor,
+                **({"pool":self._gpu_render_slots} if native.get("engine")=="chimera_soulx" else {}))
             if job_id and not await asyncio.to_thread(
                 self._job_store.pass_stop_point, job_id, chimera_frames=len(synth_result["waveform"])
             ):
@@ -1235,12 +1239,16 @@ class Orchestrator:
                 if (existing.get("status") != "queued"
                         or (active_task is not None and not active_task.done())):
                     return SynthesisChatResponse({"type": "chat_progress", "job_id": job_id}, None)
-                if existing.get("engine") == "chimera" and existing.get("synthesisSpecJson"):
-                    if (existing.get("dispatchRoute") != "chimera" or self._chimera_dispatcher is None
+                if existing.get("engine") in ("chimera","chimera_soulx") and existing.get("synthesisSpecJson"):
+                    route = existing.get("dispatchRoute")
+                    dispatcher = (self._chimera_dispatcher if route == "chimera" else
+                                  self._premium_synthesis_dispatcher if route == "premium" else self._synthesis_dispatcher)
+                    if (dispatcher is None or dispatcher.route.variant != route
+                            or (route == "chimera") != (existing["engine"] == "chimera")
                             or existing.get("chimeraPlan") != arguments.get("_chimera")
                             or existing.get("parentJobId") != parent["jobId"]):
                         raise ValueError("Invalid CHIMERA retry snapshot")
-                    await self._chimera_dispatcher.dispatch(job_id)
+                    await dispatcher.dispatch(job_id)
                     return SynthesisChatResponse({"type": "chat_progress", "job_id": job_id}, None)
                 retry_existing = True
         elif job_id is None:
@@ -1261,7 +1269,7 @@ class Orchestrator:
         )
         native = arguments.get("_chimera")
         if native:
-            audio_track = {**(audio_track or {}), "score_zero_seconds": 0.4, "engine": "chimera"}
+            audio_track = {**(audio_track or {}), "score_zero_seconds": 0.4, "engine": native["engine"]}
         create_fields = dict(
             job_id=job_id, user_id=user_id, status="queued",
             input_path=job_input_storage_path or input_path,
@@ -1282,7 +1290,7 @@ class Orchestrator:
             step="queued",
             message="Got it, getting ready to sing...",
             progress=0.0,
-            **({"engine": "chimera", "chimeraPlan": native,
+            **({"engine": native["engine"], "chimeraPlan": native,
                 "pricingUnitSeconds": native["pricingUnitSeconds"],
                 "pricingVersion": native["pricingVersion"], "pricingDigest": native["pricingDigest"],
                 "scoreZeroFrame": 19200, "tailFrames": 28800, "sampleRate": 48000} if native else {}),
@@ -1742,7 +1750,7 @@ class Orchestrator:
             spec["score"] = score
             spec["inputPath"] = input_path
         dispatcher = self._synthesis_dispatcher
-        if arguments.get("_chimera"):
+        if (arguments.get("_chimera") or {}).get("engine") == "chimera":
             if self._chimera_dispatcher is None:
                 raise JobDispatchError("CHIMERA route unavailable")
             dispatcher = self._chimera_dispatcher
@@ -1878,7 +1886,10 @@ class Orchestrator:
             await self._fail_undelivered_synthesis_job(job_id)
             return
         is_cpu = job.get("dispatchRoute") == "chimera"
-        if is_cpu != bool((spec.get("arguments") or {}).get("_chimera")):
+        native = (spec.get("arguments") or {}).get("_chimera")
+        if is_cpu != bool(native and native.get("engine") == "chimera") or (
+            native and (native != job.get("chimeraPlan") or native.get("engine") != job.get("engine"))
+        ):
             raise ValueError("Mismatched synthesis route")
         route = (self._chimera_dispatcher if is_cpu else self._synthesis_dispatcher).route
         lease_seconds = route.lease_seconds
@@ -1911,7 +1922,7 @@ class Orchestrator:
 
         try:
             score = await self._load_dispatched_synthesis_score(spec)
-            if is_cpu:
+            if native:
                 from src.chimera.engine import score_digest
                 if not isinstance(score, dict) or score_digest(score) != spec.get("scoreDigest"):
                     raise ValueError("Invalid frozen CHIMERA score")
@@ -1941,8 +1952,8 @@ class Orchestrator:
         if current is not None:
             # Lets shutdown cancel this run, so it is handed back for a retry.
             self._synthesis_tasks[job_id] = current
-        token = cpu_claim.set((job_id, worker_id)) if is_cpu else None
-        if is_cpu and spec.get("outputStoragePath"):
+        token = cpu_claim.set((job_id, worker_id)) if native else None
+        if native and spec.get("outputStoragePath"):
             path = spec["outputStoragePath"]
             spec["outputStoragePath"] = f"{path.rsplit('/', 1)[0]}/attempt-{attempt}/{path.rsplit('/', 1)[1]}"
         try:
@@ -8484,7 +8495,7 @@ class Orchestrator:
             if isinstance(entry, dict) and entry.get("id")
         }
         details = details_by_id.get(voicebank_id, {})
-        if details.get("engine") == "chimera":
+        if details.get("engine") in ("chimera","chimera_soulx"):
             return synth_args
         voice_colors = details.get("voice_colors")
         valid_styles = {
@@ -8546,7 +8557,7 @@ class Orchestrator:
                     {
                         "id": voicebank_id,
                         "name": info.get("name") or entry.get("name") or voicebank_id,
-                        **(info if info.get("engine") == "chimera" else {}),
+                        **(info if info.get("engine") in ("chimera","chimera_soulx") else {}),
                         "profile_gender": info.get("profile_gender"),
                         "supported_range": info.get("supported_range"),
                         "optimal_range": info.get("optimal_range"),
@@ -8573,8 +8584,8 @@ class Orchestrator:
         if not voicebank_ids:
             return tools
         from src.chimera.catalog import schema as native_schema, enabled
-        singers = [row for row in (self._cached_voicebank_details or []) if row.get("engine") == "chimera"]
-        native = bool(singers) and enabled()
+        singers = [row for row in (self._cached_voicebank_details or []) if row.get("engine") in ("chimera","chimera_soulx")]
+        native = any(enabled(engine=row["engine"]) for row in singers)
         updated: List[Dict[str, Any]] = []
         for tool in tools:
             tool_copy = copy.deepcopy(tool)
@@ -8627,11 +8638,12 @@ class Orchestrator:
         )):
             raise ValueError("Only public singer controls can be supplied")
         profile = get_manifest_voicebank_metadata(args.get("voicebank", ""))
-        if profile.get("engine") != "chimera":
+        if profile.get("engine") not in ("chimera","chimera_soulx"):
             if "chimera" in args:
                 raise ValueError("Choose a CHIMERA singer to use native controls")
             return None
-        if not enabled(sing_all=parent) or not profile["enabled"] or not self._chimera_dispatcher:
+        if (not enabled(sing_all=parent,engine=profile["engine"]) or not profile["enabled"]
+                or (profile["engine"] == "chimera" and not self._chimera_dispatcher)):
             raise ValueError("CHIMERA singer or route unavailable")
         prior = None
         request = args.get("chimera", {})
@@ -8961,7 +8973,7 @@ class Orchestrator:
                 followup_prompt=json.dumps(problem), action_required_payload=problem,
                 explicit_verse_number=selected_explicit_verse_number)
         estimate = estimate_synthesis_credits(
-            **({"vocal_pricing_unit_seconds": catalog.unit()} if native else {}),
+            **({"vocal_pricing_unit_seconds": catalog.unit(native["engine"])} if native else {}),
             vocal_duration_seconds=duration_seconds,
             vocal_part_id=str(quote_args.get("part_id") or "") or None,
             expand_repeats=expand_repeats,

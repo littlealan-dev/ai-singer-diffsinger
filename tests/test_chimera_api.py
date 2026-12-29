@@ -113,7 +113,8 @@ def test_native_quote_and_confirm(client, singer, monkeypatch, case):
 
 @built
 @pytest.mark.parametrize("loaded", [None, "1", "2"], ids=["fresh", "same", "different"])
-def test_sing_all_verse_at_dispatch(singer, monkeypatch, tmp_path, loaded):
+@pytest.mark.parametrize("combined", [False, True])
+def test_sing_all_verse_at_dispatch(singer, monkeypatch, tmp_path, loaded, combined):
     """SIG-254: quote and confirm without loading lyrics or planning a take."""
     from test_sing_all_quote import _route, _row
 
@@ -124,6 +125,14 @@ def test_sing_all_verse_at_dispatch(singer, monkeypatch, tmp_path, loaded):
     from src.chimera import engine
 
     monkeypatch.setenv("CHIMERA_SING_ALL_ENABLED", "true")
+    if combined:
+        from src.api.voicebank_cache import get_manifest_voicebank_metadata
+
+        monkeypatch.delenv("VOICEBANK_MANIFEST_PATH")
+        monkeypatch.setenv("CHIMERA_SOULX_ENABLED", "true")
+        monkeypatch.setenv("CHIMERA_SOULX_SING_ALL_ENABLED", "true")
+        monkeypatch.setenv("CHIMERA_SOULX_VOCAL_CREDIT_DURATION_SECONDS", "60")
+        singer = get_manifest_voicebank_metadata("chimera_soulx_alto")
     xml = tmp_path / "two-verses.musicxml"
     xml.write_text("""<score-partwise version="3.1">
       <part-list><score-part id="P1"><part-name>Solo</part-name></score-part></part-list>
@@ -214,6 +223,14 @@ def test_sing_all_verse_at_dispatch(singer, monkeypatch, tmp_path, loaded):
     o._chimera_dispatcher = SimpleNamespace(
         mode="http", route=SimpleNamespace(variant="chimera"), dispatch=AsyncMock()
     )
+    if combined:
+        from src.backend.premium_routing import PremiumSynthesisRouting
+
+        o._premium_routing = PremiumSynthesisRouting("sing_all")
+        o._premium_synthesis_dispatcher = SimpleNamespace(
+            mode="http", route=SimpleNamespace(variant="premium"), dispatch=AsyncMock()
+        )
+        o._chimera_dispatcher = None
     start_route = next(
         route.endpoint
         for route in main.app.routes
@@ -225,7 +242,12 @@ def test_sing_all_verse_at_dispatch(singer, monkeypatch, tmp_path, loaded):
             "language": "de",
             "verse": "1",
             "rows": [
-                {"rowId": "a", "voice": SINGER, "voicePicked": "user", "include": True}
+                {
+                    "rowId": "a",
+                    "voice": singer["id"],
+                    "voicePicked": "user",
+                    "include": True,
+                }
             ],
         }
         quote = await quote_route(
@@ -238,10 +260,13 @@ def test_sing_all_verse_at_dispatch(singer, monkeypatch, tmp_path, loaded):
         o._router.call_tool.assert_not_called()
         job = jobs[0]
         item = job["items"][0]
-        assert item["engine"] == "chimera" and item["unitSeconds"] == 60
+        assert item["engine"] == singer["engine"] and item["unitSeconds"] == 60
         assert "plan" not in item["chimeraPlan"]
         await SingAllRunner(o)._start_take(job, {"itemId": item["itemId"]}, snapshot)
-        o._chimera_dispatcher.dispatch.assert_awaited_once_with(item["childJobId"])
+        dispatcher = (
+            o._premium_synthesis_dispatcher if combined else o._chimera_dispatcher
+        )
+        dispatcher.dispatch.assert_awaited_once_with(item["childJobId"])
         engine.project.assert_not_called()
         engine._run.assert_not_awaited()
         spec = json.loads(o._job_store.update_job.call_args.kwargs["synthesisSpecJson"])
@@ -249,3 +274,51 @@ def test_sing_all_verse_at_dispatch(singer, monkeypatch, tmp_path, loaded):
         assert spec["score"]["parts"][0]["notes"][0]["lyric"] == "Nacht"
 
     asyncio.run(scenario())
+
+
+def test_soulx_quote_and_confirm(client, monkeypatch):
+    from src.api.voicebank_cache import get_manifest_voicebank_metadata
+    from src.chimera import engine
+
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("CHIMERA_SOULX_ENABLED", "true")
+    monkeypatch.setenv("CHIMERA_SOULX_VOCAL_CREDIT_DURATION_SECONDS", "53")
+    monkeypatch.delenv("VOICEBANK_MANIFEST_PATH", raising=False)
+    test_client, app = client
+    o = app.state.orchestrator
+    voice = "chimera_soulx_alto"
+    o._cached_voicebank_details = [get_manifest_voicebank_metadata(voice)]
+    o._cached_voicebank_ids = [voice]
+    o._chimera_dispatcher = None
+    monkeypatch.setattr(
+        engine, "project", Mock(side_effect=AssertionError("early planning"))
+    )
+    edits = {
+        "vowelRounding": {"amount": 0.6},
+        "dsp": {"resonance": {"low_weight_db": 2.6}},
+    }
+    sid, model, started = _alto_verse_1_client(
+        test_client, app, voicebank=voice, language="de", chimera={"controls": edits}
+    )
+
+    def send(message):
+        response = test_client.post(f"/sessions/{sid}/chat", json={"message": message})
+        assert response.status_code == 200
+        return response.json()
+
+    msg = send("Rounder alto in German")
+    assert (
+        "dsp.resonance.low_weight_db" in msg["message"]
+        and "53 s per credit" in msg["message"]
+    )
+    assert _message_only_payload(model.tool_results[-1])["native_summary"]["changes"][
+        "vowelRounding.amount"
+    ] == [0, 0.6]
+    send("yes")
+    frozen = started["arguments"]["_chimera"]
+    assert (
+        frozen["controls"]["vibrato"] == 15
+        and frozen["controls"]["dsp"]["resonance"]["low_weight_db"] == 2.6
+    )
+    assert frozen["engine"] == "chimera_soulx"
+    engine.project.assert_not_called()
