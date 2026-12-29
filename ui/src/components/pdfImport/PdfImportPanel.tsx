@@ -156,8 +156,8 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
       {circled > 0 && ticked.some(Boolean) ? (
         <p className="pdf-review-line">
           {locked
-            ? `${circled} ${circled === 1 ? "spot" : "spots"} left to check · click a page to see them`
-            : `${circled} circled ${circled === 1 ? "bar" : "bars"} to check on the ticked pages · click a page to see them`}
+            ? `${circled} ${circled === 1 ? "spot" : "spots"} left for AI to fix · click a page to see ${circled === 1 ? "it" : "them"}`
+            : `${circled} ${circled === 1 ? "bar" : "bars"} in doubt on the ticked pages for AI to fix · click a page to see ${circled === 1 ? "it" : "them"}`}
         </p>
       ) : null}
       <div className="pdf-grid">
@@ -170,7 +170,7 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
                   <span className="pdf-chip-ring" aria-hidden="true" /> {view.circled}{" "}
                   {locked
                     ? view.circled === 1 ? "spot left" : "spots left"
-                    : view.circled === 1 ? "bar to check" : "bars to check"}
+                    : view.circled === 1 ? "bar in doubt" : "bars in doubt"}
                 </span>
               ) : null}
             </button>
@@ -276,7 +276,7 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
           <h2>Page {index + 1} of {views.length}</h2>
           <span className="pdf-small">
             {view.label}
-            {view.circled ? ` · ${view.circled} ${locked ? "left" : "circled"}` : view.bars ? ` · ${barsIn([view.bars])} bars` : ""}
+            {view.circled ? ` · ${view.circled} ${locked ? "left" : "in doubt"}` : view.bars ? ` · ${barsIn([view.bars])} bars` : ""}
           </span>
         </div>
         <div className="zoom-controls">
@@ -332,7 +332,7 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
           {view.marks.length
             ? `${touch ? "Tap" : "Point at"} a circle to see what ${
                 canContinue ? "I'll check. You don't need to fix anything: the AI does." : "is left."}`
-            : !view.bars ? "There is no music on this page." : canContinue ? "Nothing on this page looked doubtful. The AI still checks every bar." : "Nothing is circled on this page."}
+            : !view.bars ? "There is no music on this page." : canContinue ? "Nothing on this page looked doubtful. The AI still checks every bar." : "Nothing is in doubt on this page."}
         </span>
         {/* The chat's card has Fix It beside the panel; on a stacked layout the chat is out of view. */}
         {canContinue ? (

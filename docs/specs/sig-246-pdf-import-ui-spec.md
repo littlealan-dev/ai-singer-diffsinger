@@ -37,11 +37,11 @@ this:
 | # | The user | Chat panel (left) | Score panel (right) |
 |---|---|---|---|
 | 1 | Drops a PDF anywhere on the studio, or picks one with "Choose a file" or **+** → "Add a score…" | User bubble "Added {file}". The card bubble, with the lead line "Opening your PDF in the score panel…" | Header "Opening your PDF…". Three skeleton thumbnails, until the score is drawn |
-| 2 | Waits a few seconds (`POST` returns `choosing`) | Lead line: "I've opened your PDF in the score panel. Tick the pages you want as a score; they're all ticked to start." The card shows its title, composer, table and **Fix It · N cr** | Header "Choose the pages · {file}". `PagePicker`: thumbnails with ticks, "N bars to check" red chips, Select all / Select none, and a review line |
-| 3 | Ticks or unticks pages | The table (pages, bars, circled bars, time, total) and the button price update | Ticks change |
+| 2 | Waits a few seconds (`POST` returns `choosing`) | Lead line: "I've opened your PDF in the score panel. Tick the pages you want as a score; they're all ticked to start." The card shows its title, composer, table and **Fix It · N cr** | Header "Choose the pages · {file}". `PagePicker`: thumbnails with ticks, "N bars in doubt" red chips, Select all / Select none, and a review line |
+| 3 | Ticks or unticks pages | The table (pages, bars, bars in doubt, time, total) and the button price update | Ticks change |
 | 4 | Clicks a page | – | `PageViewer` opens inside the panel: the page at full width, with red circles. Hover or tap a circle for its handwritten note. ‹ › move between pages; Esc or ✕ closes. At 980 px wide or less, the viewer bar has its own **Fix It · N cr** |
 | 5 | Edits the title (optional) | The title field in the card | – |
-| 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} circled bars. About {m} min left. You can close this page. Your score will be here when you come back." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
+| 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} bars in doubt. About {m} min left. You can close this page. Your score will be here when you come back." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
 | 7 | Waits, or leaves and comes back | – | – |
 | 8 | – | The card shows "✓ Fixed · {N} cr". (If the budget ran out first, the studio goes back to step 2 as the next round, §2.1.) Below it, the chat model's message, e.g. "Your score is ready… Shall I Sing All, or which part and verse would you like first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
 
@@ -75,7 +75,7 @@ The score is committed only when a round finishes. Each round that fixes somethi
 | Notes | Fermata's own explanation (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. |
 | Ticks | every page, changeable | locked: the round carries on with round 1's bars (§5.3) |
 | Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
-| Price | 20 + 1 for every 20 bars, each counted on every staff that is printed, + 1 for each circled bar | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 20 instead of 15 when the saved agent can't be resumed. |
+| Price | 20 + 1 for every 20 bars, each counted on every staff that is printed, + 1 for each bar in doubt | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 20 instead of 15 when the saved agent can't be resumed. |
 | Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
 | Cancel | deletes the import | asks first, and reminds the user to download the score so far (§5.2) |
 | Expires | 24 h after the drop | 7 days after the round ended |
@@ -218,14 +218,14 @@ PDF to score
 ┌───────────────────┬──────────┐
 │ Pages             │ 2–7      │                       # pageRanges() of the ticked pages: "2–5, 7"
 │ Bars on all staves│ 168      │                       # quote.bars: the bars on the ticked pages, each once per staff
-│ Circled bars      │ 17       │                       # quote.circledBars: the circled bars on the ticked pages
+│ Bars in doubt     │ 17       │                       # quote.circledBars: the circled bars on the ticked pages
                                                        # from round 2, two rows instead: Bars to fix (quote.fixBars)
                                                        # and Spots to check (quote.checkSpots)
 │ Time              │ ~10 min  │                       # quote.etaSeconds
 │ Fix total         │ 46 cr    │                       # quote.credits
 └───────────────────┴──────────┘
 20 credits, plus 1 for every 20 bars and 1 for         # from quote.rule (§6.2), never hard-coded
-each circled bar. A bar counts once on each staff.     # from round 2: "15 credits, plus 1 for every 3 bars to fix
+each bar in doubt. A bar counts once on each staff.    # from round 2: "15 credits, plus 1 for every 3 bars to fix
                                                        # or spots to check."
 You have 120 cr · 74 left after      [ Fix It · 46 cr ]
 If you stop it, unused credits come back.                                    Cancel
@@ -236,10 +236,10 @@ If you stop it, unused credits come back.                                    Can
   line from §6.4 instead.
 - **Download the score so far** fetches `GET …/score-so-far.musicxml` and saves it as "{title} (not finished).musicxml".
 - **The price rule line** shows how the price is made: "{baseCredits} credits, plus 1 for every
-  {barsPerCredit} bars and 1 for each circled bar. A bar counts once on each staff." The numbers come from `quote.rule`,
+  {barsPerCredit} bars and 1 for each bar in doubt. A bar counts once on each staff." The numbers come from `quote.rule`,
   so the line always agrees with the server. The **bars** are the ones on the ticked pages, each counted once on every
-  staff the PDF prints there. A **circled bar** is one bar on one staff inside a red circle (backend §11).
-- **From round 2,** the table shows **Bars to fix** and **Spots to check** instead of Circled bars, and the rule line
+  staff the PDF prints there. A **bar in doubt** is one bar on one staff inside a red circle (backend §11 calls it a circled bar).
+- **From round 2,** the table shows **Bars to fix** and **Spots to check** instead of Bars in doubt, and the rule line
   reads "{baseCredits} credits, plus 1 for every {circledBarsPerCredit} bars to fix or spots to check." A bar to fix is
   one bar on one staff inside a circle that is still to fix; a fix with no bar counts as 1. A spot to check counts 1
   however many bars it covers.
@@ -270,15 +270,15 @@ If you stop it, unused credits come back.                                    Can
 - **`Reading`:** three skeleton thumbnails, shown in the panel until the record, the PDF and its page map are in.
 - **`PagePicker`:**
   - a grid of page thumbnails: the PDF's pages (§5.5), in their own shape and with their own numbers. Each has a
-    checkbox, the page number, "Bars a–b", and the "N bars to check" red-ring chip, shown when N is above 0;
+    checkbox, the page number, "Bars a–b", and the "N bars in doubt" red-ring chip, shown when N is above 0;
   - a PDF page where Fermata found no music, such as a programme's cover, says "No music". It has no bars, so it
     can't be ticked; the agent still gets the whole PDF;
-  - **N, a page's circled bars,** is counted by the UI: the staff-bars inside the circles on that page, from the
+  - **N, a page's bars in doubt,** is counted by the UI: the staff-bars inside the circles on that page, from the
     questions' `barIndexes` and staves, each counted once, plus 1 for an item with no bar (from round 2). A bar sits on one page,
     so the pages' counts add up to the import's. The quote counts the same way over the ticked pages. The card
     shows the quote's;
   - **Select all / Select none**;
-  - the review line: "{n} circled bars to check on the ticked pages · click a page to see them";
+  - the review line: "{n} bars in doubt on the ticked pages for AI to fix · click a page to see them";
   - clicking the thumbnail opens the viewer; the checkbox only toggles.
   - a ticked page has a purple outline. An unticked one only loses the tick and the outline: its picture stays as
     clear as the others (Alan, 2026-12-27).
@@ -288,7 +288,7 @@ If you stop it, unused credits come back.                                    Can
     Otherwise the PDF's pages again, with the pages holding `chosenBars` ticked;
   - the ticks are locked, with the tooltip "This round carries on with the pages you chose";
     Select all / Select none are hidden;
-  - the chip reads "N spots left" and the review line "{n} spots left to check · click a page to see them".
+  - the chip reads "N spots left" and the review line "{n} spots left for AI to fix · click a page to see them".
 - **`PageViewer`:**
   - the page at the panel's width, at most 760 px. A PDF's page is drawn again at each size, so it stays sharp;
   - **− / + zoom** (Alan, 2026-12-27): 50% to 300% of that width, with the size shown between them (not at 640 px or
@@ -585,7 +585,7 @@ export type PdfImportQuote = {
 | `song_busy` | 409 | the Song is singing or has another import, and `replace` wasn't set | the existing "busy" copy for uploads |
 | `credits_locked` | 402 | the existing upload rule | the existing paywall |
 | `reader_unavailable` | 503 | the PDF reader service can't be reached (no record is made) | "I couldn't open PDFs just now. Try again in a minute." |
-| refused `pdf_scanned` | 201 | no printed music vectors (a scan or a photo) | "This PDF is a scan or a photo. I can read PDFs made by notation software (MuseScore, Sibelius, Finale, Dorico…). If you have the MusicXML, add that instead." |
+| refused `pdf_scanned` | 201 | no printed staff lines (not a score, a scan or a photo) | "I couldn't find sheet music in this PDF. I can't read scans or photos. Try another PDF, or upload a MusicXML file instead." |
 | refused `pdf_unreadable` | 201 | Fermata can't read it | "I couldn't read the music in this PDF. If you have the MusicXML, add that instead." |
 | refused `pdf_encrypted` | 201 | password-protected | "This PDF is password-protected. Remove the password and add it again." |
 | refused `pdf_too_many_pages` | 201 | over `maxPages` | "This PDF has more than {maxPages} pages. Try a PDF of just the piece you want." |

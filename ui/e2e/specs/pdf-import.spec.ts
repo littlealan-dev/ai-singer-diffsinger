@@ -355,12 +355,12 @@ test("a PDF opens as its own pages, all ticked, and the price follows the ticks"
   await expect(cell(page, "Pages")).toHaveText("1–3");
   expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
   await expect(cell(page, "Bars on all staves")).toHaveText(String(3 * BARS));
-  await expect(cell(page, "Circled bars")).toHaveText("10");
+  await expect(cell(page, "Bars in doubt")).toHaveText("10");
   await expect(cell(page, "Fix total")).toHaveText("57 cr");
-  await expect(card(page)).toContainText("20 credits, plus 1 for every 20 bars and 1 for each circled bar. A bar counts once on each staff.");
+  await expect(card(page)).toContainText("20 credits, plus 1 for every 20 bars and 1 for each bar in doubt. A bar counts once on each staff.");
   await expect(card(page)).toContainText("You have 120 cr · 63 left after");
-  await expect(pages(page).first()).toContainText("9 bars to check");
-  await expect(pages(page).nth(2)).toContainText("1 bar to check");
+  await expect(pages(page).first()).toContainText("9 bars in doubt");
+  await expect(pages(page).nth(2)).toContainText("1 bar in doubt");
   await expect(page.locator(".score-header")).toBeHidden();
   await expect(page.getByTestId("sing-all-button")).toBeDisabled();
 
@@ -370,8 +370,8 @@ test("a PDF opens as its own pages, all ticked, and the price follows the ticks"
   expect(backend.quotes[1]).toEqual({ barRanges: [bars[0], [bars[2][0], BARS]] });
   await expect(cell(page, "Pages")).toHaveText("1, 3");
   await panel(page).getByRole("checkbox", { name: "Page 1", exact: true }).uncheck({ force: true });
-  await expect(cell(page, "Circled bars")).toHaveText("1");
-  await expect(panel(page)).toContainText("1 circled bar to check on the ticked pages");
+  await expect(cell(page, "Bars in doubt")).toHaveText("1");
+  await expect(panel(page)).toContainText("1 bar in doubt on the ticked pages for AI to fix · click a page to see it");
   const left = 3 * (BARS - bars[1][1]);
   await expect(cell(page, "Bars on all staves")).toHaveText(String(left));
   await expect(fixIt(page)).toHaveText(`Fix It · ${20 + Math.ceil(left / 20) + 1} cr`);
@@ -492,7 +492,7 @@ test("the bars of a long rest all count, and each has its own circle on it", asy
   const bars = await pageBars(page);
   expect(bars[bars.length - 1][1]).toBe(BARS);
   expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
-  await expect(pages(page).nth(2)).toContainText("2 bars to check");
+  await expect(pages(page).nth(2)).toContainText("2 bars in doubt");
 
   await panel(page).getByRole("button", { name: `Open page ${bars.length}` }).click();
   const viewer = page.getByRole("dialog", { name: `Page ${bars.length}`, exact: true });
@@ -539,7 +539,7 @@ test("Fix It to done: progress, a reload, then the score and the chat model's me
   await card(page).getByLabel("Song title").fill("My Hymn");
   await fixIt(page).click();
   await expect(card(page)).toContainText("My Hymn");
-  await expect(card(page)).toContainText(`checking all ${BARS} bars, starting with the 10 circled bars. About 5 min left.`);
+  await expect(card(page)).toContainText(`checking all ${BARS} bars, starting with the 10 bars in doubt. About 5 min left.`);
   await expect(card(page).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
   expect(backend.repairs[0].title).toBe("My Hymn");
   await page.reload();
@@ -937,7 +937,7 @@ test("a changed quote is read again, and never charged silently", async ({ page 
 });
 
 const REFUSED: Record<string, string> = {
-  pdf_scanned: "This PDF is a scan or a photo.",
+  pdf_scanned: "I couldn't find sheet music in this PDF. I can't read scans or photos. Try another PDF, or upload a MusicXML file instead.",
   pdf_unreadable: "I couldn't read the music in this PDF.",
   pdf_encrypted: "This PDF is password-protected.",
   pdf_too_many_pages: "This PDF has more than 40 pages.",

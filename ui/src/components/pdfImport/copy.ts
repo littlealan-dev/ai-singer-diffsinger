@@ -35,7 +35,7 @@ export function errorCopy(code: string | undefined, limits: ImportLimits): strin
     case "song_busy":
       return "Something is still running in this song. Stop it first, or wait for it to finish.";
     case "pdf_scanned":
-      return "This PDF is a scan or a photo. I can read PDFs made by notation software (MuseScore, Sibelius, Finale, Dorico…). If you have the MusicXML, add that instead.";
+      return "I couldn't find sheet music in this PDF. I can't read scans or photos. Try another PDF, or upload a MusicXML file instead.";
     case "pdf_unreadable":
       return "I couldn't read the music in this PDF. If you have the MusicXML, add that instead.";
     case "pdf_encrypted":

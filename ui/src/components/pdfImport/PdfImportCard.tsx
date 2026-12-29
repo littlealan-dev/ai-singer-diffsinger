@@ -110,7 +110,7 @@ function Choosing({ record, controls, onTopUp }: {
                     <Row name="Spots to check" value={quote?.checkSpots ?? "…"} />
                   </>
                 ) : (
-                  <Row name="Circled bars" value={quote?.circledBars ?? "…"} />
+                  <Row name="Bars in doubt" value={quote?.circledBars ?? "…"} />
                 )}
                 <Row name="Time" value={quote ? `~${minutes(quote.etaSeconds)} min` : "…"} />
                 <tr className="sing-all-total"><td>Fix total</td><td className="sing-all-num">{quote ? `${quote.credits} cr` : "…"}</td></tr>
@@ -122,7 +122,7 @@ function Choosing({ record, controls, onTopUp }: {
                 {rule.barsPerCredit ? `1 for every ${rule.barsPerCredit} bars and ` : null}
                 {locked
                   ? `1 for every ${rule.circledBarsPerCredit} bars to fix or spots to check.`
-                  : `1 for ${rule.circledBarsPerCredit === 1 ? "each circled bar" : `every ${rule.circledBarsPerCredit} circled bars`}. A bar counts once on each staff.`}
+                  : `1 for ${rule.circledBarsPerCredit === 1 ? "each bar in doubt" : `every ${rule.circledBarsPerCredit} bars in doubt`}. A bar counts once on each staff.`}
               </span>
             ) : null}
             {problem ? <p className="pdf-problem" role="alert">{problem}</p> : null}
@@ -291,7 +291,7 @@ function Working({ record, controls }: { record: PdfImport; controls: PdfImportC
       </div>
       <p className="sing-all-muted pdf-small" aria-live="polite">
         Fixing your score: checking all {barsIn(repair.barRanges)} bars
-        {circled ? `, starting with the ${plural(circled, record.round > 1 ? "circled spot" : "circled bar")}` : ""}.{eta} You can
+        {circled ? `, starting with the ${record.round > 1 ? plural(circled, "spot left", "spots left") : plural(circled, "bar in doubt", "bars in doubt")}` : ""}.{eta} You can
         close this page. Your score will be here when you come back.
       </p>
       <Notes notes={repair.notes ?? []} startedAt={repair.startedAt} />
