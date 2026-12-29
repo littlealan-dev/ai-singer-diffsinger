@@ -27,7 +27,7 @@ The agent is the one we tested last (prompt v2.5, 2026-12-19). What changes is w
 | Prompt | v2.5 | the same, plus one line (Alan, 2026-12-26): transcribe what the PDF shows, don't assume, zoom in | v2.6 (adds rounds) |
 | Tools | `run`, `look`, `engrave_check`, `submit` | the same | the same |
 | Validator | `harness/validate.py` | the backend's port (SIG-252, merged) | the same |
-| Budget | set by hand | from the quote: credits × $0.10 | the same |
+| Budget | set by hand | from the quote: credits × $0.11 | the same |
 
 None of the tests ran in Cloud Run. They used Google's sandbox, with the loop on the Mac.
 
@@ -62,6 +62,20 @@ Fix It
 
   passed or ran out: save what the last check found (P0, P1, P2) in the record's `checks`
 ```
+
+**What the user sees meanwhile** (Alan, 2026-12-28). Our code saves it, not the agent:
+
+```
+run, look and engrave_check carry a `note`: one line the agent writes for the user
+when the call arrives, before the tool runs:  add the note to the record's `repair.notes`
+after engrave_check has made its PDF:
+    the file changed since the last saved version  -> save the PDF as the next version, `repair.liveScore` = it
+    it didn't change, or it can't be engraved      -> nothing
+saving fails                                      -> log it; the repair goes on
+```
+
+`submit` has no note: its `changes` say what was done, and a missing note must not cost the final hand-in. The app reads
+both as it polls (UI spec §5.3).
 
 ### 3.1 When the budget or the time runs out (Alan, 2026-12-25)
 
@@ -121,7 +135,8 @@ The agent runs code that the model writes, on input from an unknown PDF.
 - **The container** gets no network, no keys, none of the Mac's folders and a non-root user. It has limits on memory
   (4 GB), CPUs (2) and processes. It deletes itself after the time limit, even if the backend dies.
 - **No network means no open port.** The backend talks to the runner through `docker exec`.
-- **Only two kinds of file come out:** PNG for `look`, MusicXML for `engrave_check` and `submit`. Both are size-checked.
+- **Only these files come out:** PNG for `look`, MusicXML for `engrave_check` and `submit`. Both are size-checked. With them comes the check's
+  own PDF of the score, which our `picture.py` makes and the user sees (at most 10 MB).
 - **Before the first run, and after a change to `docker/pdf-import-sandbox/` or `validate/engrave.py`:** start Docker and
   run `scripts/build_pdf_import_sandbox_local.sh`.
 - **Docker isolates less than Google's sandbox,** so the `docker` version refuses to start unless `APP_ENV=dev`.
@@ -150,9 +165,10 @@ The agent runs code that the model writes, on input from an unknown PDF.
 
 - Carrying on in round 2 and later: resuming the agent, and the lower price.
 - The card coming back after a crash (the repair ends as failed), and the email.
-- Choosing only some bars: Fix It in real mode is refused (`whole_score_only`) unless every bar is chosen, until its
-  prompt sentence is worded.
 - The Cloud Run Job, the cloud sandbox and everything in production.
+
+Choosing only some bars came later: see the [selected pages spec](sig-246-selected-pages-spec.md). Fix It is refused
+(`whole_score_only`) only when the first check couldn't match the chosen bars to the PDF.
 
 ## 9. Decisions
 

@@ -13,10 +13,9 @@ from pydantic import BaseModel
 
 from src.musicxml.full_score import FullScore
 
-from .bars import missing_bars
 from .budget import expected_seconds
 from .fermata import FermataReview
-from .validate import Validation
+from .places import Staff, bar_places, doubtful_staves, mapped_boxes, occurrence, places, score_staves, staff_names
 
 
 class ImportErrorCode(Exception):
@@ -24,13 +23,6 @@ class ImportErrorCode(Exception):
         super().__init__(code)
         self.status = status
         self.code = code
-
-
-class Staff(BaseModel):
-    partId: str
-    partName: str
-    staff: int
-    staffCount: int
 
 
 class PdfQuestion(BaseModel):
@@ -41,13 +33,12 @@ class PdfQuestion(BaseModel):
     barIndexes: list[int]
     staves: list[Staff]
     need: Literal["fix", "check"] | None = None
-    category: str | None = None
-    beforeBar: bool | None = None  # insertion before the first matched measure
     why: str | None = None  # the PDF reader's own explanation, word for word
 
 
 class Rule(BaseModel):
     baseCredits: int
+    barsPerCredit: int
     circledBarsPerCredit: int
     rateVersion: str
 
@@ -55,7 +46,7 @@ class Rule(BaseModel):
 class PdfImportQuote(BaseModel):
     quoteId: str
     barRanges: list[tuple[int, int]]
-    bars: int
+    bars: int  # each chosen bar once on every staff that is printed
     circledBars: int
     credits: int
     rule: Rule
@@ -64,137 +55,77 @@ class PdfImportQuote(BaseModel):
     expiresAt: str
 
 
-def _staff_bars(q: PdfQuestion):
-    return {(i, s.partId, s.staff) for i in q.barIndexes for s in q.staves}
+def _visible_runs(bars, doubtful, visible):
+    """A question pairs every bar with every listed staff. Split at gaps and changes of staff."""
+    wanted = {(s.partId, s.staff) for s in doubtful}
+    runs = []
+    run = []
+    for i in sorted(set(bars)):
+        rows = wanted & visible[i]
+        if not rows:
+            continue
+        if not run or i != run[-1] + 1 or rows != runs[-1][0]:
+            run = []
+            runs.append((rows, run))
+        run.append(i)
+    return runs
 
 
-def _system_bars(review: FermataReview):
-    # A place has one box per staff. Its horizontal extent repeats across
-    # the staves, and the next system starts back at the left margin.
-    systems = {}
-    for page in review.pages:
-        current = []
-        previous = None
-        for box in page.bars:
-            pos = (box.number, box.bbox[0], box.bbox[2])
-            if pos == previous:
-                continue
-            if previous and pos[1] < previous[2] - 0.5:
-                current = []
-            current.append(box.number)
-            systems[page.page - 1, box.number] = current
-            previous = pos
-    return systems
-
-
-def _staves(score: FullScore) -> list[Staff]:
-    return [
-        Staff(partId=part["id"], partName=part["name"], staff=num, staffCount=part["staves"])
-        for part in score.parts
-        for num in range(1, part["staves"] + 1)
-    ]
-
-
-def reading_questions(score: FullScore, review: FermataReview, gate: Validation) -> list[dict]:
-    """Only return card fields. Gate details stay private."""
+def reading_questions(score: FullScore, review: FermataReview) -> list[dict]:
+    """The reader's own doubts: the bars it couldn't read, and those it read but isn't sure of."""
+    found = places(review)
+    names = staff_names(score, found)
+    staves = score_staves(score)
+    printed = {i: found[k] for i, k in enumerate(bar_places(score, found), 1)}
+    labels = {m["index"]: m["number"] for m in score.measures}
     indexes = defaultdict(list)
-    for m in score.measures:
-        indexes[m["number"]].append(m["index"])
-    staves = _staves(score)
-    aliases = {}
-    parts = {part["id"]: part for part in score.parts}
-    for staff in staves:
-        part = parts[staff.partId]
-        for name in (part["id"], part["name"], part["abbreviation"]):
-            if name:
-                aliases.setdefault(name, staff)
-                aliases[f"{name}.{staff.staff}"] = staff
-
-    systems = _system_bars(review)
-    # Reader labels can differ from MusicXML ids. Infer unknown names
-    # from the vertical order on a complete system.
-    for page in review.pages:
-        place = defaultdict(list)
-        for box in page.bars:
-            place[box.number].append(box)
-        for boxes in place.values():
-            if len(boxes) == len(staves):
-                for box, staff in zip(sorted(boxes, key=lambda b: b.bbox[1]), staves, strict=True):
-                    aliases.setdefault(box.staff, staff)
+    lines = defaultdict(list)
+    visible = {}
+    for i, place in printed.items():
+        indexes[labels[i]].append(i)
+        lines[place.line].append(i)
+        visible[i] = {(s.partId, s.staff) for _, s in mapped_boxes(place, names)}
 
     questions = []
-    covered = set()
     for q in review.questions:
-        labels = q.bars or [q.bar]
+        page = q.page + 1  # questions use zero-based pages
+        anchor = occurrence(indexes[q.bar], printed, page, q.spot)
+        if anchor is None:
+            continue
+        doubtful = [names[s] for s in q.staves if s in names]
         if q.kind == "part":
-            labels = systems.get((q.page, q.bar), labels)
-        bars = sorted({i for n in labels for i in indexes[n]})
-        named = [aliases[s] for s in q.staves if s in aliases]
-        item = PdfQuestion(
-            id=q.id,
-            kind=q.kind,
-            bar=labels[0],
-            bars=labels,
-            barIndexes=bars,
-            staves=staves if q.kind == "part" else named or staves,
-            why=q.why or None,
-        )
-        questions.append(item)
-        covered.update(_staff_bars(item))
-    return _dump(questions + _gate_questions(score, gate, covered))
+            # The voices in q.staves are alternatives. The spot identifies the printed row of this system.
+            bars = lines[printed[anchor].line]
+            if q.spot:
+                doubtful = doubtful_staves([printed[i] for i in bars], names, q.spot)
+            elif doubtful:
+                # A part question without a spot applies to the printed system as a whole.
+                doubtful = staves
+        else:
+            bars = []
+            for label in q.bars or [q.bar]:
+                # Follow an explicit run from its resolved start, including across a page turn.
+                if label == q.bar and not bars:
+                    i = anchor
+                elif bars and labels.get(bars[-1] + 1) == label:
+                    i = bars[-1] + 1
+                else:
+                    i = occurrence(indexes[label], printed, page, q.spot)
+                if i is not None:
+                    bars.append(i)
 
-
-def _dump(questions):
-    return [q.model_dump(exclude_none=True) | {"bar": q.bar} for q in questions]
-
-
-def _gate_questions(score, gate, covered):
-    numbers = {m["index"]: m["number"] for m in score.measures}
-    staves = _staves(score)
-    questions = []
-    outside = False
-    for j, p in enumerate(gate.p1):
-        if p.category == "bars" and not p.bars:
-            continue
-        if not p.bars:
-            if outside:
-                continue
-            outside = True
-        labels = [numbers[i] for i in p.bars]
-        named = [staves[s - 1] for s in p.staves if 1 <= s <= len(staves)]
-        item = PdfQuestion(
-            id=f"check-{j}",
-            kind="check",
-            need="fix",
-            category=p.category,
-            bar=labels[0] if labels else None,
-            bars=labels,
-            barIndexes=p.bars,
-            staves=(named or staves) if labels else [],
-        )
-        if labels and _staff_bars(item) <= covered:
-            continue
-        questions.append(item)
-    # Each unmatched PDF bar has a page. The totals diagnostic and extra
-    # draft measures do not. Count these too to include trailing omissions.
-    pdf_count = sum(i is not None for i in gate.line_up.values()) + sum(
-        p.category == "bars" and not p.bars and p.page is not None for p in gate.p1
-    )
-    for j, (_, i, before) in enumerate(missing_bars(gate.line_up, pdf_count)):
-        # Each insertion costs one spot, including one before the first bar.
-        questions.append(
-            PdfQuestion(
-                id=f"check-missing-{j}",
-                kind="check",
-                need="fix",
-                category="bars",
-                bar=numbers[i],
-                bars=[numbers[i]],
-                barIndexes=[i],
-                beforeBar=True if before else None,
-                staves=[],
+        groups = _visible_runs(bars, doubtful, visible)
+        for rows, group in groups:
+            question = PdfQuestion(
+                id=q.id if len(groups) == 1 else f"{q.id}:{group[0]}",
+                kind=q.kind,
+                bar=labels[group[0]],
+                bars=[labels[i] for i in group],
+                barIndexes=group,
+                staves=[s for s in staves if (s.partId, s.staff) in rows],
+                why=q.why or None,
             )
-        )
+            questions.append(question.model_dump(exclude_none=True))
     return questions
 
 
@@ -227,31 +158,31 @@ def make_quote(record: dict, body: dict, quote_id: str, balance: int, now: datet
         raise ImportErrorCode(409, "import_not_choosing")
     ranges = body.get("barRanges")
     chosen = _chosen(ranges, record["barCount"])
-    spots = set()
-    missing = 0
-    outside = False
-    for raw in record["questions"]:
-        q = PdfQuestion.model_validate(raw)
-        if not q.barIndexes:
-            outside = True
-        elif not q.staves:
-            missing += int(bool(chosen.intersection(q.barIndexes)))
-        else:
-            spots.update(spot for spot in _staff_bars(q) if spot[0] in chosen)
-    count = len(spots) + missing + int(outside)
+    circled = {
+        (i, s.partId, s.staff)
+        for q in map(PdfQuestion.model_validate, record["questions"])
+        for i in chosen.intersection(q.barIndexes)
+        for s in q.staves
+    }
+    bars = sum(record["staffBars"][i - 1] for i in chosen)
     rule = Rule(
-        baseCredits=int(os.getenv("PDF_IMPORT_BASE_CREDITS", "25")),
-        circledBarsPerCredit=int(os.getenv("PDF_IMPORT_CIRCLED_BARS_PER_CREDIT", "3")),
-        rateVersion=os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-20"),
+        baseCredits=int(os.getenv("PDF_IMPORT_BASE_CREDITS", "20")),
+        barsPerCredit=int(os.getenv("PDF_IMPORT_BARS_PER_CREDIT", "20")),
+        circledBarsPerCredit=int(os.getenv("PDF_IMPORT_CIRCLED_BARS_PER_CREDIT", "1")),
+        rateVersion=os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-29"),
     )
-    credits = rule.baseCredits + math.ceil(count / rule.circledBarsPerCredit)
-    budget = Decimal(os.getenv("PDF_IMPORT_BUDGET_USD_PER_CREDIT", "0.10")) * credits
+    credits = (
+        rule.baseCredits
+        + math.ceil(bars / rule.barsPerCredit)
+        + math.ceil(len(circled) / rule.circledBarsPerCredit)
+    )
+    budget = Decimal(os.getenv("PDF_IMPORT_BUDGET_USD_PER_CREDIT", "0.11")) * credits
     fake = os.getenv("PDF_IMPORT_REPAIR_MODE", "fake") == "fake"
     quote = PdfImportQuote(
         quoteId=quote_id,
         barRanges=ranges,
-        bars=len(chosen),
-        circledBars=count,
+        bars=bars,
+        circledBars=len(circled),
         credits=credits,
         rule=rule,
         balance=balance,

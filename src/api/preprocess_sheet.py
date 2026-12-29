@@ -25,6 +25,7 @@ from src.api.voice_parts import (
     _lyric_kind,
     _lyric_stats_for_voice_part_range,
     _note_signature,
+    source_bars,
     _normalize_verse_number,
     _staff_scope_key,
     _staff_scope_measure_max_simultaneous_notes,
@@ -477,8 +478,7 @@ def _segments(
     lanes: list[Lane],
     voice_parts: list[dict],
     scope_notes: list[dict],
-    start: int,
-    end: int,
+    bars: list[int],
     cuts: set[int] = frozenset(),
 ) -> list[Segment]:
     density = _staff_scope_measure_max_simultaneous_notes(score, part_index=part_index, staff_scope=scope)
@@ -515,9 +515,9 @@ def _segments(
 
     annotations = _annotations(score, part, scope)
     result: list[Segment] = []
-    run_start = start
+    run_start = last = bars[0]
     previous: MeasureSignature | None = None
-    for measure in range(start, end + 1):
+    for measure in bars:
         lane_facts: list[tuple[str, bool]] = []
         for lane, ordinal in zip(lanes, lane_ordinals):
             native = max_source_density.get((source_voice[lane.source_voice_part_id], measure), 0) > ordinal
@@ -537,12 +537,12 @@ def _segments(
                 if voice in rests_by_bar.get(measure, ()) and (voice, measure) not in max_source_density
             ),
         )
-        if previous is not None and (signature != previous or measure in cuts):
-            result.append(Segment(part_index, scope, run_start, measure - 1, previous))
+        if previous is not None and (signature != previous or measure in cuts or measure != last + 1):
+            result.append(Segment(part_index, scope, run_start, last, previous))
             run_start = measure
-        previous = signature
+        previous, last = signature, measure
     if previous is not None:
-        result.append(Segment(part_index, scope, run_start, end, previous))
+        result.append(Segment(part_index, scope, run_start, last, previous))
     return result
 
 
@@ -605,8 +605,7 @@ def build_sheet_skeleton(
     analysis = _analyze_part_voice_parts(part, part_index)
     voice_parts = analysis["voice_parts"]
     indices = _build_part_region_indices(part, voice_parts)
-    span = indices["part_span"]
-    start, end = span["start_measure"], span["end_measure"]
+    bars = source_bars(score, part_index)
     existing_slots = _existing_lane_slots(score)
     source_slots: dict[str, int] = {}
     notes_by_scope: dict[str, list[dict]] = {}
@@ -628,7 +627,7 @@ def build_sheet_skeleton(
         )
         indexed_density = indices["staff_scope_simultaneous_density"].get(scope, {})
         max_density = max(max(measured_density.values(), default=1), indexed_density.get("max_simultaneous_notes", 1))
-        if not scoped_parts or start <= 0 or end < start:
+        if not scoped_parts or not bars:
             continue
         chord_density = indices["source_voice_chord_density"]
         lane_parts = [vp for vp in scoped_parts if str(vp["source_voice_id"]) != "_default"] or scoped_parts
@@ -680,7 +679,7 @@ def build_sheet_skeleton(
             ))
         skeleton.lanes.extend(scope_lanes)
         skeleton.segments.extend(_segments(
-            score, part, part_index, scope, scope_lanes, scoped_parts, scope_notes, start, end,
+            score, part, part_index, scope, scope_lanes, scoped_parts, scope_notes, bars,
             set((cuts or {}).get((part_index, scope), ())),
         ))
     skeleton.segments.sort(key=lambda segment: (

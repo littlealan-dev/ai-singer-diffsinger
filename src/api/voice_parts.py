@@ -234,8 +234,7 @@ def _build_part_region_indices(
 ) -> Dict[str, Any]:
     notes = visible_notes(part.get("notes"))
     by_voice_part_id = {str(vp["voice_part_id"]): str(vp["source_voice_id"]) for vp in voice_parts}
-    part_span = _get_measure_span(notes)
-    part_start, part_end = part_span
+    bars = _part_bars(part)
 
     # Regions where multiple notes start at the same offset for the same source voice.
     chord_measures: set[int] = set()
@@ -246,7 +245,7 @@ def _build_part_region_indices(
             continue
         voice = _voice_key(note.get("voice"))
         measure = int(note.get("measure_number") or 0)
-        if measure <= 0:
+        if not _has_bar(note):
             continue
         offset = round(float(note.get("offset_beats") or 0.0), 6)
         key = (voice, measure, offset)
@@ -275,7 +274,7 @@ def _build_part_region_indices(
             for note in notes
             if _is_countable_sung_note(note)
             and _voice_key(note.get("voice")) == "_default"
-            and int(note.get("measure_number") or 0) > 0
+            and _has_bar(note)
         }
     )
 
@@ -287,21 +286,19 @@ def _build_part_region_indices(
                 for note in notes
                 if _is_countable_sung_note(note)
                 and _voice_key(note.get("voice")) == source_voice
-                and int(note.get("measure_number") or 0) > 0
+                and _has_bar(note)
             }
         )
         active_set = set(active)
         regions: List[Dict[str, Any]] = []
-        if part_start > 0 and part_end >= part_start:
-            no_music = [m for m in range(part_start, part_end + 1) if m not in active_set]
-            for rng in _collapse_measure_ranges(no_music):
-                regions.append(
-                    {
-                        "status": "NO_MUSIC",
-                        "start_measure": rng["start"],
-                        "end_measure": rng["end"],
-                    }
-                )
+        for rng in _collapse_measure_ranges([m for m in bars if m not in active_set]):
+            regions.append(
+                {
+                    "status": "NO_MUSIC",
+                    "start_measure": rng["start"],
+                    "end_measure": rng["end"],
+                }
+            )
         source_density = source_density_by_voice.get(source_voice, {})
         needs_split = [m for m in active if source_density.get(m, 0) > 1]
         for rng in _collapse_measure_ranges(needs_split):
@@ -334,7 +331,10 @@ def _build_part_region_indices(
         per_voice_regions[voice_part_id] = regions
 
     return {
-        "part_span": {"start_measure": part_start, "end_measure": part_end},
+        "part_span": {
+            "start_measure": bars[0] if bars else 0,
+            "end_measure": bars[-1] if bars else 0,
+        },
         "chord_regions": _collapse_measure_ranges(sorted(chord_measures)),
         "default_voice_regions": _collapse_measure_ranges(default_voice_measures),
         "target_resolution_by_voice_part": per_voice_regions,
@@ -382,7 +382,7 @@ def _build_voice_part_measure_spans(
             {
                 int(note.get("measure_number") or 0)
                 for note in selected
-                if int(note.get("measure_number") or 0) > 0
+                if _has_bar(note)
             }
         )
         spans[voice_part_id] = _collapse_measure_ranges(measures)
@@ -1409,7 +1409,7 @@ def _analyze_part_voice_parts(part: Dict[str, Any], part_index: int) -> Dict[str
         key = _voice_key(note.get("voice"))
         buckets.setdefault(key, []).append(note)
         measure = int(note.get("measure_number") or 0)
-        if measure > 0:
+        if _has_bar(note):
             offset = round(float(note.get("offset_beats") or 0.0), 6)
             chord_key = (key, measure, offset)
             simultaneous_counts[chord_key] = simultaneous_counts.get(chord_key, 0) + 1
@@ -1710,19 +1710,18 @@ def _build_plan_repair_scope(
     part_index = finding.get("part_index")
     source_voice_part_id = finding.get("source_voice_part_id") or finding.get("target_voice_part_id")
     ranges = finding.get("missing_ranges") or []
-    max_measure = 0
-    if isinstance(part_index, int):
-        max_measure = _part_measure_end(score, part_index)
-    if max_measure <= 0:
-        max_measure = max(
-            (int(section.get("end_measure") or 0) for target in plan.get("targets") or []
-             for section in (target.get("sections") or []) if isinstance(section, dict)),
-            default=0,
-        )
+    bars = source_bars(score, part_index) if isinstance(part_index, int) else []
+    if not bars:
+        bars = [
+            int(section.get(edge) or 0)
+            for target in plan.get("targets") or []
+            for section in (target.get("sections") or []) if isinstance(section, dict)
+            for edge in ("start_measure", "end_measure")
+        ] or [0]
     scope: Dict[str, Any] = {
         "require_complete_full_song_plan": True,
         "preserve_outside_repair_scope": True,
-        "plan_duration": {"start_measure": 1, "end_measure": max_measure},
+        "plan_duration": {"start_measure": min(bars), "end_measure": max(bars)},
     }
     if isinstance(part_index, int) and isinstance(source_voice_part_id, str) and source_voice_part_id:
         scope["source"] = {"part_index": part_index, "voice_part_id": source_voice_part_id}
@@ -1766,16 +1765,6 @@ def _validate_final_derived_lanes(
             findings.append({"code": "aliased_derived_lane", "derived_lane_id": lane_id, "part_id": part_id})
         part_ids.add(part_id)
     return findings
-
-
-def _part_measure_end(score: Dict[str, Any], part_index: int) -> int:
-    parts = score.get("parts") or []
-    if part_index < 0 or part_index >= len(parts) or not isinstance(parts[part_index], dict):
-        return 0
-    return max(
-        (int(note.get("measure_number") or 0) for note in (visible_notes(parts[part_index].get("notes"))) if isinstance(note, dict)),
-        default=0,
-    )
 
 
 def _run_preflight_plan_lint(score: Dict[str, Any], plan: Dict[str, Any]) -> Dict[str, Any]:
@@ -1879,7 +1868,7 @@ def _run_preflight_plan_lint(score: Dict[str, Any], plan: Dict[str, Any]) -> Dic
                     claim_lane_id
                 )
 
-        contiguous_error = _lint_sections_contiguous_no_gaps(sections)
+        contiguous_error = _lint_sections_contiguous_no_gaps(sections, source_bars(score, part_index))
         if contiguous_error is not None:
             findings.append(
                 _lint_finding(
@@ -2660,8 +2649,9 @@ def _lint_same_part_target_completeness(
 
 
 def _lint_sections_contiguous_no_gaps(
-    sections: Sequence[Dict[str, Any]]
+    sections: Sequence[Dict[str, Any]], bars: Sequence[int]
 ) -> Optional[Dict[str, Any]]:
+    """Each section starts at the source part's next bar: 57 after 33 when the score has no bars between."""
     if not sections:
         return None
     prev_end: Optional[int] = None
@@ -2675,11 +2665,12 @@ def _lint_sections_contiguous_no_gaps(
                 "start_measure": start,
                 "end_measure": end,
             }
-        if prev_end is not None and start != prev_end + 1:
+        expected = None if prev_end is None else next((bar for bar in bars if bar > prev_end), prev_end + 1)
+        if expected is not None and start != expected:
             return {
                 "issue": "gap_or_overlap",
                 "section_index": idx,
-                "expected_start_measure": prev_end + 1,
+                "expected_start_measure": expected,
                 "actual_start_measure": start,
                 "previous_end_measure": prev_end,
             }
@@ -2820,7 +2811,7 @@ def _native_sung_measures_for_target(
     return {
         int(note.get("measure_number") or 0)
         for note in selected
-        if _is_countable_sung_note(note) and int(note.get("measure_number") or 0) > 0
+        if _is_countable_sung_note(note) and _has_bar(note)
     }
 
 
@@ -2832,7 +2823,7 @@ def _part_sung_measures(score: Dict[str, Any], *, part_index: int) -> set[int]:
     return {
         int(note.get("measure_number") or 0)
         for note in notes
-        if _is_countable_sung_note(note) and int(note.get("measure_number") or 0) > 0
+        if _is_countable_sung_note(note) and _has_bar(note)
     }
 
 
@@ -2880,7 +2871,7 @@ def _source_voice_measure_max_simultaneous_notes(
         if not _is_countable_sung_note(note):
             continue
         measure = int(note.get("measure_number") or 0)
-        if measure <= 0:
+        if not _has_bar(note):
             continue
         onset = float(note.get("offset_beats") or 0.0)
         key = (measure, onset)
@@ -2955,7 +2946,7 @@ def sheet_lane_counts(
         if not _is_countable_sung_note(note) or _staff_scope_key(note) != staff_scope:
             continue
         measure = int(note.get("measure_number") or 0)
-        if measure <= 0:
+        if not _has_bar(note):
             continue
         voice = _voice_key(note.get("voice"))
         if voice == "_default":
@@ -2985,7 +2976,7 @@ def _staff_scope_measure_max_simultaneous_notes(
         if not _is_countable_sung_note(note) or _staff_scope_key(note) != staff_scope:
             continue
         measure = int(note.get("measure_number") or 0)
-        if measure <= 0:
+        if not _has_bar(note):
             continue
         onset = round(float(note.get("offset_beats") or 0.0), 6)
         key = (measure, onset)
@@ -5304,14 +5295,14 @@ def _validate_transformed_notes(
         {
             int(note.get("measure_number") or 0)
             for note in missing_notes
-            if int(note.get("measure_number") or 0) > 0
+            if _has_bar(note)
         }
     )
     unprinted_measures = sorted(
         {
             int(note.get("measure_number") or 0)
             for note in unprinted_notes
-            if int(note.get("measure_number") or 0) > 0
+            if _has_bar(note)
         }
     )
     structural = _validate_structural_singability(transformed_notes)
@@ -5369,7 +5360,7 @@ def _validate_structural_singability(
         ]
         if active_ends:
             overlap_conflicts += 1
-            if measure > 0:
+            if measure >= 0:
                 overlap_measures.append(measure)
         active_ends.append((end, measure))
         if len(active_ends) > max_active:
@@ -5379,9 +5370,9 @@ def _validate_structural_singability(
             int(note.get("measure_number") or 0)
             for bucket in simultaneous_conflicts
             for note in starts.get(bucket, [])
-            if int(note.get("measure_number") or 0) > 0
+            if _has_bar(note)
         }
-        | {m for m in overlap_measures if m > 0}
+        | set(overlap_measures)
     )
     hard_fail = bool(simultaneous_conflicts or overlap_conflicts)
     return {
@@ -6186,6 +6177,8 @@ def _ensure_derived_part_in_score(
         "part_name": part_name,
         "notes": [dict(note) for note in visible_notes(transformed_part.get("notes"))],
     }
+    if transformed_part.get("measure_numbers"):
+        derived_part["measure_numbers"] = list(transformed_part["measure_numbers"])
 
     existing_index = next(
         (idx for idx, part in enumerate(parts) if str(part.get("part_id")) == part_id),
@@ -6264,6 +6257,17 @@ def _materialize_transformed_part(
         source_staff=_source_staff_number(transformed_part, raw_source_part_id),
         q=q,
     )
+    if reference_part is not None:
+        source_numbers, new_numbers = (
+            [measure.get("number") for measure in part.findall(q("measure"))]
+            for part in (reference_part, derived_part)
+        )
+        if new_numbers != source_numbers:
+            return {
+                "status": "error",
+                "action": "musicxml_append_failed",
+                "message": f"the bars of {part_id} are not those of its source part",
+            }
 
     output_stem = _normalize_materialized_musicxml_stem(source_path.stem)
     output_path = source_path.with_name(f"{output_stem}.derived_{transform_hash[:10]}.xml")
@@ -7035,11 +7039,48 @@ def _build_source_candidate_hints(
     return hints
 
 
+def _has_bar(note: Dict[str, Any]) -> bool:
+    """The note is in a numbered bar. A pickup is often numbered 0."""
+    number = note.get("measure_number")
+    return number is not None and int(number) >= 0
+
+
+def _part_bars(part: Dict[str, Any]) -> List[int]:
+    """The bar numbers of a part, in order. After a split, each new part must have exactly these."""
+    numbers = {int(number) for number in part.get("measure_numbers") or () if int(number) >= 0}
+    if numbers:
+        return sorted(numbers)
+    # A score read before parts kept their bar numbers: bar 1 (or 0) to the last bar with music.
+    with_notes = {int(note["measure_number"]) for note in visible_notes(part.get("notes")) if _has_bar(note)}
+    return list(range(min(with_notes | {1}), max(with_notes) + 1)) if with_notes else []
+
+
+def source_bars(score: Optional[Dict[str, Any]], part_index: int) -> List[int]:
+    """The bar numbers that a plan for this part must cover."""
+    parts = (score or {}).get("parts") or []
+    return _part_bars(parts[part_index]) if 0 <= part_index < len(parts) else []
+
+
+def _wrong_bars(bars: Sequence[int], sections: Sequence[Dict[str, Any]]) -> str:
+    """Names the source bars missing from the sections, and the bars that aren't in the source."""
+    if not bars:
+        return ""  # nothing to compare with
+    planned = {bar for s in sections for bar in range(s["start_measure"], s["end_measure"] + 1)}
+    found = {"missing": sorted(set(bars) - planned), "not in the part": sorted(planned - set(bars))}
+    return "; ".join(
+        f"{kind}: " + ", ".join(
+            str(r["start"]) if r["start"] == r["end"] else f"{r['start']}-{r['end']}"
+            for r in _collapse_measure_ranges(numbers)
+        )
+        for kind, numbers in found.items() if numbers
+    )
+
+
 def _get_measure_span(notes: Sequence[Dict[str, Any]]) -> Tuple[int, int]:
     measures = sorted(
         int(note.get("measure_number") or 0)
         for note in notes
-        if int(note.get("measure_number") or 0) > 0
+        if _has_bar(note)
     )
     if not measures:
         return 0, 0
@@ -7177,10 +7218,8 @@ def _normalize_timeline_sections(
         )["error"]
 
     target_part_index = int(target_ref["part_index"])
-    part_span = _resolve_part_measure_span(score, target_part_index)
-    max_measure = part_span[1] if part_span is not None else None
     normalized: List[Dict[str, Any]] = []
-    prev_end = 0
+    prev_end: Optional[int] = None
     for idx, raw_section in enumerate(raw_sections):
         section_name = f"{field_name}[{idx}]"
         if not isinstance(raw_section, dict):
@@ -7195,34 +7234,20 @@ def _normalize_timeline_sections(
                 "invalid_section_range",
                 f"{section_name} start_measure/end_measure must be integers.",
             )["error"]
-        if start_measure < 1 or end_measure < 1:
+        if start_measure < 0 or end_measure < 0:
             return [], _plan_error(
                 "invalid_section_range",
-                f"{section_name} start_measure/end_measure must be >= 1.",
+                f"{section_name} start_measure/end_measure must be >= 0.",
             )["error"]
         if start_measure > end_measure:
             return [], _plan_error(
                 "invalid_section_range",
                 f"{section_name} start_measure cannot exceed end_measure.",
             )["error"]
-        if max_measure is not None and end_measure > max_measure:
-            return [], _plan_error(
-                "invalid_section_range",
-                f"{section_name} end_measure exceeds target part max measure {max_measure}.",
-            )["error"]
-        if prev_end and start_measure <= prev_end:
+        if prev_end is not None and start_measure <= prev_end:
             return [], _plan_error(
                 "overlapping_sections",
                 f"{section_name} overlaps with the previous section.",
-            )["error"]
-        expected_start = 1 if idx == 0 else prev_end + 1
-        if start_measure != expected_start:
-            return [], _plan_error(
-                "non_contiguous_sections",
-                (
-                    f"{section_name} must start at measure {expected_start} "
-                    "for contiguous coverage."
-                ),
             )["error"]
         mode = str(raw_section.get("mode") or "").strip().lower()
         if mode not in VALID_TIMELINE_SECTION_MODES:
@@ -7384,13 +7409,11 @@ def _normalize_timeline_sections(
         normalized.append(normalized_section)
         prev_end = end_measure
 
-    if max_measure is not None and prev_end != max_measure:
+    wrong_bars = _wrong_bars(source_bars(score, target_part_index), normalized)
+    if wrong_bars:
         return [], _plan_error(
             "non_contiguous_sections",
-            (
-                f"{field_name} must end at target part max measure {max_measure}; "
-                f"got {prev_end}."
-            ),
+            f"{field_name} must cover each bar of the source part once, and no other bar: {wrong_bars}.",
         )["error"]
     return normalized, None
 

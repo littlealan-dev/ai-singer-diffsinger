@@ -33,7 +33,7 @@ def is_agent():
 def event(record, name, **fields):
     context = dict(
         copyistRev=(record.get("fermata") or {}).get("copyistRev"),
-        rateVersion=record.get("rateVersion", os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-20")),
+        rateVersion=record.get("rateVersion", os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-29")),
         sandboxImage=os.getenv("PDF_IMPORT_SANDBOX", "docker") if is_agent() else "fake",
         execution=(record.get("repair") or {}).get("execution"),
     )

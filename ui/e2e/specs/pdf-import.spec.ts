@@ -3,13 +3,14 @@ import { expect, test, type Page } from "@playwright/test";
 import { signInAsE2EUser } from "../auth";
 import { chooseReplace } from "../support";
 
-// PDF import (docs/specs/sig-246-pdf-import-ui-spec.md §8) on a mocked backend that answers as §6 says. OSMD draws
-// the real pages, so the bars each page holds are read off the page, never assumed.
+// PDF import (docs/specs/sig-246-pdf-import-ui-spec.md §8) on a mocked backend that answers as §6 says. The
+// PDF is a real one, drawn here and by PDF.js in the app: its bars are where the page map says.
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const SONG = "song-1";
 const IMPORT = "import-1";
-const BARS = 90;
+const BARS = 180;
+const PAGE_BARS = 60; // 10 lines of 6 bars: 3 pages of music, and one without any after them
 
 /** A voice (one staff) and a piano (two staves), `bars` bars long; every part rests from bar `restsFrom` on. */
 function scoreXml(bars: number, restsFrom = Infinity): string {
@@ -35,13 +36,54 @@ function scoreXml(bars: number, restsFrom = Infinity): string {
 ${part("P1", 1)}${part("P2", 2)}</score-partwise>`;
 }
 
+/** Where each bar is printed: a voice above a piano's two staves. `folded`: that many last bars share one long rest. */
+function pageMap(folded = 1) {
+  const pages = [0, 1, 2, 3].map((p) => ({ page: p + 1, width: 595, height: 842, bars: [] as Json[] }));
+  for (let i = 0; i < BARS; i += 1) {
+    const at = Math.min(i, BARS - folded); // the bar whose place it has
+    const share = 85 / (at === BARS - folded ? folded : 1);
+    const [line, column] = [Math.floor(at / 6), at % 6];
+    const x = 42 + column * 85 + (i - at) * share;
+    const y = 90 + (line % 10) * 72;
+    pages[Math.floor(at / PAGE_BARS)].bars.push({
+      bar: i + 1, label: String(i + 1), line, staves: [0, 20, 40].map((dy, s) => ({ staff: s + 1, x, y: y + dy, w: share, h: 12 })),
+    });
+  }
+  return { pages };
+}
+
+/** A PDF with the staves of the map's first `count` pages, each page numbered. */
+function pdfFile(map: ReturnType<typeof pageMap>, count = map.pages.length): Buffer {
+  const pages = map.pages.slice(0, count);
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    `<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_, i) => `${4 + i * 2} 0 R`).join(" ")}] >>`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  pages.forEach((page, i) => {
+    const boxes = page.bars.flatMap((bar) => bar.staves.map((s: Json) => `${s.x} ${842 - s.y - s.h} ${s.w} ${s.h} re S`));
+    const stream = `BT /F1 20 Tf 280 800 Td (Page ${page.page}) Tj ET\n${boxes.join("\n")}`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${5 + i * 2} 0 R /Resources << /Font << /F1 3 0 R >> >> >>`);
+    objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+  });
+  let file = "%PDF-1.4\n";
+  const offsets = objects.map((body, i) => {
+    const offset = file.length;
+    file += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return `${String(offset).padStart(10, "0")} 00000 n \n`;
+  });
+  const table = file.length;
+  file += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join("")}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${table}\n%%EOF`;
+  return Buffer.from(file, "latin1");
+}
+
 const VOICE = { partId: "P1", partName: "Voice", staff: 1, staffCount: 1 };
 const RIGHT = { partId: "P2", partName: "Piano", staff: 1, staffCount: 2 };
 const LEFT = { partId: "P2", partName: "Piano", staff: 2, staffCount: 2 };
 const circle = (id: string, kind: string, barIndexes: number[], staves: Json[], more: Json = {}): Json => ({
   id, kind, bar: barIndexes.length ? String(barIndexes[0]) : null, bars: barIndexes.map(String), barIndexes, staves, ...more,
 });
-// Round 1: 2 bars × 3 staves + 1 + 1 + 1 on page 1's bars, 1 in the last bar, and 1 with no bar.
+// Round 1: 2 bars × 3 staves + 1 + 1 + 1 on page 1's bars, and 1 in the last bar.
 const QUESTIONS = [
   circle("0", "part", [2, 3], [VOICE, RIGHT, LEFT], { why: "a system that leaves staves out" }),
   circle("1", "rest-or-longer", [5], [VOICE], { why: "two voices that do not each fill the bar (a voice entering later, or an unseen rest)" }),
@@ -49,20 +91,17 @@ const QUESTIONS = [
   circle("3", "other", [7], [LEFT], { why: "a bar whose notes do not add up to the time" }),
   // Inside the first circle: it adds no circled bar, and its own note must still open. The reader gave no reason.
   circle("6", "other", [2], [RIGHT]),
-  circle("4", "check", [BARS], [VOICE], { need: "fix", category: "lyrics" }),
-  circle("5", "check", [], [], { need: "fix", category: "words" }),
+  circle("4", "ink", [BARS], [VOICE], { why: "a stem no head hangs from" }),
 ];
 
 function counted(questions: Json[], ranges: [number, number][]) {
   const cells = new Set<string>();
-  let noBar = 0;
   for (const q of questions) {
-    if (!q.barIndexes.length) noBar += 1;
     for (const bar of q.barIndexes) {
       if (ranges.some(([a, b]) => bar >= a && bar <= b)) q.staves.forEach((s: Json) => cells.add(`${bar}:${s.partId}:${s.staff}`));
     }
   }
-  return cells.size + noBar;
+  return cells.size;
 }
 
 async function mockBackend(page: Page, { existingScore = false, balance = 120 } = {}) {
@@ -76,9 +115,9 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     creates: [] as string[],
     createAnswer: null as { status: number; body: Json } | null,
     repairAnswer: null as { status: number; body: Json } | null,
-    price: 25,
-    draft: scoreXml(BARS),
-    draftReads: 0,
+    price: 20,
+    pages: pageMap(),
+    liveReads: [] as string[],
     soFarReads: 0,
     hold: null as Promise<void> | null,
     entry(action: string, round: number) {
@@ -139,11 +178,13 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       const ranges = later ? backend.record!.chosenBars : body.barRanges;
       const circledBars = later ? 4 : counted(backend.record!.questions, ranges);
       const baseCredits = later ? 15 : backend.price;
+      const bars = 3 * ranges.reduce((n: number, [a, b]: number[]) => n + b - a + 1, 0); // on the voice's and the piano's staves
       return json({
         quoteId: `quote-${backend.quotes.length}`, barRanges: ranges,
-        bars: ranges.reduce((n: number, [a, b]: number[]) => n + b - a + 1, 0),
-        circledBars, ...(later ? { fixBars: 1, checkSpots: 3 } : {}), credits: baseCredits + Math.ceil(circledBars / 3),
-        rule: { baseCredits, circledBarsPerCredit: 3, rateVersion: "test" }, balance: backend.balance, etaSeconds: 600,
+        bars, circledBars, ...(later ? { fixBars: 1, checkSpots: 3 } : {}),
+        credits: baseCredits + (later ? Math.ceil(circledBars / 3) : Math.ceil(bars / 20) + circledBars),
+        rule: { baseCredits, ...(later ? {} : { barsPerCredit: 20 }), circledBarsPerCredit: later ? 3 : 1, rateVersion: "test" },
+        balance: backend.balance, etaSeconds: 600,
         expiresAt: "2026-12-23T10:30:00Z",
       });
     }
@@ -169,7 +210,14 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       backend.entry("stopped", backend.record!.round);
       return json(backend.record);
     }
-    if (at === `/pdf-imports/${IMPORT}/draft.musicxml`) { backend.draftReads += 1; return xml(backend.draft); }
+    const pdf = (body: Buffer) => route.fulfill({ contentType: "application/pdf", body });
+    if (at === `/pdf-imports/${IMPORT}/source.pdf`) return pdf(pdfFile(backend.pages));
+    if (at === `/pdf-imports/${IMPORT}/pages`) return json(backend.pages);
+    if (at.startsWith(`/pdf-imports/${IMPORT}/live-score/`)) {
+      const version = Number(at.match(/(\d+)\.pdf$/)![1]);
+      backend.liveReads.push(String(version));
+      return version === 2 ? json({ code: "nothing_to_download" }, 409) : pdf(pdfFile(backend.pages, version));
+    }
     if (at === `/pdf-imports/${IMPORT}/score-so-far.musicxml`) { backend.soFarReads += 1; return xml(scoreXml(20)); }
     if (at === `/pdf-imports/${IMPORT}`) {
       if (method === "DELETE") {
@@ -229,16 +277,16 @@ const chat = (page: Page) => page.getByTestId("chat-stream");
 const fixIt = (page: Page) => card(page).getByRole("button", { name: /^Fix It · \d+ cr$/ });
 const cell = (page: Page, name: string) => card(page).getByRole("row", { name: new RegExp(`^${name} `) }).getByRole("cell").last();
 
-/** Each page's bars, as its thumbnail says. */
+/** The bars of each page with music, as its thumbnail says. */
 async function pageBars(page: Page): Promise<[number, number][]> {
   const labels = await pages(page).locator(".pdf-page-meta").allTextContents();
-  return labels.map((label) => {
+  return labels.filter((label) => label !== "No music").map((label) => {
     const [a, b] = label.match(/\d+/g)!.map(Number);
     return [a, b ?? a];
   });
 }
 
-test("a hyphen spanning empty vocal measures survives a system break in the page picker", async ({ page }) => {
+test("a hyphen spanning empty vocal measures survives a system break in the score so far", async ({ page }) => {
   // Load the actual drawing module without booting the app or contacting a backend.
   await page.route("**/src/main.tsx*", (route) => route.fulfill({ contentType: "text/javascript", body: "" }));
   await page.route("https://**/*", (route) => route.abort());
@@ -279,7 +327,7 @@ test("a hyphen spanning empty vocal measures survives a system break in the page
   expect(result.visibleHeads).toBe(bars * 8 + 8);
 });
 
-test("a PDF opens as OSMD's pages, all ticked, and the price follows the ticks", async ({ page }) => {
+test("a PDF opens as its own pages, all ticked, and the price follows the ticks", async ({ page }) => {
   const backend = await start(page, "ticks");
   let release = () => undefined as void;
   backend.hold = new Promise<void>((resolve) => { release = resolve; });
@@ -294,36 +342,42 @@ test("a PDF opens as OSMD's pages, all ticked, and the price follows the ticks",
   await expect(panel(page)).toContainText("Choose the pages · hymn.pdf");
 
   const bars = await pageBars(page);
-  expect(bars.length).toBeGreaterThan(2);
-  expect(bars[0][0]).toBe(1);
-  expect(bars[bars.length - 1][1]).toBe(BARS);
-  bars.slice(1).forEach(([first], i) => expect(first).toBe(bars[i][1] + 1));
+  expect(bars).toEqual([[1, 60], [61, 120], [121, 180]]);
+  await expect(pages(page)).toHaveCount(4);
+  // The page without music is shown, and can't be ticked.
+  await expect(pages(page).last()).toContainText("No music");
+  await expect(pages(page).last().getByRole("checkbox")).not.toBeChecked();
+  await expect(pages(page).last().getByRole("checkbox")).toBeDisabled();
+  await expect(pages(page).first().locator("canvas")).toBeVisible();
+  await expect(cell(page, "Pages")).toHaveText("1–3");
   expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
-  await expect(cell(page, "Bars")).toHaveText(String(BARS));
-  await expect(cell(page, "Circled bars")).toHaveText("11");
-  await expect(cell(page, "Fix total")).toHaveText("29 cr");
-  await expect(card(page)).toContainText("25 credits, plus 1 for every 3 circled bars.");
-  await expect(card(page)).toContainText("You have 120 cr · 91 left after");
-  await expect(pages(page).first()).toContainText("10 bars to check");
-  await expect(pages(page).last()).toContainText("1 bar to check");
+  await expect(cell(page, "Bars on all staves")).toHaveText(String(3 * BARS));
+  await expect(cell(page, "Circled bars")).toHaveText("10");
+  await expect(cell(page, "Fix total")).toHaveText("57 cr");
+  await expect(card(page)).toContainText("20 credits, plus 1 for every 20 bars and 1 for each circled bar. A bar counts once on each staff.");
+  await expect(card(page)).toContainText("You have 120 cr · 63 left after");
+  await expect(pages(page).first()).toContainText("9 bars to check");
+  await expect(pages(page).nth(2)).toContainText("1 bar to check");
   await expect(page.locator(".score-header")).toBeHidden();
   await expect(page.getByTestId("sing-all-button")).toBeDisabled();
 
-  // Page 2 unticked: two ranges. Page 1 unticked too: its circle with no bar still counts.
+  // Page 2 unticked: two ranges. Then only the last page.
   await panel(page).getByRole("checkbox", { name: "Page 2", exact: true }).uncheck({ force: true });
   await expect.poll(() => backend.quotes.length).toBe(2);
   expect(backend.quotes[1]).toEqual({ barRanges: [bars[0], [bars[2][0], BARS]] });
-  await expect(cell(page, "Pages")).toHaveText(bars.length > 3 ? `1, 3–${bars.length}` : "1, 3");
+  await expect(cell(page, "Pages")).toHaveText("1, 3");
   await panel(page).getByRole("checkbox", { name: "Page 1", exact: true }).uncheck({ force: true });
-  await expect(cell(page, "Circled bars")).toHaveText("2");
-  await expect(panel(page)).toContainText("2 circled bars to check on the ticked pages");
-  await expect(fixIt(page)).toHaveText("Fix It · 26 cr");
+  await expect(cell(page, "Circled bars")).toHaveText("1");
+  await expect(panel(page)).toContainText("1 circled bar to check on the ticked pages");
+  const left = 3 * (BARS - bars[1][1]);
+  await expect(cell(page, "Bars on all staves")).toHaveText(String(left));
+  await expect(fixIt(page)).toHaveText(`Fix It · ${20 + Math.ceil(left / 20) + 1} cr`);
   await panel(page).getByRole("button", { name: "Select none" }).click();
   await expect(card(page).getByRole("button", { name: "Fix It" })).toBeDisabled();
   await expect(cell(page, "Pages")).toHaveText("none");
   const quoted = backend.quotes.length;
   await panel(page).getByRole("button", { name: "Select all" }).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 29 cr");
+  await expect(fixIt(page)).toHaveText("Fix It · 57 cr");
   expect(backend.quotes.length).toBe(quoted + 1);
 });
 
@@ -339,7 +393,6 @@ test("the viewer puts each circle on its bars, with the reader's own explanation
     ["Bar 5, Voice", "two voices that do not each fill the bar (a voice entering later, or an unseen rest)"],
     ["Bar 6, Piano, upper staff", "a stem no head hangs from"],
     ["Bar 7, Piano, lower staff", "a bar whose notes do not add up to the time"],
-    ["The whole score", "Some words in your PDF may be missing from the score"],
   ];
   for (const [title, text] of notes) {
     const spot = viewer.getByRole("button", { name: title }).first();
@@ -365,10 +418,68 @@ test("the viewer puts each circle on its bars, with the reader's own explanation
   await expect(page.locator(".pdf-viewer")).toHaveCount(0);
 });
 
-test("bars folded into one rest sign all count, and each has its own circle", async ({ page }) => {
+test("zooming the viewer changes the page's size, not what is on it", async ({ page }) => {
+  await start(page, "zoom");
+  await addPdf(page);
+  await panel(page).getByRole("button", { name: "Open page 1" }).click();
+  const viewer = page.locator(".pdf-viewer");
+  const [zoomIn, zoomOut] = ["Zoom in", "Zoom out"].map((name) => viewer.getByRole("button", { name }));
+  const heading = await viewer.getByRole("heading").textContent();
+  const bars = await pageBars(page);
+  /** The page's width in px, and every circle's box as a share of the page. */
+  const layout = () => viewer.locator(".pdf-page").evaluate((el) => {
+    const { width, height } = el.getBoundingClientRect();
+    return { width, circles: Array.from(el.querySelectorAll<HTMLElement>(".pdf-circle"), (c) =>
+      [c.offsetLeft / width, c.offsetTop / height, c.offsetWidth / width, c.offsetHeight / height]) };
+  });
+  const fitted = await layout();
+  expect(fitted.circles.length).toBeGreaterThan(4);
+  const sameAsFitted = async (scale: number) => {
+    const now = await layout();
+    expect(now.width / fitted.width).toBeCloseTo(scale, 2);
+    now.circles.flat().forEach((at, i) => expect(at).toBeCloseTo(fitted.circles.flat()[i], 2));
+    // It is drawn again at its new size, so it stays sharp.
+    await expect.poll(() => viewer.locator(".pdf-page canvas").evaluate((el: HTMLCanvasElement) =>
+      Math.abs(el.width / el.clientWidth / window.devicePixelRatio - 1) < 0.02)).toBe(true);
+    expect(await pageBars(page)).toEqual(bars);
+    await expect(viewer.getByRole("heading")).toHaveText(heading!);
+  };
+
+  for (let i = 0; i < 5; i += 1) await zoomIn.click();
+  await expect(viewer.locator(".zoom-value")).toHaveText("300%");
+  await expect(zoomIn).toBeDisabled();
+  await sameAsFitted(3);
+  // The whole page can be reached, from its left edge to its right one.
+  const edges = await viewer.locator(".pdf-viewer-scroll").evaluate((el) => {
+    const [view, sheet] = [el.getBoundingClientRect(), el.querySelector(".pdf-page")!];
+    el.scrollLeft = 0;
+    const left = sheet.getBoundingClientRect().left - view.left;
+    el.scrollLeft = el.scrollWidth;
+    return { left, right: view.right - sheet.getBoundingClientRect().right };
+  });
+  expect(edges.left).toBeGreaterThanOrEqual(0);
+  expect(edges.right).toBeGreaterThanOrEqual(0);
+  // A circle's note opens inside the view, wherever the circle is on the page.
+  const view = (await viewer.locator(".pdf-viewer-scroll").boundingBox())!;
+  await viewer.getByRole("button", { name: "Bar 7, Piano, lower staff" }).first().click();
+  const note = (await viewer.getByRole("dialog").boundingBox())!;
+  expect(note.x).toBeGreaterThanOrEqual(view.x);
+  expect(note.x + note.width).toBeLessThanOrEqual(view.x + view.width);
+  await page.keyboard.press("Escape");
+
+  // The size stays while moving between pages.
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer.locator(".zoom-value")).toHaveText("300%");
+  await page.keyboard.press("ArrowLeft");
+  for (let i = 0; i < 7; i += 1) await zoomOut.click();
+  await expect(viewer.locator(".zoom-value")).toHaveText("50%");
+  await expect(zoomOut).toBeDisabled();
+  await sameAsFitted(0.5);
+});
+
+test("the bars of a long rest all count, and each has its own circle on it", async ({ page }) => {
   const backend = await start(page, "folded");
-  // Every part rests in the last 3 bars, so OSMD draws them as one sign with a 3 over it.
-  backend.draft = scoreXml(BARS, BARS - 2);
+  backend.pages = pageMap(3); // the last 3 bars are one sign with a 3 over it
   backend.record = backend.choosing({ questions: [
     circle("first", "ink", [BARS - 2], [VOICE], { why: "the first of them" }),
     circle("last", "ink", [BARS], [VOICE], { why: "the last of them" }),
@@ -378,7 +489,7 @@ test("bars folded into one rest sign all count, and each has its own circle", as
   const bars = await pageBars(page);
   expect(bars[bars.length - 1][1]).toBe(BARS);
   expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
-  await expect(pages(page).last()).toContainText("2 bars to check");
+  await expect(pages(page).nth(2)).toContainText("2 bars to check");
 
   await panel(page).getByRole("button", { name: `Open page ${bars.length}` }).click();
   const viewer = page.getByRole("dialog", { name: `Page ${bars.length}`, exact: true });
@@ -412,8 +523,8 @@ for (const width of [980, 640, 375]) {
     }).toBe(true);
     await note.getByRole("button", { name: "Close" }).click();
     await expect(note).toHaveCount(0);
-    await viewer.getByRole("button", { name: "Fix It · 29 cr" }).click();
-    await expect.poll(() => backend.repairs).toEqual([{ quoteId: "quote-1", credits: 29, title: "Test Hymn" }]);
+    await viewer.getByRole("button", { name: "Fix It · 57 cr" }).click();
+    await expect.poll(() => backend.repairs).toEqual([{ quoteId: "quote-1", credits: 57, title: "Test Hymn" }]);
     await expect(panel(page)).toContainText("Converting your PDF…");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
@@ -425,19 +536,58 @@ test("Fix It to done: progress, a reload, then the score and the chat model's me
   await card(page).getByLabel("Song title").fill("My Hymn");
   await fixIt(page).click();
   await expect(card(page)).toContainText("My Hymn");
-  await expect(card(page)).toContainText(`checking all ${BARS} bars, starting with the 11 circled bars. About 5 min left.`);
+  await expect(card(page)).toContainText(`checking all ${BARS} bars, starting with the 10 circled bars. About 5 min left.`);
   await expect(card(page).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
   expect(backend.repairs[0].title).toBe("My Hymn");
   await page.reload();
   await expect(card(page)).toContainText("Fixing your score");
   await expect(panel(page)).toContainText("Converting your PDF…");
   backend.finish();
-  await expect(chat(page)).toContainText("Fixed · 29 cr");
+  await expect(chat(page)).toContainText("Fixed · 57 cr");
   await expect(chat(page).getByText("Your score is ready.")).toHaveCount(1);
   await expect(chat(page).getByText("Added hymn.pdf")).toHaveCount(1);
   await expect(panel(page)).toHaveCount(0);
   await expect(page.getByTestId("score-preview")).toContainText("Converted from PDF");
   await expect(page.getByTestId("sing-all-button")).toBeEnabled();
+});
+
+test("while it works, the agent's notes are in the card and its last checked score is in the panel", async ({ page }) => {
+  const backend = await start(page, "live");
+  await addPdf(page);
+  await panel(page).getByRole("checkbox", { name: "Page 2", exact: true }).uncheck({ force: true });
+  await fixIt(page).click();
+  // Nothing yet: the chosen pages of the PDF, and no notes.
+  await expect(panel(page)).toContainText("Your score so far will show here once the first fixes are in.");
+  await expect(panel(page).locator(".pdf-working-page")).toHaveCount(2);
+  const notes = card(page).getByTestId("pdf-notes");
+  await expect(notes).toHaveCount(0);
+
+  const works = (said: number, version: number | null) => {
+    backend.record = { ...backend.record, repair: { ...backend.record!.repair,
+      notes: Array.from({ length: said }, (_, i) => ({ at: `2026-12-23T10:06:0${i}Z`, text: `Note ${i + 1}.` })),
+      liveScore: version && { version, at: new Date(Date.now() - 125_000 + version).toISOString() } } };
+  };
+  works(6, 1);
+  await expect(notes.locator("p")).toHaveText(["Note 6.", "Note 5.", "Note 4.", "Note 3."]);
+  const live = panel(page).getByTestId("pdf-live-score");
+  await expect(live).toContainText("Your score so far Work in progress · updated 2 min ago");
+  await expect(live.locator("canvas")).toHaveCount(1);
+  // One that can't be loaded leaves the last one up; the next one replaces it.
+  works(7, 2);
+  await expect(notes.locator("p").first()).toHaveText("Note 7.");
+  await expect.poll(() => backend.liveReads).toEqual(["1", "2"]);
+  await expect(live.locator(".pdf-working-page")).toHaveCount(1);
+  works(7, 3);
+  await expect(live.locator(".pdf-working-page")).toHaveCount(3);
+  await page.reload();
+  await expect(live.locator(".pdf-working-page")).toHaveCount(3);
+  await expect(notes.locator("p").first()).toHaveText("Note 7.");
+
+  await card(page).getByRole("button", { name: "Stop" }).click();
+  await card(page).getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
+  await expect(chat(page)).toContainText("Stopped. Nothing was charged.");
+  await expect(panel(page)).toHaveCount(0);
+  await expect(notes).toHaveCount(0);
 });
 
 test("Stop asks first; nothing is charged and the studio is empty again", async ({ page }) => {
@@ -456,21 +606,21 @@ test("out of budget: round 2 shows the score so far, the spots left and the lowe
   await addPdf(page);
   await fixIt(page).click();
   await expect(panel(page)).toContainText("Converting your PDF…");
-  const lastRound = { round: 1, fixed: true, charged: 29, chargedSoFar: 29, itemsLeft: 3 };
+  const lastRound = { round: 1, fixed: true, charged: 60, chargedSoFar: 60, itemsLeft: 3 };
   backend.says("I ran out of budget before I could finish your score.");
   backend.record = backend.choosing({
     round: 2, chosenBars: [[1, 20]], scoreSoFar: { round: 1 }, lastRound,
     questions: [
       circle("a", "agent", [], [], { need: "check", what: "The final check of every bar.", why: "The budget ran out." }),
       circle("b", "agent", [3, 4], [RIGHT], { need: "check", what: "The piano's slurs.", why: "Not reached." }),
-      circle("c", "check", [2], [LEFT], { need: "fix", category: "notes" }),
+      circle("c", "agent", [2], [LEFT], { need: "fix", what: "The left hand's last chord.", why: "Not reached." }),
     ],
   });
   backend.entry("round_ended", 2);
   await expect(card(page)).toContainText("Not finished yet");
-  await expect(card(page)).toContainText("Round 1 fixed part of the score · 29 cr charged");
+  await expect(card(page)).toContainText("Round 1 fixed part of the score · 60 cr charged");
   await expect(card(page)).toContainText("3 spots are left. I've circled them on the pages.");
-  await expect(chat(page)).toContainText("Round 1 · partly fixed · 29 cr");
+  await expect(chat(page)).toContainText("Round 1 · partly fixed · 60 cr");
   await expect(cell(page, "Bars to fix")).toHaveText("1");
   await expect(cell(page, "Spots to check")).toHaveText("3");
   await expect(fixIt(page)).toHaveText("Fix It · 17 cr");
@@ -509,7 +659,7 @@ test("out of budget: round 2 shows the score so far, the spots left and the lowe
   await expect(chat(page)).toContainText("Cancelled.");
 });
 
-test("round 2 after nothing was fixed: the draft again, with the chosen pages locked", async ({ page }) => {
+test("round 2 after nothing was fixed: the PDF again, with the chosen pages locked", async ({ page }) => {
   const backend = await start(page, "nothing-fixed");
   await addPdf(page);
   await expect(fixIt(page)).toBeEnabled();
@@ -538,8 +688,8 @@ test("a round nothing can carry on from: the reason and the download, without a 
   backend.says("I ran out of time before I could finish your score.");
   backend.record = backend.choosing({
     round: 2, chosenBars: [[1, 20]], scoreSoFar: { round: 1 }, canContinue: false,
-    lastRound: { round: 1, fixed: true, reason: "time", charged: 29, chargedSoFar: 29, itemsLeft: 1 },
-    questions: [circle("c", "check", [2], [LEFT], { need: "fix", category: "notes" })],
+    lastRound: { round: 1, fixed: true, reason: "time", charged: 60, chargedSoFar: 60, itemsLeft: 1 },
+    questions: [circle("c", "agent", [2], [LEFT], { need: "fix", what: "The left hand's last chord.", why: "Not reached." })],
   });
   backend.entry("round_ended", 2);
   await expect(card(page)).toContainText("I ran out of time before I finished.");
@@ -608,7 +758,7 @@ test("New song from an open Song reads the PDF into a Song of its own", async ({
 test("too few credits: Top up opens the paywall", async ({ page }) => {
   await start(page, "topup", { balance: 10 });
   await addPdf(page);
-  await expect(card(page)).toContainText("You have 10 cr · 29 needed");
+  await expect(card(page)).toContainText("You have 10 cr · 57 needed");
   await card(page).getByRole("button", { name: "Top up" }).click();
   await expect(page.locator(".billing-modal-overlay")).toBeVisible();
 });
@@ -616,11 +766,11 @@ test("too few credits: Top up opens the paywall", async ({ page }) => {
 test("a changed quote is read again, and never charged silently", async ({ page }) => {
   const backend = await start(page, "requote");
   await addPdf(page);
-  await expect(fixIt(page)).toHaveText("Fix It · 29 cr");
-  backend.price = 30;
+  await expect(fixIt(page)).toHaveText("Fix It · 57 cr");
+  backend.price = 25;
   backend.repairAnswer = { status: 409, body: { code: "quote_changed" } };
   await fixIt(page).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 34 cr");
+  await expect(fixIt(page)).toHaveText("Fix It · 62 cr");
   await expect(card(page)).toHaveCount(1);
   expect(backend.repairs).toHaveLength(1);
 });
@@ -673,31 +823,6 @@ test("an expired import says so when the tab is looked at again", async ({ page 
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(chat(page)).toContainText("This PDF import has expired. Add the PDF again to continue.");
   await expect(panel(page)).toHaveCount(0);
-});
-
-const CATEGORIES: Record<string, string> = {
-  bars: "A bar may be missing or extra here.",
-  lyrics: "The lyrics here may not match your PDF.",
-  words: "Some words in your PDF may be missing from the score, such as lyrics, a title or a tempo marking.",
-  signs: "Something here may not match your PDF: a note, rest, accidental, clef or other marking.",
-  notes: "The notes here may be in a different order from your PDF.",
-  stems: "The stems or beams here may not match your PDF.",
-  something_new: "Something here may not match your PDF.",
-};
-test("each kind of difference the check finds has its own note", async ({ page }) => {
-  const backend = await start(page, "categories");
-  backend.record = backend.choosing({
-    questions: Object.keys(CATEGORIES).map((category, i) => circle(category, "check", [i + 1], [VOICE], { need: "fix", category })),
-  });
-  await addPdf(page);
-  await panel(page).getByRole("button", { name: "Open page 1" }).click();
-  const viewer = page.locator(".pdf-viewer");
-  for (const [i, text] of Object.values(CATEGORIES).entries()) {
-    const name = `Bar ${i + 1}, Voice`;
-    await viewer.getByRole("button", { name }).first().click();
-    await expect(viewer.getByRole("dialog", { name })).toContainText(text);
-    await page.keyboard.press("Escape");
-  }
 });
 
 test("a Fix It the server refuses keeps the card, and says what to do", async ({ page }) => {

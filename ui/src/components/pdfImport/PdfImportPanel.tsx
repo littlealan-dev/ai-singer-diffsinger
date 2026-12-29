@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import clsx from "clsx";
-import { ArrowLeft, Check, ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronLeft, ChevronRight, Minus, Plus, X } from "lucide-react";
 import { pdfImportNoteOpened, pdfImportViewerOpened } from "../../analytics";
 import { noteFor } from "./copy";
 import { barsIn, type PageView } from "./pages";
-import type { ScoreDrawing, SheetRect } from "./osmdPages";
+import type { Drawing, Sheet, SheetRect } from "./osmdPages";
+import PdfPage from "./PdfPage";
 import { FixButton } from "./PdfImportCard";
 import type { PdfImportControls } from "./usePdfImport";
 import "./pdfImport.css";
 
-// The score panel while a PDF import is open (UI spec §5.3): the pages OSMD draws of the draft, or of the score so far.
+// The score panel while a PDF import is open (UI spec §5.3): the PDF's own pages, or once a round has fixed something,
+// the pages OSMD draws of the score so far.
 
 // On a phone-sized page there is no room beside a circle either, so its note opens as the drawer.
 const isTouch = () => window.matchMedia("(hover: none), (max-width: 640px)").matches;
@@ -41,7 +43,7 @@ export default function PdfImportPanel({ controls, onTopUp }: { controls: PdfImp
   );
 }
 
-/** Three skeletons: how many pages there are isn't known until OSMD has drawn them. */
+/** Three skeletons: how many pages there are isn't known yet. */
 function Reading() {
   return (
     <div className="pdf-picker" role="status" aria-label="Reading your PDF">
@@ -53,22 +55,41 @@ function Reading() {
   );
 }
 
-function PageArt({ view, drawing, alt }: { view: PageView; drawing: ScoreDrawing | null; alt: string }) {
+function PageArt({ view, drawing, alt }: { view: PageView; drawing: Drawing | null; alt: string }) {
   const sheet = drawing?.sheets[view.sheet];
   if (!sheet) return null;
+  if (drawing.pdf) return <PdfPage doc={drawing.pdf} page={view.sheet + 1} size={sheet} alt={alt} />;
   const label = alt ? { role: "img", "aria-label": alt } : { "aria-hidden": true };
   // OSMD's own SVG of the file the server sent; its text is escaped by OSMD's DOM calls.
-  return <div className="pdf-svg" {...label} dangerouslySetInnerHTML={{ __html: sheet.svg }} />;
+  return <div className="pdf-svg" {...label} dangerouslySetInnerHTML={{ __html: (sheet as Sheet).svg }} />;
 }
 
+const ago = (at: string) => {
+  const minutes = Math.floor((Date.now() - Date.parse(at)) / 60_000);
+  return minutes < 1 ? "just now" : `${minutes} min ago`;
+};
+
+/** The agent's last checked version, or before there is one, the chosen pages it works from. */
 function Working({ controls }: { controls: PdfImportControls }) {
-  const { views, ticked, drawing, active } = controls;
+  const { views, ticked, drawing, active, live } = controls;
+  if (live) {
+    return (
+      <div className="pdf-working" data-testid="pdf-live-score">
+        <p><strong>Your score so far</strong> <span className="pdf-small">Work in progress · updated {ago(live.at)}</span></p>
+        {live.pdf.pages.map((size, i) => (
+          <div key={i} className="pdf-working-page">
+            <PdfPage doc={live.pdf.doc} page={i + 1} size={size} alt={`Your score so far, page ${i + 1}`} />
+          </div>
+        ))}
+      </div>
+    );
+  }
   const chosen = views.filter((_, i) => ticked[i]);
   // The line moves down the pages with the progress, so it needs no timer of its own.
   const at = (active?.repair?.fraction ?? 0) * chosen.length;
   return (
     <div className="pdf-working">
-      <p className="pdf-small">Your pages as read so far, while the AI works. The finished score replaces them here.</p>
+      <p className="pdf-small">Your pages, while the AI works. Your score so far will show here once the first fixes are in.</p>
       {chosen.map((view, i) => (
         <div key={view.sheet} className="pdf-working-page">
           <PageArt view={view} drawing={drawing} alt={`Page ${view.sheet + 1}`} />
@@ -82,10 +103,13 @@ function Working({ controls }: { controls: PdfImportControls }) {
 function PageTick({ controls, index, children, className }: {
   controls: PdfImportControls; index: number; children: React.ReactNode; className: string;
 }) {
-  const { ticked, setTicked, locked } = controls;
+  const { ticked, setTicked, views } = controls;
   const on = ticked[index] ?? false;
+  const empty = !views[index]?.bars;
+  const locked = controls.locked || empty;
+  const why = empty ? "There is no music on this page" : locked ? "This round carries on with the pages you chose" : undefined;
   return (
-    <label className={clsx(className, { locked })} title={locked ? "This round carries on with the pages you chose" : undefined}>
+    <label className={clsx(className, { locked })} title={why}>
       <input
         type="checkbox"
         aria-label={`Page ${index + 1}`}
@@ -99,9 +123,15 @@ function PageTick({ controls, index, children, className }: {
   );
 }
 
+/** A PDF's page keeps its own shape. */
+const thumbShape = (drawing: Drawing | null, view: PageView): CSSProperties | undefined => {
+  const page = drawing?.sheets[view.sheet];
+  return page && { aspectRatio: `${page.width} / ${page.height}` };
+};
+
 function PagePicker({ controls }: { controls: PdfImportControls }) {
   const { views, drawing, ticked, setTicked, locked, setViewer } = controls;
-  // A circle with no bar counts whichever pages are ticked: words outside the music are always checked.
+  // A circle with no bar is about the whole score: it counts whichever pages are ticked.
   const circled = views.reduce((n, v, i) => n + v.noBar + (ticked[i] ? v.circled - v.noBar : 0), 0);
   const openPage = (index: number) => {
     pdfImportViewerOpened(index + 1);
@@ -113,7 +143,7 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
         <p>{locked ? "Your score so far." : "Tick the pages you want as a score."}</p>
         {locked ? null : (
           <div className="pdf-select-links">
-            <button type="button" className="pdf-link" onClick={() => setTicked(views.map(() => true))}>Select all</button>
+            <button type="button" className="pdf-link" onClick={() => setTicked(views.map((v) => v.bars !== null))}>Select all</button>
             <span aria-hidden="true">·</span>
             <button type="button" className="pdf-link" onClick={() => setTicked(views.map(() => false))}>Select none</button>
           </div>
@@ -129,7 +159,7 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
       <div className="pdf-grid">
         {views.map((view, i) => (
           <div key={view.sheet} className={clsx("pdf-page-card", { off: !ticked[i] })} data-testid="pdf-page">
-            <button type="button" className="pdf-thumb" onClick={() => openPage(i)} aria-label={`Open page ${i + 1}`}>
+            <button type="button" className="pdf-thumb" style={thumbShape(drawing, view)} onClick={() => openPage(i)} aria-label={`Open page ${i + 1}`}>
               <PageArt view={view} drawing={drawing} alt="" />
               {view.circled > 0 ? (
                 <span className="pdf-chip">
@@ -153,6 +183,9 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
   );
 }
 
+// The viewer's page sizes: 1 fits the panel.
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
+
 function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls; index: number; onTopUp: () => void }) {
   const { views, drawing, setViewer, locked, active } = controls;
   const canContinue = active?.canContinue !== false;
@@ -163,6 +196,38 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
   const touch = isTouch();
   const shown = view.marks.find((mark) => mark.q.id === (pinned ?? hover)) ?? null;
   useEffect(() => { setPinned(null); setHover(null); }, [index]);
+
+  // Zooming makes the drawn page bigger or smaller. OSMD doesn't lay it out again, so every bar and circle stays put.
+  const [zoom, setZoom] = useState(1);
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const centre = useRef<[number, number] | null>(null);
+  const zoomBy = (step: 1 | -1) => {
+    const el = scroller.current;
+    if (el) {
+      centre.current = [
+        (el.scrollLeft + el.clientWidth / 2) / el.scrollWidth, (el.scrollTop + el.clientHeight / 2) / el.scrollHeight,
+      ];
+    }
+    setZoom(ZOOMS[ZOOMS.indexOf(zoom) + step]);
+  };
+  // What was in the middle of the view stays there.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !centre.current) return;
+    el.scrollLeft = centre.current[0] * el.scrollWidth - el.clientWidth / 2;
+    el.scrollTop = centre.current[1] * el.scrollHeight - el.clientHeight / 2;
+  }, [zoom]);
+  // On a zoomed page a circle can start outside the view: its note moves to where it can be read.
+  const shownId = shown?.q.id;
+  useLayoutEffect(() => {
+    const el = scroller.current?.querySelector<HTMLElement>(".pdf-note.floating");
+    if (!el) return;
+    el.style.translate = "none";
+    const [seen, box] = [scroller.current!.getBoundingClientRect(), el.getBoundingClientRect()];
+    const move = (from: number, to: number, low: number, high: number) =>
+      from < low + 8 ? low + 8 - from : to > high - 8 ? Math.max(low + 8 - from, high - 8 - to) : 0;
+    el.style.translate = `${move(box.left, box.right, seen.left, seen.right)}px ${move(box.top, box.bottom, seen.top, seen.bottom)}px`;
+  }, [shownId, zoom]);
 
   const closeNote = () => {
     setPinned(null);
@@ -206,8 +271,18 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
         <div className="pdf-viewer-title">
           <h2>Page {index + 1} of {views.length}</h2>
           <span className="pdf-small">
-            {view.label}{view.circled ? ` · ${view.circled} ${locked ? "left" : "circled"}` : ` · ${barsIn([view.bars])} bars`}
+            {view.label}
+            {view.circled ? ` · ${view.circled} ${locked ? "left" : "circled"}` : view.bars ? ` · ${barsIn([view.bars])} bars` : ""}
           </span>
+        </div>
+        <div className="zoom-controls">
+          <button type="button" className="zoom-button" onClick={() => zoomBy(-1)} disabled={zoom === ZOOMS[0]} aria-label="Zoom out">
+            <Minus size={16} />
+          </button>
+          <span className="zoom-value">{Math.round(zoom * 100)}%</span>
+          <button type="button" className="zoom-button" onClick={() => zoomBy(1)} disabled={zoom === ZOOMS[ZOOMS.length - 1]} aria-label="Zoom in">
+            <Plus size={16} />
+          </button>
         </div>
         <PageTick controls={controls} index={index} className="pdf-include"><span>Use this page</span></PageTick>
       </div>
@@ -215,8 +290,8 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
         <button type="button" className="pdf-nav" onClick={() => setViewer(index - 1)} disabled={index === 0} aria-label="Previous page">
           <ChevronLeft size={22} />
         </button>
-        <div className="pdf-viewer-scroll" onClick={() => setPinned(null)}>
-          <div className="pdf-page">
+        <div ref={scroller} className="pdf-viewer-scroll" onClick={() => setPinned(null)}>
+          <div className="pdf-page" style={{ width: `calc(min(760px, 100%) * ${zoom})` }}>
             <PageArt view={view} drawing={drawing} alt={`Page ${index + 1}`} />
             {view.marks.flatMap(({ q, rects }, n) => rects.map((r, k) => (
               <button
@@ -253,7 +328,7 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
           {view.marks.length
             ? `${touch ? "Tap" : "Point at"} a circle to see what ${
                 canContinue ? "I'll check. You don't need to fix anything: the AI does." : "is left."}`
-            : canContinue ? "Nothing on this page looked doubtful. The AI still checks every bar." : "Nothing is circled on this page."}
+            : !view.bars ? "There is no music on this page." : canContinue ? "Nothing on this page looked doubtful. The AI still checks every bar." : "Nothing is circled on this page."}
         </span>
         {/* The chat's card has Fix It beside the panel; on a stacked layout the chat is out of view. */}
         {canContinue ? (
@@ -272,13 +347,13 @@ function Note({ title, paragraphs, box, floating, focus, onClose }: {
   const below = box.y + box.h < 70;
   const style: CSSProperties | undefined = floating
     ? {
-        left: `${Math.min(Math.max(box.x, 2), 52)}%`,
+        left: `clamp(2%, ${box.x}%, 98% - min(340px, 90%))`, // the note's own width, in pdfImport.css
         ...(below ? { top: `calc(${box.y + box.h}% + 10px)` } : { bottom: `calc(${100 - box.y}% + 10px)` }),
       }
     : undefined;
   return (
     <div
-      className={clsx("pdf-note", floating ? "floating" : "drawer")}
+      className={clsx("pdf-note", floating ? "floating" : "drawer", { pinned: focus })}
       style={style}
       role="dialog"
       aria-label={title}
@@ -289,7 +364,6 @@ function Note({ title, paragraphs, box, floating, focus, onClose }: {
         <button ref={close} type="button" className="pdf-icon-button small" onClick={onClose} aria-label="Close"><X size={14} /></button>
       </div>
       {paragraphs.map((text) => <p key={text}>{text}</p>)}
-      <p className="pdf-note-foot">The AI will sort this out. Nothing for you to do.</p>
     </div>
   );
 }

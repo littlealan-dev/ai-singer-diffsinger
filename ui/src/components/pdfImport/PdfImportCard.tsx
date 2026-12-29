@@ -103,7 +103,7 @@ function Choosing({ record, controls, onTopUp }: {
             <table className="sing-all-table pdf-fix-table">
               <tbody>
                 <Row name="Pages" value={pages.length ? pageRanges(pages) : views.length ? "none" : "…"} />
-                <Row name="Bars" value={quote?.bars ?? "…"} />
+                <Row name="Bars on all staves" value={quote?.bars ?? "…"} />
                 {locked ? (
                   <>
                     <Row name="Bars to fix" value={quote?.fixBars ?? "…"} />
@@ -118,8 +118,11 @@ function Choosing({ record, controls, onTopUp }: {
             </table>
             {rule ? (
               <span className="sing-all-muted pdf-small">
-                {rule.baseCredits} credits, plus 1 for every {rule.circledBarsPerCredit}{" "}
-                {locked ? "bars to fix or spots to check." : "circled bars."}
+                {rule.baseCredits} credits, plus{" "}
+                {rule.barsPerCredit ? `1 for every ${rule.barsPerCredit} bars and ` : null}
+                {locked
+                  ? `1 for every ${rule.circledBarsPerCredit} bars to fix or spots to check.`
+                  : `1 for ${rule.circledBarsPerCredit === 1 ? "each circled bar" : `every ${rule.circledBarsPerCredit} circled bars`}. A bar counts once on each staff.`}
               </span>
             ) : null}
             {problem ? <p className="pdf-problem" role="alert">{problem}</p> : null}
@@ -207,6 +210,20 @@ function Reason({ record, onDownload }: { record: PdfImport; onDownload: () => v
   );
 }
 
+const SHOWN_NOTES = 4;
+
+/** What the agent is doing, in its own words: the latest first. */
+function Notes({ notes }: { notes: { at: string; text: string }[] }) {
+  if (!notes.length) return null;
+  const [now, ...before] = notes.slice(-SHOWN_NOTES).reverse();
+  return (
+    <div className="pdf-notes" data-testid="pdf-notes">
+      <p className="pdf-now" aria-live="polite">{now.text}</p>
+      {before.map((note) => <p key={note.at} className="pdf-small">{note.text}</p>)}
+    </div>
+  );
+}
+
 function Working({ record, controls }: { record: PdfImport; controls: PdfImportControls }) {
   const [confirming, setConfirming] = useState(false);
   const repair = record.repair;
@@ -234,6 +251,7 @@ function Working({ record, controls }: { record: PdfImport; controls: PdfImportC
         {circled ? `, starting with the ${plural(circled, record.round > 1 ? "circled spot" : "circled bar")}` : ""}.{eta} You can close SightSinger; I'll
         email you when it's ready.
       </p>
+      <Notes notes={repair.notes ?? []} />
       {controls.problem ? <p className="pdf-problem" role="alert">{controls.problem}</p> : null}
       {confirming && !stopping ? (
         <div className="sing-all-confirm" role="alertdialog" aria-label="Stop fixing?">

@@ -421,7 +421,7 @@ _PREPROCESS_PLAN_SECTION_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "description": (
         "Contiguous inclusive measure range with explicit derive/rest behavior. "
-        "All sections for a target must be contiguous and cover the full target span. "
+        "The sections of a target must cover each bar of its source part once, in order, and no other bar. "
         "For mode=derive, melody_source creates or replaces note events and must "
         "be paired with lyric_source because melody executors clear copied lyrics "
         "before applying explicit lyric propagation."
@@ -429,12 +429,12 @@ _PREPROCESS_PLAN_SECTION_SCHEMA: Dict[str, Any] = {
     "properties": {
         "start_measure": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 0,
             "description": "Inclusive start measure number for this section.",
         },
         "end_measure": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 0,
             "description": "Inclusive end measure number for this section.",
         },
         "mode": {
@@ -580,7 +580,7 @@ _PREPROCESS_PLAN_REQUEST_SCHEMA: Dict[str, Any] = {
                         "type": "array",
                         "minItems": 1,
                         "description": (
-                            "Contiguous measure sections covering the full target span."
+                            "Measure sections covering each bar of the source part once, and no other bar."
                         ),
                         "items": _PREPROCESS_PLAN_SECTION_SCHEMA,
                     },

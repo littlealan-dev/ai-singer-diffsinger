@@ -93,6 +93,7 @@ def test_borrowed_line_follows_words_into_single_voice_bar(tmp_path):
                                       if note.get("lyric") == "first"))
     single_voice_note.update(measure_number=2, offset_beats=4.0, voice=None, lyric="luma")
     donor["notes"].append(single_voice_note)
+    donor["measure_numbers"] = [1, 2]
     recipient_notes = [note for note in donor["notes"]
                        if note.get("lyric") in {"first", "luma"}]
     _append_wordless_part(score, notes=recipient_notes)
@@ -192,6 +193,7 @@ def test_borrowed_clash_choice_filters_only_the_clash_bar(tmp_path):
         note["lyric"] = "next" if note.get("voice") == "2" and note["offset_beats"] == 6 else None
         note["lyric_is_extended"] = False
     donor["notes"].extend(second_bar)
+    donor["measure_numbers"] = [1, 2]
     recipient_notes = [note for note in donor["notes"]
                        if (note["measure_number"], note.get("lyric")) in
                        {(1, "first"), (2, "next")}]
@@ -288,6 +290,7 @@ def test_ambiguous_reading_choice_applies_only_to_ambiguous_bar(tmp_path):
         if note.get("voice") == "2":
             note["offset_beats"] = 1.0
     part["notes"].extend(shared)
+    part["measure_numbers"] = [1, 2]
     sheet = _sheet(score, part["part_id"])
     slot = next(slot for slot in sheet.slots if slot.kind == "lyric_reading")
     assert slot.evidence == {"ambiguous_bars": {"1": ["independent_rhythm"]}}

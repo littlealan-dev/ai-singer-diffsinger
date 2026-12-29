@@ -1755,18 +1755,16 @@ export type PdfImport = {
   canContinue?: boolean;         // false when no Fix It can carry on from this round
 };
 
-export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | "check" | (string & {});
+export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | (string & {});
 
 export type PdfQuestion = {
   id: string;
   kind: PdfQuestionKind;
   bar: string | null;            // the first bar, as printed; null for an agent item about the whole score
   bars: string[];                // as printed, for the note's title
-  beforeBar?: boolean;           // insertion before the first matched bar
   barIndexes: number[];          // score order from 1, for placing the circle on OSMD's drawing (§5.4)
   staves: { partId: string; partName: string; staff: number; staffCount: number }[];
-  need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet; kind "check": always "fix"
-  category?: "bars" | "lyrics" | "words" | "signs" | "notes" | "stems" | (string & {});   // kind "check" only
+  need?: "fix" | "check";        // kind "agent": known to be wrong, or not checked yet
   what?: string;                 // kind "agent" only: what's left, in the agent's words
   why?: string;                  // kind "agent": why it wasn't done; the PDF reader's kinds: its own explanation, word for word
 };
@@ -1788,6 +1786,23 @@ export type PdfRepair = {
   etaSeconds: number | null;
   startedAt: string;
   stopRequested: boolean;
+  notes?: { at: string; text: string }[];             // the agent's own lines on what it is doing: the latest 10
+  liveScore?: { version: number; at: string } | null; // the last version it checked, as a PDF
+};
+
+/** The PDF's pages, with the draft's bars where they are printed; sizes and boxes in points from the top left. */
+export type PdfImportPages = {
+  pages: {
+    page: number;                // from 1
+    width: number;
+    height: number;
+    bars: {                      // [] on a page without music
+      bar: number;               // score order from 1
+      label: string;             // as printed
+      line: number;              // its line of music, counted through the PDF
+      staves: { staff: number; x: number; y: number; w: number; h: number }[]; // staff: counted through the score, from 1
+    }[];
+  }[];
 };
 
 export type PdfResult = {
@@ -1810,13 +1825,19 @@ export type PdfRoundSummary = {
 export type PdfImportQuote = {
   quoteId: string;
   barRanges: [number, number][]; // round 1: as sent; from round 2: round 1's
-  bars: number;                  // how many bars are chosen
+  bars: number;                  // the chosen bars, each counted once on every staff that is printed
   circledBars: number;           // from round 2: fixBars + checkSpots
   fixBars?: number;              // from round 2: staff-bars still to fix (the agent's and the final check's), plus 1
                                  // for each fix with no bar
   checkSpots?: number;           // from round 2: 1 for each spot not checked yet
-  credits: number;               // rule.baseCredits + ceil(circledBars / rule.circledBarsPerCredit)
-  rule: { baseCredits: number; circledBarsPerCredit: number; rateVersion: string };
+  credits: number;               // rule.baseCredits + ceil(bars / rule.barsPerCredit)
+                                 // + ceil(circledBars / rule.circledBarsPerCredit)
+  rule: {
+    baseCredits: number;
+    barsPerCredit?: number;      // round 1 only: later rounds don't charge for length
+    circledBarsPerCredit: number;
+    rateVersion: string;
+  };
   balance: number;               // the user's spendable credits now
   etaSeconds: number;
   expiresAt: string;
@@ -1871,13 +1892,21 @@ export function cancelPdfImport(importId: string): Promise<PdfImport> {
   return request(pdfImportPath(importId), { method: "DELETE" });
 }
 
-/** The file the pages are drawn from: Fermata's draft, or the score so far once a round fixed something. */
-export async function fetchPdfImportScore(importId: string, which: "draft" | "score-so-far"): Promise<string> {
+export function fetchPdfImportPages(importId: string): Promise<PdfImportPages> {
+  return request(`${pdfImportPath(importId)}/pages`, { method: "GET", cache: "no-store" });
+}
+
+/** The user's PDF; a version of the score the agent has checked, while it works; the score so far, after a round that
+ * fixed something. */
+export async function fetchPdfImportFile(
+  importId: string,
+  file: "source.pdf" | `live-score/${number}.pdf` | "score-so-far.musicxml"
+): Promise<Blob> {
   const headers = await withAuthHeaders(await withAppCheckHeaders());
-  const response = await fetchWithTimeout(`${API_BASE}${pdfImportPath(importId)}/${which}.musicxml`, {
+  const response = await fetchWithTimeout(`${API_BASE}${pdfImportPath(importId)}/${file}`, {
     headers,
     cache: "no-store",
   });
   if (!response.ok) throw await errorFromResponse(response, "Failed to load the score.");
-  return response.text();
+  return response.blob();
 }

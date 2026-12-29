@@ -1,12 +1,13 @@
-// The page picker's model (UI spec §5.2–5.4): which bars each of OSMD's pages holds, how many of them are circled,
+// The page picker's model (UI spec §5.2–5.4): which bars each page holds, how many of them are circled,
 // and where the circles go. Prices are the server's; nothing here computes one.
 import type { PdfImport, PdfQuestion } from "../../api";
-import { circleRects, type ScoreDrawing, type SheetRect } from "./osmdPages";
+import { circleRects, type Drawing, type SheetRect } from "./osmdPages";
 
 export type BarRange = [number, number];
 export type Mark = { q: PdfQuestion; rects: SheetRect[] }; // a circle's ellipses on one page
-// noBar: how many of the page's circled count have no bar (words outside the music); they always count.
-export type PageView = { sheet: number; bars: BarRange; label: string; circled: number; noBar: number; marks: Mark[] };
+// noBar: how many of the page's circled count have no bar (left by the last round, about the whole score); they always count.
+// bars: null on a page without music, which can't be ticked.
+export type PageView = { sheet: number; bars: BarRange | null; label: string; circled: number; noBar: number; marks: Mark[] };
 
 /** [2, 3, 4, 7] → "2–4, 7" */
 export function pageRanges(pages: number[]): string {
@@ -28,7 +29,7 @@ export const barsIn = (ranges: BarRange[]) => ranges.reduce((n, [a, b]) => n + b
 const inside = (ranges: BarRange[], bar: number) => ranges.some(([a, b]) => bar >= a && bar <= b);
 
 /** How much is circled inside `ranges`, counted as the quote counts it (backend §11), without the circles that have
- * no bar: a staff-bar once however many circles it is in, and 1 for a spot to check or a missing bar. */
+ * no bar: a staff-bar once however many circles it is in, and 1 for a spot to check. */
 export function circledIn(questions: PdfQuestion[], ranges: BarRange[]): number {
   const cells = new Set<string>();
   let spots = 0;
@@ -48,8 +49,8 @@ export function circledIn(questions: PdfQuestion[], ranges: BarRange[]): number 
 
 export const circlesWithoutBar = (questions: PdfQuestion[]) => questions.filter((q) => !q.barIndexes.length).length;
 
-export function pageViews(record: PdfImport, drawing: ScoreDrawing): PageView[] {
-  // OSMD numbers staves through the whole score; a question names a part and its staff.
+export function pageViews(record: PdfImport, drawing: Drawing): PageView[] {
+  // A drawing numbers staves through the whole score; a question names a part and its staff.
   const firstStaff = new Map<string, number>();
   let staff = 1;
   for (const part of record.draft?.parts ?? []) {
@@ -57,8 +58,9 @@ export function pageViews(record: PdfImport, drawing: ScoreDrawing): PageView[] 
     staff += part.staves;
   }
   const views: PageView[] = drawing.sheets.map((sheet, k) => {
+    if (!sheet.lastBar) return { sheet: k, bars: null, label: "No music", circled: 0, noBar: 0, marks: [] };
     const bars: BarRange = [sheet.firstBar, sheet.lastBar];
-    const noBar = k === 0 ? circlesWithoutBar(record.questions) : 0;
+    const noBar = k === (drawing.titleArea?.sheet ?? 0) ? circlesWithoutBar(record.questions) : 0;
     const label = sheet.firstBar === sheet.lastBar
       ? `Bar ${sheet.firstLabel}`
       : `Bars ${sheet.firstLabel}–${sheet.lastLabel}`;
@@ -66,7 +68,7 @@ export function pageViews(record: PdfImport, drawing: ScoreDrawing): PageView[] 
   });
   for (const q of record.questions) {
     const staves = q.staves.map((s) => (firstStaff.get(s.partId) ?? 1) + s.staff - 1);
-    const rects = circleRects(drawing, q.barIndexes, staves, q.beforeBar);
+    const rects = circleRects(drawing, q.barIndexes, staves);
     for (const view of views) {
       const here = rects.filter((r) => r.sheet === view.sheet);
       if (here.length) view.marks.push({ q, rects: here });
@@ -78,9 +80,9 @@ export function pageViews(record: PdfImport, drawing: ScoreDrawing): PageView[] 
   return views;
 }
 
-/** The ticks to start from: every page, or once the bars are chosen, the pages that hold them. The score so far holds
+/** The ticks to start from: every page with music, or once the bars are chosen, the pages that hold them. The score so far holds
  * only the chosen bars, so all of its pages. */
 export function startingTicks(record: PdfImport, views: PageView[]): boolean[] {
   const chosen = record.scoreSoFar ? null : record.chosenBars;
-  return views.map((v) => !chosen || chosen.some(([a, b]) => a <= v.bars[1] && b >= v.bars[0]));
+  return views.map(({ bars }) => !!bars && (!chosen || chosen.some(([a, b]) => a <= bars[1] && b >= bars[0])));
 }
