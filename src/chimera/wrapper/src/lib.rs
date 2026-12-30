@@ -36,6 +36,7 @@ mod english_fv;
 mod english_th;
 mod english_vowels;
 mod nasal_h;
+mod cantonese;
 
 const BLOCK: usize = 128;
 /// a phrase is scheduled this long before its first gesture is due (s)
@@ -299,6 +300,10 @@ fn prepare(st: &mut State, req: &Value) -> Res {
             if gestures.len() + 1 > 16_384 {
                 return Err("phrase exceeds gesture capacity".into());
             }
+        }
+        if song.language == "yue" && song.gestures.is_empty() && holds.is_empty() && offsets.is_empty() {
+            frication.cantonese(&plan.segments, body, g);
+            cantonese::adapt(&mut gestures, body);
         }
         if adapt_english || adapt_combined {
             nasal_gr::adapt(&plan.segments, &mut gestures, body);

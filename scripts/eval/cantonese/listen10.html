@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>光・木 | Cantonese listening room</title>
+<style>
+*{box-sizing:border-box}body{background:#0d2224;color:#fbf5e9;max-width:880px;margin:0 auto;padding:28px 18px 80px;font:16px/1.55 system-ui}header{letter-spacing:.13em;font-size:12px;color:#91e4ca}h1{font:clamp(34px,6vw,54px)/1.15 Georgia,serif;margin:18px 0}h2{margin:0 0 5px;font-size:23px}p{color:#c3d6cf;margin:6px 0 14px}a{color:#97e7d1}nav,footer,.controls,.track,.top{display:flex;gap:10px;align-items:center;flex-wrap:wrap}nav{position:sticky;top:0;background:#0d2224;z-index:3;padding:12px 0;border-bottom:1px solid #375651}nav label,footer,.hint,.top a{font-size:14px}nav label:first-of-type{margin-left:auto}button{border:1px solid #4b7069;background:#203f3f;border-radius:10px;color:inherit;font:inherit;font-weight:550;padding:9px 14px;cursor:pointer}button:hover{border-color:white}button:focus-visible{outline:3px solid #fff}button[aria-pressed=true],.after{background:#92e4c8;color:#0d2224}.before{background:#ffb689;color:#1b2929}input{accent-color:#92e4c8}article{background:#153032;border:1px solid #385958;border-radius:17px;padding:clamp(14px,3vw,24px);margin:19px 0}.top{justify-content:space-between}.words{font-size:24px;letter-spacing:.09em}.jp{font:15px/1.7 ui-monospace,monospace;color:#97e7d1}section{margin:14px 0}.track{margin:14px 0;border-top:1px solid #385655;padding-top:14px}.track button{width:170px;flex-shrink:0}.track a{font-size:13px}audio{height:38px;flex:1;min-width:175px;max-width:100%}body.hide section{visibility:hidden}body.hide h2 span{visibility:hidden}footer{justify-content:space-between}details{margin-top:24px;padding:16px;border:1px solid #375651;border-radius:12px}summary{cursor:pointer}b{color:#fff}.track.active button{box-shadow:0 0 0 3px #fff}
+@media(max-width:540px){audio{flex-basis:100%;order:3}.track a{margin-left:auto}nav label:first-of-type{margin-left:0}nav{gap:6px 12px}nav button{padding:7px 12px}.top a{font-size:12px}.words{font-size:21px}}
+</style>
+<header>SIGHTSINGER &nbsp; / &nbsp; CHIMERA ONLY &nbsp; / &nbsp; ROUNDS 09 + 10</header>
+<h1>光・木 &nbsp;Cantonese</h1>
+<p>Compare Round 8 with Round 10 on the same notes. Round 9 changed <b>gw</b> and <b>kw</b>. Round 10 also adjusted <b>uk</b>. Pitch follows the score. Numbers indicate dictionary tones only.</p>
+<nav><button id="female" aria-pressed="true">Female</button><button id="male" aria-pressed="false">Male</button><label><input type="checkbox" id="loop"> Repeat clip</label><label><input type="checkbox" id="hide"> Hide lyrics</label></nav>
+<p class="hint">The coloured buttons replay the selected passage. The audio controls and WAV links give you the full take.</p>
+<main></main>
+<details><summary>Listening notes &amp; checks</summary><p>In both voices, I heard less of an L sound in 光國 and a more open vowel in 木. Listen for the contrast between 谷 and 角, and between 古 and 谷.</p>
+<p>I transcribed 92 of 96 tone-free syllables correctly in two short shuffled tests. Each voice scored 24/24 at 120 BPM and 22/24 at 96 BPM. The two tempos used different syllables. At the slower tempo, I heard kuk as huk and wu as gu in both voices. The sounds under test were known in advance. These were short tests of individual syllables, without a new word recognition score or a full 735-syllable listening pass.</p></details>
+<script>
+const cards=[
+ ['pairs-2','01','光國 · Rounded onset',26.35,null,108,[['光 國 古 谷','gwong1 gwok3 gu2 guk1']]],
+ ['harbour-1','02','木 · Vowel in context',5.87,7.8,108,[['開 木 門','hoi1 muk6 mun4']]],
+ ['rounded','03','Rounded and plain stops',0,null,108,[['光 國 江 角 光 狂 果 歌','gwong1 gwok3 gong1 gok3 gwong1 kwong4 gwo2 go1']]],
+ ['checked','04','The uk vowel',0,null,108,[['開 木 門 古 谷 六 足 屋','hoi1 muk6 mun4 gu2 guk1 luk6 zuk1 uk1']]],
+ ['contrast','05','Vowel contrasts',0,null,100,[['木 莫 谷 角 六 落 屋 惡','muk6 mok6 guk1 gok3 luk6 lok6 uk1 ok3'],['夫 福 風 魚 蒙 門 木 木','fu1 fuk1 fung1 jyu4 mung4 mun4 muk6 muk6']]],
+ ['onsets','06','Other gw and kw combinations',0,null,108,[['瓜 歸 骨 轟 扃 虧 誇 群','gwaa1 gwai1 gwat1 gwang1 gwing1 kwai1 kwaa1 kwan4'],['間 街 關 軍 蛙 溫 雞 乖','gaan1 gaai1 gwaan1 gwan1 waa1 wan1 gai1 gwaai1']]]
+];
+const el=id=>document.getElementById(id);
+let current,raf,clip=null;
+function stop(){cancelAnimationFrame(raf);clip=null;if(current){current.pause();current=null}}
+function watch(){
+ if(!clip || !current || current.paused)return;
+ if(current.currentTime>=clip.end){if(el('loop').checked)current.currentTime=clip.start;else {stop();return}}
+ raf=requestAnimationFrame(watch)
+}
+function show(voice){
+ stop();document.querySelector('main').replaceChildren();
+ for(let id of ['female','male'])el(id).setAttribute('aria-pressed',voice===id);
+ for(let [name,num,title,start,end,bpm,lines] of cards){
+  const root=voice+'/'+name;
+  let card=document.createElement('article');
+  card.innerHTML='<div class="top"><h2>'+num+' &nbsp;<span>'+title+'</span></h2><a href="'+root+'.musicxml" download>MusicXML</a></div><div class="hint">'+(voice==='female'?'Female':'Male')+' · '+bpm+' BPM'+(start?' · Clip starts at '+start.toFixed(2)+' s':'')+'</div>'+lines.map(([zh,jp])=>'<section><div class="words">'+zh+'</div><div class="jp">'+jp+'</div></section>').join('');
+  for(const [ver,label,style] of [['r8','Before · R8','before'],['r10','After · R10','after']]){
+    const path=root+'-'+ver+'.wav',track=document.createElement('div');track.className='track';
+    track.innerHTML='<button class="'+style+'">▶ '+label+'</button><audio controls preload="metadata" src="'+path+'"></audio><a href="'+path+'" download>WAV ↓</a>';
+    const audio=track.querySelector('audio');
+    track.querySelector('button').onclick=()=>{stop();current=audio;clip={start,end:end??Infinity};audio.currentTime=start;audio.play()};
+    audio.onplay=()=>{if(current!==audio){stop();current=audio}track.classList.add('active');cancelAnimationFrame(raf);watch()};
+    audio.onpause=()=>track.classList.remove('active');
+    audio.onended=()=>{if(current===audio&&clip&&el('loop').checked){audio.currentTime=clip.start;audio.play()}};
+    card.append(track)
+  }
+  document.querySelector('main').append(card);
+ }
+}
+for(const v of ['male','female'])el(v).onclick=()=>show(v);
+el('hide').onchange=e=>document.body.classList.toggle('hide',e.target.checked);
+show('female');
+</script></html>

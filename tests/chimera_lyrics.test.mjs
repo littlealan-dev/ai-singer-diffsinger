@@ -88,3 +88,52 @@ test("keep breaks, clusters, other releases and explicit controls intact", () =>
     assert.deepEqual(prepare({ notes, ...control, language: "en" }), prepare({ notes, ...control }));
   }
 });
+
+test("Cantonese gw/kw round during the onset and retain the aspiration contrast", () => {
+  for (const female of [0, 1]) {
+    const body = { female, child: 0 };
+    for (const dur of [0.15, 0.55]) {
+      const notes = line(["gwong1", "kwok3", "gwaa1", "kwai1", "gwit1", "gong1", "wong4"], dur);
+      const { syls, warnings } = lyricsToSyllables(notes, "yue", api, body);
+      assert.deepEqual(warnings, []);
+      assert.deepEqual(syls.map(s => s.nucleus.ipa), ["u̠ɔ", "u̠ɔ", "u̠a", "ɐ", "i", "ɔ", "ɔ"]);
+      assert.deepEqual(syls.slice(0, 5).map(s => s.onset[0].aspirated), [false,true,false,true,false]);
+      assert.deepEqual(syls.map(s => s.onset.map(o => o.ipa).join("")), ["k","k","k","ku̠","ku̠","k","w"]);
+      const song = { body, language:"yue", notes: notes.map((n,i) => ({ ...n, syl:syls[i] })) };
+      const plan = api.call("prepare", { song });
+      assert.ok(!plan.error, plan.error);
+      assert.equal(plan.segments.filter(s => s.ipa === "u̠").length, 5);
+      assert.ok(plan.segments.every(s => s.t1 >= s.t0 && Number.isFinite(s.t1)));
+    }
+  }
+});
+
+test("Cantonese uk has its own target, without changing ung, ok, yu or u", () => {
+  for (const female of [0, 1]) {
+    const body = { female, child: 0 };
+    const { syls, warnings } = lyricsToSyllables(
+      line(["muk6", "guk1", "uk", "luk6", "mung4", "mok6", "jyu4", "gu2"]), "yue", api, body);
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(syls.map(s => s.nucleus.ipa), ["o","o","o","o","ʊ","ɔ","y","u"]);
+    for (const s of syls.slice(0,4)) {
+      assert.equal(s.coda[0].ipa, "k");
+      assert.equal(s.coda[0].aspirated, false);
+    }
+  }
+});
+
+test("Cantonese kw has extra aspiration without changing plain k, w or gw", () => {
+  const { syls, warnings } = lyricsToSyllables(
+    line(["gwong1", "kwong4", "kong3", "wong4", "kwai1", "gwai1"]), "yue", api);
+  assert.deepEqual(warnings, []);
+  const [gw, kw, k, w, kwai, gwai] = syls;
+  assert.equal(gw.onset[0].aspirated, false);
+  assert.equal(gwai.onset[0].aspirated, false);
+  assert.equal(w.onset[0].ipa, "w");
+  assert.equal(k.onset[0].vot, 0.061);
+  assert.ok(kw.onset[0].vot > k.onset[0].vot);
+  assert.equal(kw.voiceLag, kw.onset[0].vot);
+  assert.equal(kwai.onset[0].vot, kw.voiceLag);
+  assert.equal(kwai.onset[1].dur, 0.050 + kw.voiceLag);
+  assert.equal(kwai.voiceLag, 0);
+});

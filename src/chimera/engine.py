@@ -54,6 +54,7 @@ def project(score, args, template, policy, limit):
             at, bpm = pos, speed
         return total + (beat - at) * 60 / bpm
 
+    cantonese = args["language"] in ("zh-yue", "yue")
     notes = []
     tie = False
     end = 0
@@ -111,7 +112,7 @@ def project(score, args, template, policy, limit):
         else:
             if not text and not (n.get("lyric_is_extended") and adjacent):
                 raise ValueError(f"Missing syllable at measure {measure}")
-            if text and (
+            if text and not cantonese and (
                 not re.fullmatch(
                     r"[A-Za-zÀ-ÖØ-öø-ÿŒœ\u0300-\u036f’'.,!?;:…()\- ]+", text
                 )
@@ -135,6 +136,10 @@ def project(score, args, template, policy, limit):
         tie = kind in ("start", "continue")
     if not notes or tie or len(notes) > 5000:
         raise ValueError("Invalid note count or unfinished tie")
+    if cantonese:
+        from .cantonese import resolve_notes
+
+        resolve_notes(notes, args.get("cantonese_mode", "non-tonal"))
     pitches = [n["midi"] for n in notes]
     low, high = RANGES[template]
     shift = (
@@ -153,7 +158,7 @@ def project(score, args, template, policy, limit):
         "notes": notes,
         "score_duration_seconds": score_duration_seconds(score),
         "lyric_selection": args.get("lyric_selection"),
-        "language": args["language"],
+        "language": "yue" if cantonese else args["language"],
         "part_id": args["part_id"],
         "shift_semitones": shift,
         "pitch_policy": policy,

@@ -949,6 +949,80 @@ const YUE_ONSET = { b: "p", p: "pʰ", m: "m", f: "f", d: "t", t: "tʰ", n: "n", 
 const YUE_NUCLEUS = { aa: "a", a: "ɐ", e: "ɛ", i: "i", o: "ɔ", u: "u", oe: "œ", eo: "ø", yu: "y" }; // ɵ (eo) has no sound yet: ø
 const YUE_SYL = /^(ng|gw|kw|[bpmfdtnlgkhwzcsj])?(aa|oe|eo|yu|a|e|i|o|u)(ng|[iumnptk])?([1-6])?$/;
 
+// LSHK finals. Syllabic m/ng are parsed separately.
+const YUE_FINALS = new Set((
+  "i ip it ik im in ing iu yu yut yun u up ut uk um un ung ui e ep et ek em en eng ei eu " +
+  "eot eon eoi oe oet oek oeng o ot ok on ong oi ou a ap at ak am an ang ai au " +
+  "aa aap aat aak aam aan aang aai aau"
+).split(" "));
+
+function cantoneseTiming(syl, jp) {
+  // Bare /p t k/ inherit English aspiration if this bit is omitted. Schedule the
+  // release before the vowel beat and let plan_song fit adjacent consonants.
+  // The planner accepts a voiced nasal as the pitch-bearing nucleus. Do not
+  // turn 唔 /m̩/ or 五 /ŋ̍/ into a schwa followed by a nasal.
+  if (/^h?(m|ng)[1-6]?$/.test(jp)) {
+    syl.nucleus = { ipa: syl.coda[0].ipa, stress: 1 };
+    syl.coda = [];
+  }
+  const final = jp.replace(/[1-6]$/, "").replace(/^(ng|gw|kw|[bpmfdtnlgkhwzcsj])/, "");
+  if (final === "eoi") {
+    syl.nucleus.ipa = "œy";
+    syl.offglideShare = 0.30;
+    syl.coda = [];
+  }
+  const coda = syl.coda[0];
+  if (coda && ["p","t","k"].includes(coda.ipa)) {
+    coda.aspirated = false;
+    coda.shortRamp = true;
+    coda.dur = final.startsWith("aa") ? 0.065 : 0.097;
+  }
+  if (coda && ["m", "n", "ŋ"].includes(coda.ipa)) {
+    syl.closing = 0.20;
+    syl.nasalLead = 0.32;
+    coda.dur = coda.ipa === "ŋ" ? 0.105 : 0.095;
+  }
+  const first = syl.onset[0];
+  if (first?.ipa === "f") {
+    first.dur = 0.145;
+    syl.voiceLag = 0.025;
+  }
+  if (first?.ipa === "h") {
+    first.dur = 0.125;
+  }
+  syl.onsetShare = 0.55;
+  if (first && ["p", "t", "k", "ts"].includes(first.ipa)) {
+    first.aspirated = /^[ptkc]/.test(jp);
+    if (first.aspirated) first.vot = first.ipa === "p" ? 0.107 : first.ipa === "k" ? 0.061 : 0.082;
+    if (first.ipa === "k" && first.aspirated) first.dur = 0.105;
+    if (!first.aspirated) first.shortRamp = true;
+    if (first.ipa === "ts") first.dur = first.aspirated ? 0.105 : 0.076;
+    // A rounded release masks some of the air cue in kw. Let the planner
+    // fit the longer aspiration and the medial together on short notes.
+    if (first.ipa === "k" && jp.startsWith("kw")) first.vot = 0.098;
+    syl.voiceLag = first.vot ?? 0.015;
+  }
+  // Cantonese gw/kw share the velar closure and lip rounding. An independent
+  // consonant /w/ can sound lateral here. Use the planner's back-u medial
+  // so the main vowel carries the beat. Preserve the stop's aspiration.
+  if (/^[gk]w/.test(jp) && first?.ipa === "k" && syl.onset[1]?.ipa === "w") {
+    if (["ɔ", "a"].includes(syl.nucleus.ipa)) {
+      syl.onset.pop();
+      syl.nucleus.ipa = "u̠" + syl.nucleus.ipa;
+    } else {
+      // Other nuclei lack a native rising compound. Mirror the pinned
+      // sing.rs medial_glide timing in the fitted onset, counting lag once.
+      const medialSeconds = 0.050;
+      syl.onset[1] = { ipa: "u̠", dur: medialSeconds + syl.voiceLag };
+      syl.voiceLag = 0;
+    }
+  }
+  // The calibrated /o/ target brings the checked Cantonese vowel closer
+  // to spoken uk than the English "hood" target. Keep ung, u and ok distinct.
+  if (final === "uk") syl.nucleus.ipa = "o";
+  return syl;
+}
+
 /** One Jyutping syllable ("ngan4") → IPA ("ŋɐn"), or null when it isn't Jyutping. */
 function jyutpingToIpa(jp) {
   jp = jp.toLowerCase();
@@ -959,6 +1033,7 @@ function jyutpingToIpa(jp) {
   const m = jp.match(YUE_SYL);
   if (!m) return null;
   const [, on = "", nu, co = ""] = m;
+  if (!YUE_FINALS.has(nu + co)) return null;
   let v = YUE_NUCLEUS[nu];
   if (nu === "i" && (co === "ng" || co === "k")) v = "ɪ"; // sing, sik
   if (nu === "u" && (co === "ng" || co === "k")) v = "ʊ"; // sung, suk
@@ -1075,7 +1150,7 @@ export function lyricsToSyllables(notes, lang, api, body, combined = false) {
   if (!words.length) warnings.push("the part has no lyrics: every note sings \"ah\"");
   const zhRead = lang === "zh" ? mandarinRuns(words, api) : new Map();
   const yueReads = lang === "yue" ? cantoneseReadings(words) : new Map();
-  if (lang === "yue" && !YUE) warnings.push("the Cantonese dictionary is not loaded: only Jyutping lyrics can be read");
+  if (lang === "yue" && !YUE && words.some(w => w.pieces.some(p => HAN.test(p)))) warnings.push("the Cantonese dictionary is not loaded: only Jyutping lyrics can be read");
   let liaison = null; // French: the consonant the previous word hands to this one (les‿anges)
 
   for (const [wi, w] of words.entries()) {
@@ -1108,7 +1183,7 @@ export function lyricsToSyllables(notes, lang, api, body, combined = false) {
           }
           const r = api.call("ipaSyllable", { text: ipa, body });
           if (r.error) warnings.push(`m${w.measure} "${text}" /${ipa}/: ${r.error}`);
-          else sy.push({ ...r.syl, text, nucleus: { ...r.syl.nucleus, stress: 1 } });
+          else sy.push(cantoneseTiming({ ...r.syl, text, nucleus: { ...r.syl.nucleus, stress: 1 } }, jp));
         }
         if (!sy.length) return ah();
         if (sy.length > 1) warnings.push(`m${w.measure} "${w.pieces[j]}": ${sy.length} syllables on one note, folded`);
@@ -1200,6 +1275,20 @@ export function lyricsToSyllables(notes, lang, api, body, combined = false) {
     syls[i] ??= ah();
     syls[i].phraseEnd = !notes[i + 1] || notes[i + 1].t > t + dur + 0.001 || breathAfter.has(i);
   });
+  if (lang === "yue") {
+    // Re-articulate a vowel-initial syllable following a checked final.
+    // Let the song planner fit the oral stop and glottal onset together.
+    let previous;
+    for (let i = 0; i < syls.length; i++) {
+      const s = syls[i];
+      if (s.melisma) continue;
+      if (previous && !syls[i - 1].phraseEnd && !s.onset.length && !["m", "ŋ"].includes(s.nucleus.ipa)
+          && ["p", "t", "k"].includes(previous.coda[0]?.ipa)) {
+        s.onset.push({ipa: "ʔ", dur: Math.min(0.076, 0.15 * notes[i-1].dur)});
+      }
+      previous = s;
+    }
+  }
   if (lang === "de") {
     vocalizeGermanFinalR(syls, api, body);
     if (combined) dentalTAfterGermanCh(syls);
