@@ -6,7 +6,7 @@ import { noteFor } from "./copy";
 import { barsIn, type PageView } from "./pages";
 import type { Drawing, Sheet, SheetRect } from "./osmdPages";
 import PdfPage from "./PdfPage";
-import { FixButton } from "./PdfImportCard";
+import { FixButton, type PaywallActions } from "./PdfImportCard";
 import type { PdfImportControls } from "./usePdfImport";
 import "./pdfImport.css";
 
@@ -16,7 +16,7 @@ import "./pdfImport.css";
 // On a phone-sized page there is no room beside a circle either, so its note opens as the drawer.
 const isTouch = () => window.matchMedia("(hover: none), (max-width: 640px)").matches;
 
-export default function PdfImportPanel({ controls, onTopUp }: { controls: PdfImportControls; onTopUp: () => void }) {
+export default function PdfImportPanel({ controls, onTopUp, onUpgrade }: { controls: PdfImportControls } & PaywallActions) {
   const { active, open, views, viewer, drawFailed, retryDrawing } = controls;
   const header = !open || !active
     ? "Opening your PDF…"
@@ -37,7 +37,7 @@ export default function PdfImportPanel({ controls, onTopUp }: { controls: PdfImp
         <PagePicker controls={controls} />
       )}
       {active?.status === "choosing" && viewer !== null && views[viewer] ? (
-        <PageViewer controls={controls} index={viewer} onTopUp={onTopUp} />
+        <PageViewer controls={controls} index={viewer} onTopUp={onTopUp} onUpgrade={onUpgrade} />
       ) : null}
     </div>
   );
@@ -93,7 +93,7 @@ function Working({ controls }: { controls: PdfImportControls }) {
   const chosen = views.filter((_, i) => ticked[i]);
   return (
     <div className="pdf-working">
-      <p className="pdf-small">Your pages, while the AI works. Your score so far will show here once the first fixes are in.</p>
+      <p className="pdf-small">Your pages, while the AI works. Your score so far will show here once the first changes are in.</p>
       {chosen.map((view, i) => (
         <div key={view.sheet} className="pdf-working-page">
           <PageArt view={view} drawing={drawing} alt={`Page ${view.sheet + 1}`} />
@@ -190,7 +190,7 @@ function PagePicker({ controls }: { controls: PdfImportControls }) {
 // The viewer's page sizes: 1 fits the panel.
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 
-function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls; index: number; onTopUp: () => void }) {
+function PageViewer({ controls, index, onTopUp, onUpgrade }: { controls: PdfImportControls; index: number } & PaywallActions) {
   const { views, drawing, setViewer, locked, active } = controls;
   const canContinue = active?.canContinue !== false;
   const view = views[index];
@@ -334,9 +334,9 @@ function PageViewer({ controls, index, onTopUp }: { controls: PdfImportControls;
                 canContinue ? "I'll check. You don't need to fix anything: the AI does." : "is left."}`
             : !view.bars ? "There is no music on this page." : canContinue ? "Nothing on this page looked doubtful. The AI still checks every bar." : "Nothing is in doubt on this page."}
         </span>
-        {/* The chat's card has Fix It beside the panel; on a stacked layout the chat is out of view. */}
+        {/* The chat's card has Convert beside the panel; on a stacked layout the chat is out of view. */}
         {canContinue ? (
-          <span className="pdf-viewer-fix"><FixButton controls={controls} onTopUp={onTopUp} /></span>
+          <span className="pdf-viewer-fix"><FixButton controls={controls} onTopUp={onTopUp} onUpgrade={onUpgrade} /></span>
         ) : null}
       </div>
     </div>

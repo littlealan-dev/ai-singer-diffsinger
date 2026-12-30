@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import clsx from "clsx";
-import { Check, Info, Loader2, X } from "lucide-react";
+import { Check, Loader2, X } from "lucide-react";
 import {
   cancelTopupCheckoutSession,
   clearPendingPlanChange,
@@ -52,6 +52,8 @@ export type PaywallTrigger =
   // billing_menu, named so the billing events say the purchase started from Sing All.
   | "sing_all_topup"
   | "sing_all_upgrade"
+  // The same for the PDF import card's Upgrade to convert.
+  | "pdf_import_upgrade"
   // The sale's countdown bar above the app header.
   | "sale_bar";
 
@@ -906,8 +908,8 @@ function TopupPlanCard({ billing, activePaid, busy, emphasized, disabled, onChec
         </li>
         {activePaid ? null : (
           <li>
-            <Info size={15} aria-hidden="true" />
-            <span>Sing All is available to paid plan only</span>
+            <Check size={15} aria-hidden="true" />
+            <span>Includes Sing All while you have pack credits</span>
           </li>
         )}
       </ul>
@@ -995,7 +997,7 @@ function getTriggerCopy(trigger: PaywallTrigger, billing: BillingState): { title
     case "insufficient_credits":
     case "sing_all_topup":
       return {
-        title: "This take needs more credits",
+        title: "You need more credits",
         subtitle: "Upgrade for more monthly credits, or buy a Credit Pack.",
       };
     case "upload_blocked":
@@ -1048,6 +1050,7 @@ function getTriggerCopy(trigger: PaywallTrigger, billing: BillingState): { title
       };
     case "billing_menu":
     case "sing_all_upgrade":
+    case "pdf_import_upgrade":
     default:
       return {
         title: "Upgrade your studio",

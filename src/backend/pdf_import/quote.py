@@ -51,6 +51,7 @@ class PdfImportQuote(BaseModel):
     credits: int
     rule: Rule
     balance: int
+    blocked: Literal["free_plan", "not_enough_credits"] | None = None  # credits.start_block
     etaSeconds: int
     expiresAt: str
 

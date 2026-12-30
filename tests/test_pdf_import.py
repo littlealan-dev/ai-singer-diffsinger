@@ -102,6 +102,7 @@ def test_circles_are_the_readers_doubts_in_score_order():
             "credits",
             "rule",
             "balance",
+            "blocked",
             "etaSeconds",
             "expiresAt",
         }
@@ -285,7 +286,10 @@ def service(monkeypatch, firestore_emulator, request):
     db = firestore.Client(project="demo-sig253-local", credentials=AnonymousCredentials())
     monkeypatch.setattr(firebase_app, "_firestore_client", db)
     user = db.collection("users").document(uid)
-    user.set({"credits": {"balance": 500, "reserved": 0, "overdrafted": False}})
+    user.set({
+        "credits": {"balance": 500, "reserved": 0, "overdrafted": False},
+        "billing": {"activePlanKey": "solo_monthly", "billingInterval": "month", "stripeSubscriptionStatus": "active"},
+    })
     monkeypatch.setattr(
         credits, "ensure_billing_state_for_login", lambda *args, **kwargs: user.get().to_dict()
     )

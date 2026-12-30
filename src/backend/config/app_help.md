@@ -48,8 +48,9 @@ example "sing the alto part in solfege / solfa". For every part at once, use "Si
 the instrumentals. It opens a card in the chat with the parts, their AI voices and the credit total.
 "Customise" opens the choices: tick or untick each part, pick each part's AI voice, "Sing in"
 ("Lyrics", "Solfège" or "Both"), "Verse", "Repeats", "Language", and "Style notes" for how
-the voices should sound. The total updates after each change. "Sing it" starts it. On the free plan
-the button reads "Upgrade to sing"; with too few credits it offers "Top up". While it runs, the card
+the voices should sound. The total updates after each change. "Sing it" starts it. It needs
+a paid plan or Credit Pack credits: with neither, the button reads "Upgrade to sing"; with too few
+credits it offers "Top up". While it runs, the card
 shows each step and has a "Stop" button; what isn't sung is refunded. If a part can't be prepared,
 the card says "Your song needs a decision": choose which parts to sing ("Sing as it is" keeps a part
 that was split differently than expected), or "Cancel and refund". With no answer in 24 hours it is
@@ -87,7 +88,8 @@ live link; "Share" and "Delete" are on each row. Uploading a score starts a new 
 
 ## credits_and_plans
 The "Upgrade" button at the top of the page opens the plans and the "Credit Pack", a one-off top-up
-alongside any plan, the free one included. An account can have up to 5 active packs. The credits next
+alongside any plan, the free one included. It also opens Sing All on the free plan while pack credits
+are left. An account can have up to 5 active packs. The credits next
 to it show what's available; click them for the breakdown.
 Subscribers manage or cancel their plan under "Billing" in the account menu. Each take's quote
 shows its exact credits before it starts.

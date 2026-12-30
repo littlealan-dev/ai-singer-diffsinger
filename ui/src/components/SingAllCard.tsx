@@ -1049,7 +1049,7 @@ function retryErrorState(err: unknown): RetryState {
     case "not_enough_credits":
       return { kind: "error", message: "You don't have enough credits for the retry.", action: "top_up" };
     case "free_plan":
-      return { kind: "error", message: "Retrying needs a paid plan.", action: "upgrade" };
+      return { kind: "error", message: "You don't have enough credits for the retry.", action: "upgrade" };
     case "sing_all_already_running":
       return { kind: "error", message: "Another Sing All is running. Retry when it ends." };
     default:

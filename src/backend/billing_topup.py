@@ -762,6 +762,20 @@ def consume_topup_credits_in_transaction(
     return consumed, _sort_active_packs(active_after)
 
 
+def remove_expired_packs(uid: str) -> None:
+    """Expire the packs past their date now, instead of at the user's next reservation."""
+    db = get_firestore_client()
+
+    @firestore.transactional
+    def _remove(transaction):
+        state = refresh_topup_pack_state_in_transaction(
+            transaction, db, uid, datetime.now(timezone.utc), expire_stale=True)
+        transaction.update(
+            db.collection("users").document(uid), topup_aggregate_fields(state.active_packs))
+
+    _remove(db.transaction())
+
+
 def topup_aggregate_fields(active_packs: list[TopupPack]) -> dict[str, Any]:
     sorted_packs = _sort_active_packs(active_packs)
     total_remaining = sum(pack.credits_remaining for pack in sorted_packs)

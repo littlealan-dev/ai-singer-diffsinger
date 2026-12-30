@@ -110,6 +110,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     history: [] as Json[],
     scored: existingScore,
     balance,
+    unlocked: true, // a paid plan, or Credit Pack credits left
     quotes: [] as Json[],
     repairs: [] as Json[],
     creates: [] as string[],
@@ -182,12 +183,14 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       const circledBars = later ? 4 : counted(backend.record!.questions, ranges);
       const baseCredits = later ? 15 : backend.price;
       const bars = 3 * ranges.reduce((n: number, [a, b]: number[]) => n + b - a + 1, 0); // on the voice's and the piano's staves
+      const credits = baseCredits + (later ? Math.ceil(circledBars / 3) : Math.ceil(bars / 20) + circledBars);
       return json({
         quoteId: `quote-${backend.quotes.length}`, barRanges: ranges,
         bars, circledBars, ...(later ? { fixBars: 1, checkSpots: 3 } : {}),
-        credits: baseCredits + (later ? Math.ceil(circledBars / 3) : Math.ceil(bars / 20) + circledBars),
+        credits,
         rule: { baseCredits, ...(later ? {} : { barsPerCredit: 20 }), circledBarsPerCredit: later ? 3 : 1, rateVersion: "test" },
         balance: backend.balance, etaSeconds: 600,
+        blocked: !backend.unlocked ? "free_plan" : credits > backend.balance ? "not_enough_credits" : null,
         expiresAt: "2026-12-23T10:30:00Z",
       });
     }
@@ -277,7 +280,7 @@ const card = (page: Page) => page.getByTestId("pdf-import-card");
 const panel = (page: Page) => page.getByTestId("pdf-import-panel");
 const pages = (page: Page) => page.getByTestId("pdf-page");
 const chat = (page: Page) => page.getByTestId("chat-stream");
-const fixIt = (page: Page) => card(page).getByRole("button", { name: /^Fix It · \d+ cr$/ });
+const convertIt = (page: Page) => card(page).getByRole("button", { name: /^Convert · \d+ cr$/ });
 const cell = (page: Page, name: string) => card(page).getByRole("row", { name: new RegExp(`^${name} `) }).getByRole("cell").last();
 
 /** The bars of each page with music, as its thumbnail says. */
@@ -339,7 +342,7 @@ test("a PDF opens as its own pages, all ticked, and the price follows the ticks"
   await expect(chat(page)).toContainText("Opening your PDF in the score panel…");
   await expect(panel(page).locator(".pdf-skeleton")).toHaveCount(3);
   release();
-  await expect(fixIt(page)).toBeEnabled();
+  await expect(convertIt(page)).toBeEnabled();
   await expect(page).toHaveURL(new RegExp(`/app/song/${SONG}$`));
   await expect(chat(page)).toContainText("I've opened your PDF in the score panel. Tick the pages you want as a score; they're all ticked to start.");
   await expect(panel(page)).toContainText("Choose the pages · hymn.pdf");
@@ -356,7 +359,7 @@ test("a PDF opens as its own pages, all ticked, and the price follows the ticks"
   expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
   await expect(cell(page, "Bars on all staves")).toHaveText(String(3 * BARS));
   await expect(cell(page, "Bars in doubt")).toHaveText("10");
-  await expect(cell(page, "Fix total")).toHaveText("57 cr");
+  await expect(cell(page, "Total")).toHaveText("57 cr");
   await expect(card(page)).toContainText("20 credits, plus 1 for every 20 bars and 1 for each bar in doubt. A bar counts once on each staff.");
   await expect(card(page)).toContainText("You have 120 cr · 63 left after");
   await expect(pages(page).first()).toContainText("9 bars in doubt");
@@ -374,13 +377,13 @@ test("a PDF opens as its own pages, all ticked, and the price follows the ticks"
   await expect(panel(page)).toContainText("1 bar in doubt on the ticked pages for AI to fix · click a page to see it");
   const left = 3 * (BARS - bars[1][1]);
   await expect(cell(page, "Bars on all staves")).toHaveText(String(left));
-  await expect(fixIt(page)).toHaveText(`Fix It · ${20 + Math.ceil(left / 20) + 1} cr`);
+  await expect(convertIt(page)).toHaveText(`Convert · ${20 + Math.ceil(left / 20) + 1} cr`);
   await panel(page).getByRole("button", { name: "Select none" }).click();
-  await expect(card(page).getByRole("button", { name: "Fix It" })).toBeDisabled();
+  await expect(card(page).getByRole("button", { name: "Convert" })).toBeDisabled();
   await expect(cell(page, "Pages")).toHaveText("none");
   const quoted = backend.quotes.length;
   await panel(page).getByRole("button", { name: "Select all" }).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 57 cr");
+  await expect(convertIt(page)).toHaveText("Convert · 57 cr");
   expect(backend.quotes.length).toBe(quoted + 1);
 });
 
@@ -488,7 +491,7 @@ test("the bars of a long rest all count, and each has its own circle on it", asy
     circle("last", "ink", [BARS], [VOICE], { why: "the last of them" }),
   ] });
   await addPdf(page);
-  await expect(fixIt(page)).toBeEnabled();
+  await expect(convertIt(page)).toBeEnabled();
   const bars = await pageBars(page);
   expect(bars[bars.length - 1][1]).toBe(BARS);
   expect(backend.quotes).toEqual([{ barRanges: [[1, BARS]] }]);
@@ -509,7 +512,7 @@ test("the bars of a long rest all count, and each has its own circle on it", asy
 });
 
 for (const width of [980, 640, 375]) {
-  test(`at ${width} px the viewer has its own Fix It`, async ({ page }) => {
+  test(`at ${width} px the viewer has its own Convert`, async ({ page }) => {
     const backend = await start(page, `fix-${width}`);
     await page.setViewportSize({ width, height: 800 });
     await addPdf(page);
@@ -526,27 +529,27 @@ for (const width of [980, 640, 375]) {
     }).toBe(true);
     await note.getByRole("button", { name: "Close" }).click();
     await expect(note).toHaveCount(0);
-    await viewer.getByRole("button", { name: "Fix It · 57 cr" }).click();
+    await viewer.getByRole("button", { name: "Convert · 57 cr" }).click();
     await expect.poll(() => backend.repairs).toEqual([{ quoteId: "quote-1", credits: 57, title: "Test Hymn" }]);
     await expect(panel(page)).toContainText("Converting your PDF…");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 }
 
-test("Fix It to done: progress, a reload, then the score and the chat model's message once", async ({ page }) => {
+test("Convert to done: progress, a reload, then the score and the chat model's message once", async ({ page }) => {
   const backend = await start(page, "done");
   await addPdf(page);
   await card(page).getByLabel("Song title").fill("My Hymn");
-  await fixIt(page).click();
+  await convertIt(page).click();
   await expect(card(page)).toContainText("My Hymn");
   await expect(card(page)).toContainText(`checking all ${BARS} bars, starting with the 10 bars in doubt. About 5 min left.`);
   await expect(card(page).getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
   expect(backend.repairs[0].title).toBe("My Hymn");
   await page.reload();
-  await expect(card(page)).toContainText("Fixing your score");
+  await expect(card(page)).toContainText("Converting your PDF");
   await expect(panel(page)).toContainText("Converting your PDF…");
   backend.finish();
-  await expect(chat(page)).toContainText("Fixed · 57 cr");
+  await expect(chat(page)).toContainText("Converted · 57 cr");
   await expect(chat(page).getByText("Your score is ready.")).toHaveCount(1);
   await expect(chat(page).getByText("Added hymn.pdf")).toHaveCount(1);
   await expect(panel(page)).toHaveCount(0);
@@ -558,9 +561,9 @@ test("while it works, the agent's notes are in the card and its last checked sco
   const backend = await start(page, "live");
   await addPdf(page);
   await panel(page).getByRole("checkbox", { name: "Page 2", exact: true }).uncheck({ force: true });
-  await fixIt(page).click();
+  await convertIt(page).click();
   // Nothing yet: the chosen pages of the PDF, and no notes.
-  await expect(panel(page)).toContainText("Your score so far will show here once the first fixes are in.");
+  await expect(panel(page)).toContainText("Your score so far will show here once the first changes are in.");
   await expect(panel(page).locator(".pdf-working-page")).toHaveCount(2);
   await expect(panel(page).locator(".pdf-scan")).toHaveCount(2);
   const notes = card(page).getByTestId("pdf-notes");
@@ -649,8 +652,8 @@ test("from another Song, a repair's state is at the top and in My songs, and it 
   };
   const close = () => page.getByRole("button", { name: "Close My songs" }).click();
   await addPdf(page);
-  await fixIt(page).click();
-  await expect(card(page)).toContainText("Fixing your score");
+  await convertIt(page).click();
+  await expect(card(page)).toContainText("Converting your PDF");
   await expect(pill).toHaveCount(0); // its own Song shows the card
 
   backend.newSession = "song-other";
@@ -677,8 +680,8 @@ test("a repair that ran out says Failed from another Song, until its Song is del
   const backend = await start(page, "marks-failed");
   backend.songs = [jobRow];
   await addPdf(page);
-  await fixIt(page).click();
-  await expect(card(page)).toContainText("Fixing your score");
+  await convertIt(page).click();
+  await expect(card(page)).toContainText("Converting your PDF");
   backend.newSession = "song-other";
   await page.getByTestId("new-song").click();
   const pill = page.getByTestId("pdf-pill");
@@ -707,7 +710,7 @@ test("a repair that ends while the tab is in the background chimes once, also fr
   const backend = await start(page, "chime");
   const startRepair = async () => {
     await addPdf(page);
-    await fixIt(page).click();
+    await convertIt(page).click();
     await expect(card(page)).toContainText("You can close this page. Your score will be here when you come back.");
   };
 
@@ -716,7 +719,7 @@ test("a repair that ends while the tab is in the background chimes once, also fr
   let title = await page.title();
   await setHidden(true);
   backend.finish();
-  await expect(chat(page)).toContainText("Fixed · 57 cr");
+  await expect(chat(page)).toContainText("Converted · 57 cr");
   await expect.poll(() => page.title()).toBe(`● ${title}`);
   await expect.poll(chimes).toBe(1);
   await setHidden(false);
@@ -745,7 +748,7 @@ test("a repair that ends while the tab is in the background chimes once, also fr
   backend.scored = false;
   await startRepair();
   backend.finish();
-  await expect(chat(page)).toContainText("Fixed · 57 cr");
+  await expect(chat(page)).toContainText("Converted · 57 cr");
   await page.waitForTimeout(500);
   expect(await chimes()).toBe(2);
   expect(await page.title()).not.toContain("●");
@@ -754,9 +757,9 @@ test("a repair that ends while the tab is in the background chimes once, also fr
 test("Stop asks first; nothing is charged and the studio is empty again", async ({ page }) => {
   await start(page, "stop");
   await addPdf(page);
-  await fixIt(page).click();
+  await convertIt(page).click();
   await card(page).getByRole("button", { name: "Stop" }).click();
-  await expect(card(page)).toContainText("Stop fixing? Nothing will be charged.");
+  await expect(card(page)).toContainText("Stop converting? Nothing will be charged.");
   await card(page).getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
   await expect(chat(page)).toContainText("Stopped. Nothing was charged.");
   await expect(panel(page)).toHaveCount(0);
@@ -765,7 +768,7 @@ test("Stop asks first; nothing is charged and the studio is empty again", async 
 test("out of budget: round 2 shows the score so far, the spots left and the lower price", async ({ page }) => {
   const backend = await start(page, "round2");
   await addPdf(page);
-  await fixIt(page).click();
+  await convertIt(page).click();
   await expect(panel(page)).toContainText("Converting your PDF…");
   const lastRound = { round: 1, fixed: true, charged: 60, chargedSoFar: 60, itemsLeft: 3 };
   backend.says("I ran out of budget before I could finish your score.");
@@ -779,12 +782,12 @@ test("out of budget: round 2 shows the score so far, the spots left and the lowe
   });
   backend.entry("round_ended", 2);
   await expect(card(page)).toContainText("Not finished yet");
-  await expect(card(page)).toContainText("Round 1 fixed part of the score · 60 cr charged");
+  await expect(card(page)).toContainText("Round 1 converted part of the score · 60 cr charged");
   await expect(card(page)).toContainText("3 spots are left. I've circled them on the pages.");
-  await expect(chat(page)).toContainText("Round 1 · partly fixed · 60 cr");
+  await expect(chat(page)).toContainText("Round 1 · partly converted · 60 cr");
   await expect(cell(page, "Bars to fix")).toHaveText("1");
   await expect(cell(page, "Spots to check")).toHaveText("3");
-  await expect(fixIt(page)).toHaveText("Fix It · 17 cr");
+  await expect(convertIt(page)).toHaveText("Convert · 17 cr");
   await expect(card(page)).toContainText("15 credits, plus 1 for every 3 bars to fix or spots to check.");
   expect(backend.quotes[backend.quotes.length - 1]).toEqual({});
   expect(backend.soFarReads).toBe(1);
@@ -804,11 +807,11 @@ test("out of budget: round 2 shows the score so far, the spots left and the lowe
   await card(page).getByRole("button", { name: "Download the score so far" }).click();
   expect((await downloading).suggestedFilename()).toBe("Test Hymn (not finished).musicxml");
 
-  await fixIt(page).click();
+  await convertIt(page).click();
   await card(page).getByRole("button", { name: "Stop" }).click();
   await expect(card(page)).toContainText("Stop this round? Nothing will be charged for it");
   await card(page).getByRole("alertdialog").getByRole("button", { name: "Stop" }).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 17 cr");
+  await expect(convertIt(page)).toHaveText("Convert · 17 cr");
 
   await card(page).getByRole("button", { name: "Cancel", exact: true }).click();
   const dialog = page.getByRole("alertdialog", { name: "Cancel this PDF import?" });
@@ -823,27 +826,27 @@ test("out of budget: round 2 shows the score so far, the spots left and the lowe
 test("round 2 after nothing was fixed: the PDF again, with the chosen pages locked", async ({ page }) => {
   const backend = await start(page, "nothing-fixed");
   await addPdf(page);
-  await expect(fixIt(page)).toBeEnabled();
+  await expect(convertIt(page)).toBeEnabled();
   const [first] = await pageBars(page);
   await panel(page).getByRole("button", { name: "Select none" }).click();
   await panel(page).getByRole("checkbox", { name: "Page 1", exact: true }).check({ force: true });
-  await fixIt(page).click();
+  await convertIt(page).click();
   await expect(panel(page)).toContainText("Converting your PDF…");
   backend.record = backend.choosing({
     round: 2, chosenBars: [first], lastRound: { round: 1, fixed: false, charged: 0, chargedSoFar: 0, itemsLeft: 6 },
   });
   backend.entry("round_ended", 2);
-  await expect(card(page)).toContainText("Round 1 fixed nothing, so nothing was charged.");
-  await expect(chat(page)).toContainText("Round 1 · nothing fixed · not charged");
+  await expect(card(page)).toContainText("Round 1 made no progress, so nothing was charged.");
+  await expect(chat(page)).toContainText("Round 1 · no progress · not charged");
   await expect(card(page).getByRole("button", { name: "Download the score so far" })).toHaveCount(0);
   await expect(cell(page, "Pages")).toHaveText("1");
   expect(backend.soFarReads).toBe(0);
 });
 
-test("a round nothing can carry on from: the reason and the download, without a price or Fix It", async ({ page }) => {
+test("a round nothing can carry on from: the reason and the download, without a price or Convert", async ({ page }) => {
   const backend = await start(page, "no-resume");
   await addPdf(page);
-  await fixIt(page).click();
+  await convertIt(page).click();
   await expect(panel(page)).toContainText("Converting your PDF…");
   const quotes = backend.quotes.length;
   backend.says("I ran out of time before I could finish your score.");
@@ -856,10 +859,10 @@ test("a round nothing can carry on from: the reason and the download, without a 
   await expect(card(page)).toContainText("I ran out of time before I finished.");
   await expect(card(page)).toContainText("1 spot is left. I've circled it on the pages.");
   await expect(pages(page).first()).toContainText("1 spot left");
-  await expect(fixIt(page)).toHaveCount(0);
-  await expect(card(page)).not.toContainText("Fix total");
+  await expect(convertIt(page)).toHaveCount(0);
+  await expect(card(page)).not.toContainText("Total");
   await panel(page).getByRole("button", { name: "Open page 1" }).click();
-  await expect(page.getByRole("button", { name: /^Fix It/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Convert/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
   const downloading = page.waitForEvent("download");
   await card(page).getByRole("button", { name: "Download the score so far" }).click();
@@ -874,17 +877,17 @@ test("a round nothing can carry on from: the reason and the download, without a 
 test("a crash in round 1: the chat model explains, and the card under it tries again", async ({ page }) => {
   const backend = await start(page, "crash");
   await addPdf(page);
-  await fixIt(page).click();
+  await convertIt(page).click();
   await expect(panel(page)).toContainText("Converting your PDF…");
-  backend.says("The fixing stopped unexpectedly, and you weren't charged. Press Fix It to try again.");
+  backend.says("The conversion stopped unexpectedly, and you weren't charged. Press Convert to try again.");
   backend.record = backend.choosing({ error: { code: "job_failed" }, chosenBars: null });
   backend.entry("failed", 1);
-  await expect(card(page)).toContainText("Something went wrong while fixing your score. Nothing was charged for this round.");
+  await expect(card(page)).toContainText("Something went wrong while converting your PDF. Nothing was charged for this round.");
   await expect(card(page)).toHaveCount(1);
-  const said = await chat(page).getByText("The fixing stopped unexpectedly").boundingBox();
+  const said = await chat(page).getByText("The conversion stopped unexpectedly").boundingBox();
   expect((await card(page).boundingBox())!.y).toBeGreaterThan(said!.y);
-  await fixIt(page).click();
-  await expect(card(page)).toContainText("Fixing your score");
+  await convertIt(page).click();
+  await expect(card(page)).toContainText("Converting your PDF");
   expect(backend.repairs).toHaveLength(2);
 });
 
@@ -894,7 +897,7 @@ test("Replace: the old score is out of play while the import is open, and back a
   await expect(page.getByTestId("sing-all-button")).toBeEnabled();
   await addPdf(page);
   await chooseReplace(page);
-  await expect(fixIt(page)).toBeEnabled();
+  await expect(convertIt(page)).toBeEnabled();
   expect(backend.creates[0]).toContain('name="replace"');
   await expect(page.locator(".score-header")).toBeHidden();
   await expect(page.getByTestId("sing-all-button")).toBeDisabled();
@@ -911,7 +914,7 @@ test("New song from an open Song reads the PDF into a Song of its own", async ({
   await expect(page.getByTestId("sing-all-button")).toBeEnabled();
   await addPdf(page);
   await page.getByRole("dialog", { name: "New song or replace?" }).getByRole("button", { name: /^New song/ }).click();
-  await expect(fixIt(page)).toBeEnabled();
+  await expect(convertIt(page)).toBeEnabled();
   expect(backend.creates).toHaveLength(1);
   expect(backend.creates[0]).not.toContain('name="replace"');
 });
@@ -923,20 +926,41 @@ test("too few credits: Top up opens the paywall", async ({ page }) => {
   await card(page).getByRole("button", { name: "Top up" }).click();
   const paywall = page.locator(".billing-modal-overlay");
   await expect(paywall).toBeVisible();
+  await expect(paywall.getByRole("heading", { name: "You need more credits" })).toBeVisible();
   // The Free plan can buy a Credit Pack.
   await expect(paywall.getByText("You can buy up to 5 more active packs")).toBeVisible();
-  await expect(paywall.getByText("Sing All is available to paid plan only")).toBeVisible();
+  await expect(paywall.getByText("Includes Sing All while you have pack credits")).toBeVisible();
   await expect(paywall.getByRole("button", { name: "Buy Credit Pack" })).toBeVisible();
+});
+
+test("no paid plan and no pack credits: Upgrade to convert opens the plans, on the card and on a page", async ({ page }) => {
+  const backend = await start(page, "upgrade", { balance: 8 });
+  backend.unlocked = false;
+  await addPdf(page);
+  await expect(card(page)).toContainText("You have 8 cr · 57 needed");
+  await expect(card(page).getByRole("button", { name: "Top up" })).toHaveCount(0);
+  await card(page).getByRole("button", { name: "Upgrade to convert" }).click();
+  const paywall = page.locator(".billing-modal-overlay");
+  await expect(paywall.getByRole("heading", { name: "Upgrade your studio" })).toBeVisible();
+  await expect(paywall.getByRole("button", { name: "Buy Credit Pack" })).toBeVisible();
+  await paywall.getByRole("button", { name: /close/i }).first().click();
+  await expect(paywall).toHaveCount(0);
+
+  // On a narrow screen an open page has its own button.
+  await page.setViewportSize({ width: 800, height: 800 });
+  await page.getByRole("button", { name: "Open page 1" }).click();
+  await expect(page.locator(".pdf-viewer").getByRole("button", { name: "Upgrade to convert" })).toBeVisible();
+  expect(backend.repairs).toHaveLength(0);
 });
 
 test("a changed quote is read again, and never charged silently", async ({ page }) => {
   const backend = await start(page, "requote");
   await addPdf(page);
-  await expect(fixIt(page)).toHaveText("Fix It · 57 cr");
+  await expect(convertIt(page)).toHaveText("Convert · 57 cr");
   backend.price = 25;
   backend.repairAnswer = { status: 409, body: { code: "quote_changed" } };
-  await fixIt(page).click();
-  await expect(fixIt(page)).toHaveText("Fix It · 62 cr");
+  await convertIt(page).click();
+  await expect(convertIt(page)).toHaveText("Convert · 62 cr");
   await expect(card(page)).toHaveCount(1);
   expect(backend.repairs).toHaveLength(1);
 });
@@ -984,38 +1008,48 @@ test("a PDF that can't be read says why under it", async ({ page }) => {
 test("an expired import says so when the tab is looked at again", async ({ page }) => {
   const backend = await start(page, "expired");
   await addPdf(page);
-  await expect(fixIt(page)).toBeEnabled();
+  await expect(convertIt(page)).toBeEnabled();
   backend.record = { ...backend.record, status: "expired" };
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(chat(page)).toContainText("This PDF import has expired. Add the PDF again to continue.");
   await expect(panel(page)).toHaveCount(0);
 });
 
-test("a Fix It the server refuses keeps the card, and says what to do", async ({ page }) => {
+test("a Convert the server refuses keeps the card, and says what to do", async ({ page }) => {
   const backend = await start(page, "fix-refused");
   await addPdf(page);
   await card(page).getByLabel("Song title").fill(" ");
-  await fixIt(page).click();
+  await convertIt(page).click();
   await expect(card(page)).toContainText("Give the score a title.");
   expect(backend.repairs).toHaveLength(0);
   await card(page).getByLabel("Song title").fill("My Hymn");
 
   backend.repairAnswer = { status: 409, body: { code: "repair_active" } };
-  await fixIt(page).click();
-  await expect(card(page)).toContainText("You already have a score being fixed. You can fix this one when it's done.");
+  await convertIt(page).click();
+  await expect(card(page)).toContainText("You already have a PDF being converted. You can convert this one when it's done.");
 
   // An old quote is asked for again; a balance that fell turns the button into Top up.
   let quoted = backend.quotes.length;
   backend.repairAnswer = { status: 409, body: { code: "quote_expired" } };
-  await fixIt(page).click();
+  await convertIt(page).click();
   await expect.poll(() => backend.quotes.length).toBe(quoted + 1);
-  await expect(fixIt(page)).toBeEnabled();
+  await expect(convertIt(page)).toBeEnabled();
   quoted = backend.quotes.length;
   backend.balance = 5;
   backend.repairAnswer = { status: 402, body: { code: "insufficient_credits" } };
-  await fixIt(page).click();
+  await convertIt(page).click();
   await expect(card(page).getByRole("button", { name: "Top up" })).toBeVisible();
   expect(backend.quotes.length).toBe(quoted + 1);
+
+  // So does a plan or a pack that ended: the button becomes Upgrade to convert.
+  backend.balance = 120;
+  await page.reload();
+  await expect(convertIt(page)).toBeEnabled();
+  backend.unlocked = false;
+  backend.repairAnswer = { status: 402, body: { code: "free_plan" } };
+  await convertIt(page).click();
+  await expect(card(page).getByRole("button", { name: "Upgrade to convert" })).toBeVisible();
+  backend.unlocked = true;
 
   // The PDF is gone: the import's own state says so.
   backend.balance = 120;

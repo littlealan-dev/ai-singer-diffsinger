@@ -45,9 +45,9 @@ export function errorCopy(code: string | undefined, limits: ImportLimits): strin
     case "title_invalid":
       return "Give the score a title.";
     case "whole_score_only":
-      return "I can only fix the whole score of this PDF. Tick every page.";
+      return "I can only convert the whole score of this PDF. Tick every page.";
     case "repair_active":
-      return "You already have a score being fixed. You can fix this one when it's done.";
+      return "You already have a PDF being converted. You can convert this one when it's done.";
     case "import_expired":
       return "This PDF import has expired. Add the PDF again to continue.";
     default:
@@ -69,6 +69,6 @@ export function endLine(record: PdfImport, limits: ImportLimits): string {
     case "expired":
       return errorCopy("import_expired", limits);
     default:
-      return "Something went wrong while fixing your score. Nothing was charged.";
+      return "Something went wrong while converting your PDF. Nothing was charged.";
   }
 }

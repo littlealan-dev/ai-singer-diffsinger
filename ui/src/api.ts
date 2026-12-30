@@ -165,7 +165,7 @@ export type WorkspaceMessage = {
   /** On a Sing All job's entries (started, paused, ended): the chat shows the job's card once,
    * at the first, in place of their text, which is context for the chat model. */
   singAllJobId?: string;
-  /** On a PDF import's entries (added, each Fix It, each round's end): the chat shows the import's
+  /** On a PDF import's entries (added, each Convert, each round's end): the chat shows the import's
    * card in their place, once per round. */
   pdfImportId?: string;
   pdfImportRound?: number;
@@ -1536,6 +1536,7 @@ export type SingAllControls = {
 
 export type SingAllQuote = {
   quoteId: string;
+  // "free_plan": no paid plan and no Credit Pack credits left.
   blocked: null | "free_plan" | "nothing_to_sing" | "not_enough_credits" | "style_unavailable";
   rows: SingAllRow[];
   voices: Array<{ id: string; name: string }>;
@@ -1753,17 +1754,17 @@ export type PdfImport = {
   expiresAt: string | null;      // while choosing: createdAt + 24 h in round 1; 7 days after the last round ended later
   round: number;                 // 1, 2, …: the round being chosen, run, or last run (§2.1)
   file: { name: string; bytes: number; pageCount: number };
-  chosenBars: [number, number][] | null;      // round 1's bars, in the draft's score order; set at its Fix It
+  chosenBars: [number, number][] | null;      // round 1's bars, in the draft's score order; set at its Convert
   questions: PdfQuestion[];      // [] when refused; round 1: Fermata's and the check's; from round 2, the agent's
                                  // items left and the check's
   draft: PdfDraftInfo | null;    // null when refused
-  repair: PdfRepair | null;      // set from Fix It on
+  repair: PdfRepair | null;      // set from Convert on
   lastRound: PdfRoundSummary | null;           // from round 2: how the round before ended
   scoreSoFar: { round: number } | null;        // set once a round has fixed something (§5.3, §5.5)
   result: PdfResult | null;      // set when done
   error: { code: string } | null;   // set when refused, or back in choosing after a crash
   followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
-  canContinue?: boolean;         // false when no Fix It can carry on from this round
+  canContinue?: boolean;         // false when no Convert can carry on from this round
 };
 
 export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | (string & {});
@@ -1850,6 +1851,8 @@ export type PdfImportQuote = {
     rateVersion: string;
   };
   balance: number;               // the user's spendable credits now
+  // The same rule as Sing All: "free_plan" is an account with no paid plan and no Credit Pack credits left.
+  blocked?: "free_plan" | "not_enough_credits" | null;
   etaSeconds: number;
   expiresAt: string;
 };

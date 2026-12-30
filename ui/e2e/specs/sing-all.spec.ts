@@ -1091,6 +1091,22 @@ test("a retry after the score changed says so", async ({ page }) => {
     "The score has changed since this job ended, so these takes can't be retried.");
 });
 
+test("a retry with too few credits offers Top up, or Upgrade without a plan or a pack", async ({ page }) => {
+  const backend = await openSong(page, "sing-all-retry-short");
+  startedEntry(backend);
+  backend.setJob(partialJob(), { active: false });
+  await goToSong(page);
+  for (const [code, button] of [["not_enough_credits", "Top up"], ["free_plan", "Upgrade to sing"]]) {
+    await page.reload();
+    await card(page).getByTestId("sing-all-retry").click();
+    const panel = card(page).getByTestId("sing-all-retry-panel");
+    backend.nextRetryStart({ status: 409, body: { detail: { code } } });
+    await panel.getByTestId("sing-all-retry-start").click();
+    await expect(panel).toContainText("You don't have enough credits for the retry.");
+    await expect(panel.getByRole("button", { name: button })).toBeVisible();
+  }
+});
+
 test("a retry job's earlier takes show as sung earlier on the receipt", async ({ page }) => {
   const backend = await openSong(page, "sing-all-retry-receipt");
   startedEntry(backend, "job-2");

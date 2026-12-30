@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import type { PdfImport } from "../../api";
-import { pdfImportTopupOpened } from "../../analytics";
+import { pdfImportTopupOpened, pdfImportUpgradeOpened } from "../../analytics";
 import { endLine } from "./copy";
 import { barsIn, circledIn, circlesWithoutBar, pageRanges } from "./pages";
 import type { PdfImportControls } from "./usePdfImport";
@@ -13,9 +13,25 @@ import "./pdfImport.css";
 const minutes = (seconds: number) => Math.max(1, Math.ceil(seconds / 60));
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function FixButton({ controls, onTopUp }: { controls: PdfImportControls; onTopUp: () => void }) {
+export type PaywallActions = { onTopUp: () => void; onUpgrade: () => void };
+
+export function FixButton({ controls, onTopUp, onUpgrade }: { controls: PdfImportControls } & PaywallActions) {
   const { quote, busy, locked, ticked, fix } = controls;
-  if (quote && quote.credits > quote.balance) {
+  if (quote?.blocked === "free_plan") {
+    return (
+      <button
+        type="button"
+        className="selection-send pdf-fix-button"
+        onClick={() => {
+          pdfImportUpgradeOpened(quote.credits - quote.balance);
+          onUpgrade();
+        }}
+      >
+        Upgrade to convert
+      </button>
+    );
+  }
+  if (quote?.blocked === "not_enough_credits") {
     return (
       <button
         type="button"
@@ -32,7 +48,7 @@ export function FixButton({ controls, onTopUp }: { controls: PdfImportControls; 
   const nothingTicked = !locked && !ticked.some(Boolean);
   return (
     <button type="button" className="selection-send pdf-fix-button" disabled={!quote || busy} onClick={() => void fix()}>
-      {quote ? `Fix It · ${quote.credits} cr` : nothingTicked ? "Fix It" : "Fix It · …"}
+      {quote ? `Convert · ${quote.credits} cr` : nothingTicked ? "Convert" : "Convert · …"}
     </button>
   );
 }
@@ -41,18 +57,17 @@ type CardProps = {
   record: PdfImport | undefined;
   round: number; // the round this card stands for
   controls: PdfImportControls;
-  onTopUp: () => void;
   onAddScore: () => void;
 };
 
-export default function PdfImportCard({ record, round, controls, onTopUp, onAddScore }: CardProps) {
+export default function PdfImportCard({ record, round, controls, onTopUp, onUpgrade, onAddScore }: CardProps & PaywallActions) {
   if (!record) return null;
   if (round < record.round) {
     const summary = record.lastRound?.round === round ? record.lastRound : null;
     return (
       <p className="pdf-round-line">
         Round {round}
-        {summary ? (summary.fixed ? ` · partly fixed · ${summary.charged} cr` : " · nothing fixed · not charged") : ""}
+        {summary ? (summary.fixed ? ` · partly converted · ${summary.charged} cr` : " · no progress · not charged") : ""}
       </p>
     );
   }
@@ -68,18 +83,18 @@ export default function PdfImportCard({ record, round, controls, onTopUp, onAddS
     const { charged, rounds } = record.result;
     return (
       <p className="pdf-done-line">
-        <Check size={15} aria-hidden="true" /> {rounds > 1 ? `Fixed in ${rounds} rounds` : "Fixed"} · {charged} cr
+        <Check size={15} aria-hidden="true" /> {rounds > 1 ? `Converted in ${rounds} rounds` : "Converted"} · {charged} cr
       </p>
     );
   }
   if (record.status === "repairing") return <Working record={record} controls={controls} />;
-  if (record.status === "choosing") return <Choosing record={record} controls={controls} onTopUp={onTopUp} />;
+  if (record.status === "choosing") return <Choosing record={record} controls={controls} onTopUp={onTopUp} onUpgrade={onUpgrade} />;
   return <p>{endLine(record, controls.limits)}</p>;
 }
 
-function Choosing({ record, controls, onTopUp }: {
-  record: PdfImport; controls: PdfImportControls; onTopUp: () => void;
-}) {
+function Choosing({ record, controls, onTopUp, onUpgrade }: {
+  record: PdfImport; controls: PdfImportControls;
+} & PaywallActions) {
   const { quote, ticked, views, locked, title, setTitle, problem, busy, cancel, download } = controls;
   const [confirming, setConfirming] = useState(false);
   const pages = views.map((_, i) => i + 1).filter((n) => ticked[n - 1]);
@@ -113,7 +128,7 @@ function Choosing({ record, controls, onTopUp }: {
                   <Row name="Bars in doubt" value={quote?.circledBars ?? "…"} />
                 )}
                 <Row name="Time" value={quote ? `~${minutes(quote.etaSeconds)} min` : "…"} />
-                <tr className="sing-all-total"><td>Fix total</td><td className="sing-all-num">{quote ? `${quote.credits} cr` : "…"}</td></tr>
+                <tr className="sing-all-total"><td>Total</td><td className="sing-all-num">{quote ? `${quote.credits} cr` : "…"}</td></tr>
               </tbody>
             </table>
             {rule ? (
@@ -134,7 +149,7 @@ function Choosing({ record, controls, onTopUp }: {
                     ? `You have ${quote.balance} cr · ${quote.credits} needed`
                     : `You have ${quote.balance} cr · ${quote.balance - quote.credits} left after`}
               </span>
-              <FixButton controls={controls} onTopUp={onTopUp} />
+              <FixButton controls={controls} onTopUp={onTopUp} onUpgrade={onUpgrade} />
             </div>
           </>
         ) : null}
@@ -155,7 +170,7 @@ function Choosing({ record, controls, onTopUp }: {
           <div className="sing-all-confirm" role="alertdialog" aria-label="Cancel this PDF import?">
             <p>
               Cancel this PDF import?
-              {record.scoreSoFar ? " The score fixed so far isn't in your Song. Download it first if you want to keep it." : ""}
+              {record.scoreSoFar ? " The score so far isn't in your Song. Download it first if you want to keep it." : ""}
             </p>
             <div className="sing-all-actions">
               {record.scoreSoFar ? (
@@ -177,7 +192,7 @@ const Row = ({ name, value }: { name: string; value: string | number }) => (
 
 const ranOut = (reason: string | undefined) =>
   reason === "time" ? "I ran out of time before I finished."
-    : reason === "gave_up" ? "I stopped before everything was fixed."
+    : reason === "gave_up" ? "I stopped before the score was finished."
       : "I ran out of budget before I finished.";
 
 /** Why the card is back: a round ran out of budget, or crashed. */
@@ -189,14 +204,14 @@ function Reason({ record, onDownload }: { record: PdfImport; onDownload: () => v
     <div className="pdf-reason">
       <strong>Not finished yet</strong>
       {record.error ? (
-        <p>Something went wrong while fixing your score. Nothing was charged for this round.</p>
+        <p>Something went wrong while converting your PDF. Nothing was charged for this round.</p>
       ) : last ? (
         <>
           <p>{ranOut(last.reason)}</p>
           <p>
             {last.fixed
-              ? `Round ${last.round} fixed part of the score · ${last.charged} cr charged`
-              : `Round ${last.round} fixed nothing, so nothing was charged.`}
+              ? `Round ${last.round} converted part of the score · ${last.charged} cr charged`
+              : `Round ${last.round} made no progress, so nothing was charged.`}
           </p>
           {left ? (
             <p>{plural(left, "spot is", "spots are")} left. I've circled {left === 1 ? "it" : "them"} on the pages.</p>
@@ -282,7 +297,7 @@ function Working({ record, controls }: { record: PdfImport; controls: PdfImportC
       <div
         className="pdf-progress"
         role="progressbar"
-        aria-label="Fixing your score"
+        aria-label="Converting your PDF"
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(repair.fraction * 100)}
@@ -290,18 +305,18 @@ function Working({ record, controls }: { record: PdfImport; controls: PdfImportC
         <div style={{ width: `${repair.fraction * 100}%` }} />
       </div>
       <p className="sing-all-muted pdf-small" aria-live="polite">
-        Fixing your score: checking all {barsIn(repair.barRanges)} bars
+        Converting your PDF: checking all {barsIn(repair.barRanges)} bars
         {circled ? `, starting with the ${record.round > 1 ? plural(circled, "spot left", "spots left") : plural(circled, "bar in doubt", "bars in doubt")}` : ""}.{eta} You can
         close this page. Your score will be here when you come back.
       </p>
       <Notes notes={repair.notes ?? []} startedAt={repair.startedAt} />
       {controls.problem ? <p className="pdf-problem" role="alert">{controls.problem}</p> : null}
       {confirming && !stopping ? (
-        <div className="sing-all-confirm" role="alertdialog" aria-label="Stop fixing?">
+        <div className="sing-all-confirm" role="alertdialog" aria-label="Stop converting?">
           <p>
             {record.round > 1
               ? "Stop this round? Nothing will be charged for it, and you'll be back where it started."
-              : "Stop fixing? Nothing will be charged."}
+              : "Stop converting? Nothing will be charged."}
           </p>
           <div className="sing-all-actions">
             <button type="button" className="sing-all-link" onClick={() => setConfirming(false)}>Keep going</button>

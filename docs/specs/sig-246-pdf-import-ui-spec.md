@@ -21,39 +21,39 @@ this:
   wasn't sure of are circled in red, like a human reviewer's marks. Each circle has a short
   handwritten note.
 - **The chat** shows a card in the style of the Sing All card: the song title and composer, what will be fixed, the
-  price, and a **Fix It** button.
-- **On Fix It**, the score is converted and checked, in about 10 minutes. The user may close the app. If they
+  price, and a **Convert** button.
+- **On Convert**, the score is converted and checked, in about 10 minutes. The user may close the app. If they
   leave it open in a background tab, it chimes when the repair ends, as for Sing All (§5.3).
 - **When it is done**, the score panel shows the new score, as if a MusicXML file had been uploaded. The chat asks
   whether to Sing All, or which part and verse to sing first.
 - **If the budget runs out first,** the studio goes back to choosing pages, as a new round. The score panel shows the
-  score so far, with the spots still left circled, and the same card's Fix It carries on where the AI stopped
+  score so far, with the spots still left circled, and the same card's Convert carries on where the AI stopped
   (§2.1).
 
-**The PDF is gone after Fix It.** There is no side-by-side view and no "original PDF" switch (Alan, round 3).
+**The PDF is gone after Convert.** There is no side-by-side view and no "original PDF" switch (Alan, round 3).
 
 ## 2. The flow
 
 | # | The user | Chat panel (left) | Score panel (right) |
 |---|---|---|---|
 | 1 | Drops a PDF anywhere on the studio, or picks one with "Choose a file" or **+** → "Add a score…" | User bubble "Added {file}". The card bubble, with the lead line "Opening your PDF in the score panel…" | Header "Opening your PDF…". Three skeleton thumbnails, until the score is drawn |
-| 2 | Waits a few seconds (`POST` returns `choosing`) | Lead line: "I've opened your PDF in the score panel. Tick the pages you want as a score; they're all ticked to start." The card shows its title, composer, table and **Fix It · N cr** | Header "Choose the pages · {file}". `PagePicker`: thumbnails with ticks, "N bars in doubt" red chips, Select all / Select none, and a review line |
+| 2 | Waits a few seconds (`POST` returns `choosing`) | Lead line: "I've opened your PDF in the score panel. Tick the pages you want as a score; they're all ticked to start." The card shows its title, composer, table and **Convert · N cr** | Header "Choose the pages · {file}". `PagePicker`: thumbnails with ticks, "N bars in doubt" red chips, Select all / Select none, and a review line |
 | 3 | Ticks or unticks pages | The table (pages, bars, bars in doubt, time, total) and the button price update | Ticks change |
-| 4 | Clicks a page | – | `PageViewer` opens inside the panel: the page at full width, with red circles. Hover or tap a circle for its handwritten note. ‹ › move between pages; Esc or ✕ closes. At 980 px wide or less, the viewer bar has its own **Fix It · N cr** |
+| 4 | Clicks a page | – | `PageViewer` opens inside the panel: the page at full width, with red circles. Hover or tap a circle for its handwritten note. ‹ › move between pages; Esc or ✕ closes. At 980 px wide or less, the viewer bar has its own **Convert · N cr** |
 | 5 | Edits the title (optional) | The title field in the card | – |
-| 6 | Presses **Fix It** | The card turns into progress: "Fixing your score: checking all {bars} bars, starting with the {n} bars in doubt. About {m} min left. You can close this page. Your score will be here when you come back." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
+| 6 | Presses **Convert** | The card turns into progress: "Converting your PDF: checking all {bars} bars, starting with the {n} bars in doubt. About {m} min left. You can close this page. Your score will be here when you come back." There is a progress bar and a **Stop** link. | Header "Converting your PDF…". The chosen pages, with a scan line moving down |
 | 7 | Waits, or leaves and comes back | – | – |
-| 8 | – | The card shows "✓ Fixed · {N} cr". (If the budget ran out first, the studio goes back to step 2 as the next round, §2.1.) Below it, the chat model's message, e.g. "Your score is ready… Shall I Sing All, or which part and verse would you like first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
+| 8 | – | The card shows "✓ Converted · {N} cr". (If the budget ran out first, the studio goes back to step 2 as the next round, §2.1.) Below it, the chat model's message, e.g. "Your score is ready… Shall I Sing All, or which part and verse would you like first?" | Header "Converted from PDF". The score, exactly as after a MusicXML upload |
 
 - **Cancel** (a link on the card while choosing): the import is deleted and the studio returns to what it was
   before the drop. From round 2, it asks first and reminds the user to download the score so far (§5.2).
-- **Stop** (while fixing): the repair stops, and nothing is charged for this round. In round 1 the studio returns to
+- **Stop** (while converting): the repair stops, and nothing is charged for this round. In round 1 the studio returns to
   what it was before. From round 2 it goes back to the page choice as it was when this round started.
 
 ### 2.1 When the budget runs out: the next round
 
 Decided by Alan on 2026-12-19 (backend D4). It isn't a new flow: the import goes back to step 2 as the next round,
-and the user fixes the rest with the same screen, the same card and the same Fix It.
+and the user fixes the rest with the same screen, the same card and the same Convert.
 
 **How a round ends.** The user never sees the agent's budget or its wrap-up (backend §8.6). The card shows the usual
 progress until the job ends. Then:
@@ -74,9 +74,9 @@ The score is committed only when a round finishes. Each round that fixes somethi
 | Circles | the spots Fermata couldn't read or wasn't sure of | the spots the agent reported as left, each one still to fix or not checked yet. What the final check finds is only saved, not circled (Alan, 2026-12-25). One with no bar (a missing subtitle) is circled in the title area of the first page with music. |
 | Notes | Fermata's own explanation (§5.4) | "still to fix" or "not checked yet", then the agent's own words: what's left and why. |
 | Ticks | every page, changeable | locked: the round carries on with round 1's bars (§5.3) |
-| Card | title, table, rule line, Fix It | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
+| Card | title, table, rule line, Convert | the same, with a reason section on top; the table counts bars to fix and spots to check (§5.2) |
 | Price | 20 + 1 for every 20 bars, each counted on every staff that is printed, + 1 for each bar in doubt | 15 + 1 for every 3 bars to fix or spots to check (backend §11). A spot to check counts 1 however many bars it covers. 20 instead of 15 when the saved agent can't be resumed. |
-| Fix It | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
+| Convert | starts the agent | **resumes the same agent,** with its conversation and working files, so it doesn't read the PDF again (backend §8.10) |
 | Cancel | deletes the import | asks first, and reminds the user to download the score so far (§5.2) |
 | Expires | 24 h after the drop | 7 days after the round ended |
 | Score actions (sing, Sing All…) | none: the studio acts as if the Song had no score (D-U3) | the same, for up to 7 days; Cancel brings the replaced score back |
@@ -93,7 +93,7 @@ be quoted 44 credits with a $4.40 budget, and it normally costs about $3.05. So 
 score like it ran out of budget.
 
 With prompt v2.5 (run b1p5v25):
-1. **Fix It:** the card reads "Fixing your score: checking all 22 bars, starting with the 57 circled bars. About {m}
+1. **Convert:** the card reads "Converting your PDF: checking all 22 bars, starting with the 57 circled bars. About {m}
    min left…".
 2. **About 7 minutes of progress.** With this budget, the bar passes 95% about half way and stays there.
 3. **At $1.15 the budget runs low.** The agent is told to stop. It submits its file with 5 changes, 2 doubts and
@@ -109,15 +109,15 @@ With prompt v2.5 (run b1p5v25):
    The final check found one problem the agent didn't list, circled too: bar 20, piano lower staff, still to fix,
    "the notes here aren't where the page prints them" (a clef change placed late). So round 2 has 1 bar to fix and
    3 spots to check: 15 + ceil(4 / 3) = **17 credits** (backend §11).
-6. **The card** gets its reason section: "Not finished yet. I ran out of budget before I finished. Round 1 fixed part
+6. **The card** gets its reason section: "Not finished yet. I ran out of budget before I finished. Round 1 converted part
    of the score · 44 cr charged. 3 spots are left; I've circled them on the pages." with **Download the score so
-   far**, then the table (1 bar to fix, 3 spots to check) and **Fix It · 17 cr**.
+   far**, then the table (1 bar to fix, 3 spots to check) and **Convert · 17 cr**.
 7. **The chat model's message,** for example: "I ran out of budget before I could finish your score. So far I've added
    the 18 bars of piano arpeggios that were missing, fixed the lyrics in bars 7, 9, 13 and 17, and fixed the vocal
    beams and the hairpins. That round cost 44 credits. I haven't yet checked the piano's slurs and tuplet brackets,
-   the trill lines in bars 12 and 22, or the whole score against the PDF; I've circled those. Press Fix It and I'll
+   the trill lines in bars 12 and 22, or the whole score against the PDF; I've circled those. Press Convert and I'll
    carry on where I stopped. You can download the score so far from the card."
-8. **Fix It** resumes the agent with its conversation and files. Its first call reads the saved conversation without
+8. **Convert** resumes the agent with its conversation and files. Its first call reads the saved conversation without
    the cache: $0.32 for this test's 99k tokens, about $0.69 after a real 44-credit round (backend §8.10). That leaves
    about $0.51 of the $1.70 budget before the wrap-up, for the engrave check, the bar 20 clef and the submit.
 
@@ -128,8 +128,8 @@ With prompt v2.4 (run b1p5):
   staff-bars (the vocal beams, lyrics, trill and hairpins, and the piano arpeggios). The final check's 74 problems
   on Fermata's file mostly fall on those; two lyric lines add bars 8 and 14 on the voice, and the missing words add
   one more title-area circle. Round 2 costs 15 + ceil(62 / 3) = **about 36 credits**.
-- The reason section reads "Round 1 fixed nothing, so nothing was charged.", with no Download.
-- Fix It resumes the agent, which has already read the PDF's vectors ($1.00 of work in that run).
+- The reason section reads "Round 1 made no progress, so nothing was charged.", with no Download.
+- Convert resumes the agent, which has already read the PDF's vectors ($1.00 of work in that run).
 
 **Round 2 starts from 15 credits, not 20,** because the resumed agent doesn't read the PDF again: the base is set from
 the run logs (backend §11, D14). There is no cap: a round with more left to fix than round 1 costs more.
@@ -142,9 +142,9 @@ on the client.
 | UI stage | When | Chat card | Score panel |
 |---|---|---|---|
 | `reading` | the PDF is dropped and the `POST` is in flight | lead line only, with a spinner | skeletons |
-| `pages` | `status = choosing`, any round | full card, Fix It enabled when ≥ 1 page is ticked and the quote is loaded; from round 2, with the reason section | `PagePicker` (+ `PageViewer`): the PDF's pages, or the score so far |
+| `pages` | `status = choosing`, any round | full card, Convert enabled when ≥ 1 page is ticked and the quote is loaded; from round 2, with the reason section | `PagePicker` (+ `PageViewer`): the PDF's pages, or the score so far |
 | `working` | `status = repairing` | the agent's notes, progress, Stop | the agent's last checked score, as a PDF; before there is one, the chosen pages |
-| `done` | `status = done` | "✓ Fixed · N cr" | the committed score |
+| `done` | `status = done` | "✓ Converted · N cr" | the committed score |
 | `refused` | `status = refused`, or the `POST` failed | the reason (§6.4), and "Upload a MusicXML file instead" | back to before |
 | `ended` | `failed`, `stopped`, `cancelled` or `expired` | one line by status (§6.4) | back to before |
 
@@ -157,9 +157,9 @@ score.
 ## 4. Layout
 
 - **Desktop (above 980 px):** the chat is on the left and the score panel on the right, as in the studio today. The
-  viewer opens inside the score panel (absolutely positioned over the picker) and keeps the panel's size. Fix It is
+  viewer opens inside the score panel (absolutely positioned over the picker) and keeps the panel's size. Convert is
   on the card only.
-- **980 px or less:** the viewer bar gets its own Fix It button (the same component, the same quote), so the user
+- **980 px or less:** the viewer bar gets its own Convert button (the same component, the same quote), so the user
   can fix without going back to the chat.
 - **640 px or less:** the viewer opens as a full-screen sheet (fixed position). Notes open as a bottom drawer, not a
   floating card.
@@ -199,7 +199,7 @@ score.
   - it sits in an assistant bubble with the class `sing-all-inline-bubble`;
   - it uses the `sing-all-card sing-all-inline` classes;
   - it shows once per round, at the round's first chat entry carrying `pdfImportId` (§6.5). An earlier round's
-    card shrinks to one line: "Round 1 · partly fixed · 44 cr" or "Round 1 · nothing fixed · not charged".
+    card shrinks to one line: "Round 1 · partly converted · 44 cr" or "Round 1 · no progress · not charged".
 - **Shared building blocks.** The card reuses the parts it has in common with `SingAllCard`: the table, the credit
   line, the primary button and the muted note. Those parts are copied in at most one more place; if a third card
   ever needs them, move them into a shared component then (rule of three).
@@ -209,7 +209,7 @@ Contents in `pages`:
 ```
 Not finished yet                                       # from round 2 only: the reason section
 I ran out of budget before I finished.
-Round 1 fixed part of the score · 44 cr charged        # or "Round 1 fixed nothing, so nothing was charged."
+Round 1 converted part of the score · 44 cr charged    # or "Round 1 made no progress, so nothing was charged."
 3 spots are left. I've circled them on the pages.
 [ Download the score so far ]                          # only when import.scoreSoFar is set
 ───────────────────────────────
@@ -222,12 +222,12 @@ PDF to score
                                                        # from round 2, two rows instead: Bars to fix (quote.fixBars)
                                                        # and Spots to check (quote.checkSpots)
 │ Time              │ ~10 min  │                       # quote.etaSeconds
-│ Fix total         │ 46 cr    │                       # quote.credits
+│ Total             │ 46 cr    │                       # quote.credits
 └───────────────────┴──────────┘
 20 credits, plus 1 for every 20 bars and 1 for         # from quote.rule (§6.2), never hard-coded
 each bar in doubt. A bar counts once on each staff.    # from round 2: "15 credits, plus 1 for every 3 bars to fix
                                                        # or spots to check."
-You have 120 cr · 74 left after      [ Fix It · 46 cr ]
+You have 120 cr · 74 left after      [ Convert · 46 cr ]
 If you stop it, unused credits come back.                                    Cancel
 ```
 
@@ -248,21 +248,23 @@ If you stop it, unused credits come back.                                    Can
   - **The bars sent** are each ticked page's first and last bar (§5.5), as score-order ranges,
     with ranges that touch merged: pages 2, 3 and 5 send `[[8, 18], [26, 30]]`.
   - **From round 2** the request is `{}`: the round carries on with round 1's bars. While the quote loads, the button reads
-  "Fix It · …" and is disabled.
-- **Not enough credits.** When `quote.credits > quote.balance`, the button becomes **Top up** and opens the existing
+  "Convert · …" and is disabled.
+- **No plan and no pack.** `quote.blocked` follows the same rule as Sing All (`credits.start_block`). With no active paid
+  plan and no Credit Pack credits left it is `free_plan`, and the button becomes **Upgrade to convert**.
+- **Not enough credits.** When `quote.blocked` is `not_enough_credits`, the button becomes **Top up** and opens the existing
   top-up flow (as `SingAllCard`'s `onTopUp` does). The line reads "You have {balance} cr · {credits} needed".
-- **Fix It** sends `POST …/repair {quoteId, credits, title}`. A changed title renames the Song; an unchanged one is
+- **Convert** sends `POST …/repair {quoteId, credits, title}`. A changed title renames the Song; an unchanged one is
   only what Fermata read, so the repaired score's own title replaces it at the end (backend spec §8.8). The errors are handled as in §6.4.
 - **Cancel from round 2** asks first, over the page choice, which stays as it is behind the dialog:
-  "Cancel this PDF import? The score fixed so far isn't in your Song. Download it first if you want to keep it."
+  "Cancel this PDF import? The score so far isn't in your Song. Download it first if you want to keep it."
   with **Download**, **Cancel import** and **Keep it**. Without a score so far, it asks "Cancel this PDF import?"
   with **Cancel import** and **Keep it**.
 - **In `working`:** the progress text from §2 step 6. The bar width is `repair.fraction`, and "About {m} min left"
   comes from `repair.etaSeconds`, rounded up to whole minutes, at least 1. A **Stop** link sends `POST …/stop`; it
-  asks first: "Stop fixing? Nothing will be charged." From round 2: "Stop this round? Nothing will be charged for it,
+  asks first: "Stop converting? Nothing will be charged." From round 2: "Stop this round? Nothing will be charged for it,
   and you'll be back where it started."
-- **In `done`:** "✓ Fixed · {result.charged} cr", where `result.charged` covers all rounds. After more than one
-  round: "✓ Fixed in {rounds} rounds · {result.charged} cr".
+- **In `done`:** "✓ Converted · {result.charged} cr", where `result.charged` covers all rounds. After more than one
+  round: "✓ Converted in {rounds} rounds · {result.charged} cr".
 - **In `refused` and `ended`:** one line of copy by code (§6.4). The card shows no price.
 
 ### 5.3 Score panel: `PdfImportPanel`
@@ -296,7 +298,7 @@ If you stop it, unused credits come back.                                    Can
     studio's zoom, so the bars, the page numbers and the circles stay as they are. The middle of the view stays put,
     and the size stays while moving between pages;
   - one red ellipse per circle (§5.4), each a `<button>` whose `aria-label` is the note's title;
-  - the bar holds ‹ ›, "Page n of N", the zoom, the page's tick, ✕, and Fix It at 980 px or less;
+  - the bar holds ‹ ›, "Page n of N", the zoom, the page's tick, ✕, and Convert at 980 px or less;
   - a hint, "Tap a circle to see what I'll check";
   - keyboard: ← → move between pages, Esc closes.
 - **`Working`** (Alan, 2026-12-28): each time the agent checks its file and the file has changed, the check's own PDF
@@ -400,7 +402,7 @@ import:
 `pdfImportId`. A finished card shows its end line from the import's status.
 
 **Another tab or device:** both poll the same record; there is no push.
-- Fix It in one tab makes the other tab's next quote request return `import_not_choosing`. That tab then re-fetches
+- Convert in one tab makes the other tab's next quote request return `import_not_choosing`. That tab then re-fetches
   and shows `working`.
 - An expired import (24 h in round 1, 7 days after a later round ended) shows the `expired` line, and the studio is
   back to before.
@@ -458,11 +460,11 @@ export type PdfImport = {
   expiresAt: string | null;      // while choosing: createdAt + 24 h in round 1; 7 days after the last round ended later
   round: number;                 // 1, 2, …: the round being chosen, run, or last run (§2.1)
   file: { name: string; bytes: number; pageCount: number };
-  chosenBars: [number, number][] | null;      // round 1's bars, in the draft's score order; set at its Fix It
+  chosenBars: [number, number][] | null;      // round 1's bars, in the draft's score order; set at its Convert
   questions: PdfQuestion[];      // [] when refused; round 1: Fermata's and the check's; from round 2, the agent's
                                  // items left and the check's
   draft: PdfDraftInfo | null;    // null when refused
-  repair: PdfRepair | null;      // set from Fix It on
+  repair: PdfRepair | null;      // set from Convert on
   lastRound: PdfRoundSummary | null;           // from round 2: how the round before ended
   scoreSoFar: { round: number } | null;        // set once a round has fixed something (§5.3, §5.5)
   result: PdfResult | null;      // set when done
@@ -589,20 +591,21 @@ export type PdfImportQuote = {
 | refused `pdf_unreadable` | 201 | Fermata can't read it | "I couldn't read the music in this PDF. If you have the MusicXML, add that instead." |
 | refused `pdf_encrypted` | 201 | password-protected | "This PDF is password-protected. Remove the password and add it again." |
 | refused `pdf_too_many_pages` | 201 | over `maxPages` | "This PDF has more than {maxPages} pages. Try a PDF of just the piece you want." |
-| `bars_invalid` | 400 | no bars, bars out of range or overlapping, or bars sent from round 2 | none: the UI blocks these first (Fix It is disabled with no page ticked) |
+| `bars_invalid` | 400 | no bars, bars out of range or overlapping, or bars sent from round 2 | none: the UI blocks these first (Convert is disabled with no page ticked) |
 | `import_not_choosing` | 409 | quote, repair or cancel after the import moved on | none: re-fetch the import and show its state |
 | `quote_expired`, `quote_changed` | 409 | a stale quote | none: re-quote; the button shows the new price |
 | `title_invalid` | 400 | empty, or over 120 characters | "Give the score a title." |
 | `insufficient_credits` | 402 | the balance fell since the quote | the button becomes Top up (§5.2) |
-| `repair_active` | 409 | this user already has a repair running | "You already have a score being fixed. You can fix this one when it's done." |
+| `free_plan` | 402 | no paid plan and no pack credits left since the quote | the button becomes Upgrade to convert (§5.2) |
+| `repair_active` | 409 | this user already has a repair running | "You already have a PDF being converted. You can convert this one when it's done." |
 | `import_not_found` | 404 | wrong user or id | the studio drops the card |
 | `import_expired` | 410 | the source is gone | the `expired` line |
 | `choosing`, round ≥ 2 | – | the budget ran out | the card's reason section (§5.2), after the chat model's message |
-| `choosing`, `error` `job_failed` or `job_start_failed` | – | the repair crashed or didn't start, in any round; nothing charged for it | in the reason section: "Something went wrong while fixing your score. Nothing was charged for this round." The chat model's message above explains it and suggests what to do (D-U5) |
-| status `failed` | – | not used by a crash any more (D-U5); kept for old records | "Something went wrong while fixing your score. Nothing was charged." |
+| `choosing`, `error` `job_failed` or `job_start_failed` | – | the repair crashed or didn't start, in any round; nothing charged for it | in the reason section: "Something went wrong while converting your PDF. Nothing was charged for this round." The chat model's message above explains it and suggests what to do (D-U5) |
+| status `failed` | – | not used by a crash any more (D-U5); kept for old records | "Something went wrong while converting your PDF. Nothing was charged." |
 | status `stopped` | – | the user stopped round 1 | "Stopped. Nothing was charged." |
 | status `cancelled` | – | the user cancelled while choosing | "Cancelled." |
-| status `expired` | – | 24 h with no Fix It | "This PDF import has expired. Add the PDF again to continue." |
+| status `expired` | – | 24 h with no Convert | "This PDF import has expired. Add the PDF again to continue." |
 
 These lines are UI copy for fixed outcomes. Anything that needs judgement or a question to the user comes from the
 chat model, through `followUp`.
@@ -611,7 +614,7 @@ chat model, through `followUp`.
 
 - **`GET /songs/{songId}/workspace`:**
   - `song.activePdfImportId?: string`, set while an import is choosing or repairing.
-  - `WorkspaceMessage.pdfImportId?: string`. The backend writes entries for create, each Fix It, each round's end and
+  - `WorkspaceMessage.pdfImportId?: string`. The backend writes entries for create, each Convert, each round's end and
     the end, each carrying the import's id (and `pdfImportRound`). Their text is context for the chat model, the same as Sing All's entries. The chat
     shows the user bubble once, at the first entry, and the card at each round's first entry, in place of their
     text.
@@ -625,11 +628,11 @@ chat model, through `followUp`.
 
 - **Only while `repairing`.** Use the studio's existing back-off, `progressPollDelayMs` (1.2 s, 2.4 s, 4.8 s, then
   every 5 s, with its failure retry). It moves into a shared helper, because this is its second user.
-- **Stop** at the first reply that isn't `repairing`. The next Fix It starts polling again.
+- **Stop** at the first reply that isn't `repairing`. The next Convert starts polling again.
 - **On `done`, or any other end:** reload the Song (§5.1). The score and the follow-up message come with it.
 - **On `choosing` after `repairing`** (the next round, or a crash in round 1): reload the Song, show the card again, and load the
   pages again, since the score so far may have changed.
-- **While `choosing`:** no polling. The UI refetches on window focus, so a Fix It in another tab shows up.
+- **While `choosing`:** no polling. The UI refetches on window focus, so a Convert in another tab shows up.
 
 ## 7. Analytics (the UI's existing `analytics.ts`)
 
@@ -660,17 +663,17 @@ No file names and no titles are logged.
   Fermata's `why`;
 - zooming the viewer from 50% to 300%: the page's width changes and it is drawn sharp; its bars and circles don't move;
 - while it works: the agent's latest note in the card, the earlier ones in its dropdown, and each new checked version in the panel;
-- Fix It at 980 px and at 640 px;
+- Convert at 980 px and at 640 px;
 - Top up;
 - Cancel;
 - working → done → the score shown and the follow-up added once;
 - working → round 2, partly fixed and nothing fixed: the reason section, the score so far's pages or the draft's, the
   agent's circles and notes ("still to fix" and "not checked yet"), an item with no bar in page 1's title area, the
-  locked ticks, the Bars to fix and Spots to check rows and the round-2 rule line, Download, Fix It →
+  locked ticks, the Bars to fix and Spots to check rows and the round-2 rule line, Download, Convert →
   working; Cancel in round 2 with the download reminder; Stop in round 2 → back to round 2's start;
 - every refusal code;
 - `quote_changed` re-quotes;
-- a crash in round 1: the card comes back with the crash line under the follow-up, and Fix It works again;
+- a crash in round 1: the card comes back with the crash line under the follow-up, and Convert works again;
 - Replace: no player or part picker while the import is open, and the replaced score is back after Cancel;
 - a reload during `working` resumes the card and the panel;
 - `expired`.
@@ -699,7 +702,7 @@ inside the studio, and don't ship `/prototype/pdf-import.html`.
 | D-U2 | The price as pages change | **Decided (Alan, 2026-12-23):** ask the server after each change (debounced). Pricing logic lives in one place. |
 | D-U3 | The Song's score while an import is open | **Decided (Alan, 2026-12-23):** there is no existing score. "New song or replace?" is asked first: a new Song has none, and after Replace the studio acts as if the Song had none (§5.1). The replaced score comes back only if the import ends without a new one, as after a failed Replace today. |
 | D-U4 | Non-adjacent pages (e.g. 2, 3, 5) | **Decided (Alan, 2026-12-23):** allowed (backend D9). The table shows "2–3, 5", and the quote gets two bar ranges. |
-| D-U5 | The repair crashes in round 1: offer a retry with the stored PDF? | **Decided (Alan, 2026-12-23):** yes, and not as a bare "Try again": the error goes to the chat model, which explains it and suggests what to do, as for other errors. The card comes back in round 1 with nothing charged, and its Fix It is the retry. |
+| D-U5 | The repair crashes in round 1: offer a retry with the stored PDF? | **Decided (Alan, 2026-12-23):** yes, and not as a bare "Try again": the error goes to the chat model, which explains it and suggests what to do, as for other errors. The card comes back in round 1 with nothing charged, and its Convert is the retry. |
 | D-U6 | Show the P2 warnings (lines and curves) anywhere? | **Decided (Alan, 2026-12-23):** no. The chat model may mention them in its follow-up; there is no list in the UI. |
 | D-U7 | What round 1's page picker shows | **Changed (Alan, 2026-12-28): the PDF's own pages.** OSMD's pages were confusing: some scores gave many more pages than the PDF, some just one. **First decision (Alan, 2026-12-20), no longer in force: Fermata's draft, drawn by OSMD** in the app's page layout; the pages are OSMD's, and the user ticks those (Alan: "If there are 3 pages, then treat it as 3 separate pages. There is no requirement to keep the same page no. as the original"); the score so far from round 2, drawn the same way (§5.5). It shows the user the PDF was read, even where it still has mistakes. The prototype draws Adam's Fermata draft this way. |
 | D-U9 | What the quote and the repair take | **Decided (Alan, 2026-12-20): the ticked bars only.** No PDF page number in the API, the job or the price. The PDF stays the source: the agent gets all of it and transcribes the chosen bars, and the check compares the result with the PDF's bars lined up with them (backend §8.4, §9). The quote takes the ticked pages' bars (§5.2) and counts the circled bars inside them (backend §11). Still so now that the PDF's own pages are shown (D-U7). |

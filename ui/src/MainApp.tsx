@@ -3887,9 +3887,11 @@ export default function MainApp() {
     };
   }, [sendPendingMix]);
 
+  // What the Sing All and PDF import quotes depend on: when it changes, an open card asks for its quote again.
+  const billingKey = `${billing.activePlanKey}:${available}:${billing.topupCredits}`;
   const pdfImport = usePdfImport({
     signedIn: isAuthenticated,
-    billingKey: `${billing.activePlanKey}:${available}`,
+    billingKey,
     // The import ended or started its next round: the Song's score, chat and title come from the server.
     onSongChanged: (songId) => {
       if (shownSongIdRef.current === songId) openSong(songId, { inPlace: true });
@@ -3920,12 +3922,15 @@ export default function MainApp() {
   useEffect(() => {
     messages.forEach((message) => message.pdfImportId && loadPdfImport(message.pdfImportId));
   }, [messages, loadPdfImport]);
-  // The card grows when its price arrives; keep its Fix It in view.
+  // The card grows when its price arrives; keep its Convert button in view.
   const pdfQuoted = pdfImport.quote !== null;
   useEffect(() => {
     if (pdfQuoted) requestChatAutoScroll();
   }, [pdfQuoted]);
-  const addPdfTopUp = () => openPaywall("insufficient_credits");
+  const pdfPaywall = {
+    onTopUp: () => openPaywall("insufficient_credits"),
+    onUpgrade: () => openPaywall("pdf_import_upgrade"),
+  };
 
   // Empties the page of the Song it shows. Nothing is stopped on the server:
   // work that is running keeps running, and only this page stops following it.
@@ -6360,7 +6365,7 @@ export default function MainApp() {
                         record={pdfImport.records[msg.pdfImportId]}
                         round={msg.pdfImportRound ?? 1}
                         controls={pdfImport}
-                        onTopUp={addPdfTopUp}
+                        {...pdfPaywall}
                         onAddScore={() => scoreFileInputRef.current?.click()}
                       />
                     </div>
@@ -6492,7 +6497,7 @@ export default function MainApp() {
                     onZipDownload={() => void downloadSongZip("card")}
                     onTopUp={() => openPaywall("sing_all_topup")}
                     onUpgrade={() => openPaywall("sing_all_upgrade")}
-                    billingKey={`${billing.activePlanKey}:${available}`}
+                    billingKey={billingKey}
                     planKey={billing.activePlanKey}
                     demoSong={activeDemoSongId !== null}
                     onStop={handleSingAllStop}
@@ -6990,7 +6995,7 @@ export default function MainApp() {
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
           >
-          {pdfImportOpen ? <PdfImportPanel controls={pdfImport} onTopUp={addPdfTopUp} /> : null}
+          {pdfImportOpen ? <PdfImportPanel controls={pdfImport} {...pdfPaywall} /> : null}
           <div className="score-header">
               <div className="score-controls">
                 <div className="score-subtitles">

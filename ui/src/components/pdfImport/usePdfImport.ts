@@ -296,7 +296,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   useEffect(() => () => closePdf(live?.pdf), [live]);
   useEffect(() => { if (!repairingId) setLive(null); }, [repairingId]);
 
-  // While choosing there is no polling: a Fix It in another tab shows when this one is looked at again.
+  // While choosing there is no polling: a Convert in another tab shows when this one is looked at again.
   useEffect(() => {
     if (!choosing || !activeId) return;
     const onFocus = () => void refresh(activeId);
@@ -313,7 +313,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
       await action(active);
     } catch (error) {
       const code = errorCode(error);
-      if (code === "quote_expired" || code === "quote_changed" || code === "insufficient_credits") {
+      if (["quote_expired", "quote_changed", "insufficient_credits", "free_plan"].includes(code ?? "")) {
         setQuoteAttempt((n) => n + 1);
       } else if (["title_invalid", "repair_active", "song_busy", "whole_score_only"].includes(code ?? "")) {
         setProblem(errorCopy(code, limits));

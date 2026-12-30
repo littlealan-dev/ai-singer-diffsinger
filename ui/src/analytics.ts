@@ -250,6 +250,10 @@ export function pdfImportTopupOpened(needed: number) {
   logAnalyticsEvent("pdf_import_topup_opened", { needed });
 }
 
+export function pdfImportUpgradeOpened(needed: number) {
+  logAnalyticsEvent("pdf_import_upgrade_opened", { needed });
+}
+
 export function pdfImportCancelled(round: number, downloaded: boolean) {
   logAnalyticsEvent("pdf_import_cancelled", { round, downloaded });
 }

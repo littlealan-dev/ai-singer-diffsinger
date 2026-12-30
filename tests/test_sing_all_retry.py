@@ -193,7 +193,7 @@ def test_a_retry_whose_takes_fail_again_ends_failed_and_can_be_retried(
     assert get_or_create_credits(uid, "").available_balance == before
 
 
-def _retry_route(monkeypatch, original, *, version=4, plan="solo_monthly", reserve=None):
+def _retry_route(monkeypatch, original, *, version=4, account=None, reserve=None):
     calls = []
 
     async def user_id(_request):
@@ -210,9 +210,8 @@ def _retry_route(monkeypatch, original, *, version=4, plan="solo_monthly", reser
 
     class _Doc:
         def get(self):
-            billing = ({"activePlanKey": plan, "billingInterval": "month", "stripeSubscriptionStatus": "active"}
-                       if plan not in (None, "free") else {"activePlanKey": plan})
-            return SimpleNamespace(to_dict=lambda: {"billing": billing})
+            solo = {"activePlanKey": "solo_monthly", "billingInterval": "month", "stripeSubscriptionStatus": "active"}
+            return SimpleNamespace(to_dict=lambda: account or {"billing": solo})
 
     db = SimpleNamespace(collection=lambda _name: SimpleNamespace(document=lambda _id: _Doc()))
     monkeypatch.setattr(main, "_get_user_id_or_401", user_id)
@@ -245,18 +244,15 @@ def test_retry_routes_quote_then_start(monkeypatch):
     assert calls[1] == ("enqueue", reserved["jobId"])
 
 
-@pytest.mark.parametrize("original,version,plan,reserve,status,code", [
-    ({**_ended(), "uid": "someone-else"}, 4, "solo_monthly", None, 404, "job_not_found"),
-    ({**_ended(), "retriedBy": "newer"}, 4, "solo_monthly", None, 409, "not_retryable"),
-    (_ended(), 5, "solo_monthly", None, 409, "score_changed"),
-    (_ended(), 4, "free", None, 409, "free_plan"),
-    (_ended(), 4, None, None, 409, "free_plan"),
-    (_ended(), 4, "solo_monthly", SimpleNamespace(status="insufficient_balance", reason=None),
+@pytest.mark.parametrize("original,version,reserve,status,code", [
+    ({**_ended(), "uid": "someone-else"}, 4, None, 404, "job_not_found"),
+    ({**_ended(), "retriedBy": "newer"}, 4, None, 409, "not_retryable"),
+    (_ended(), 5, None, 409, "score_changed"),
+    (_ended(), 4, SimpleNamespace(status="insufficient_balance", reason=None),
      409, "not_enough_credits"),
 ])
-def test_retry_route_refusals(monkeypatch, original, version, plan, reserve, status, code):
-    get, post, request, _calls = _retry_route(monkeypatch, original, version=version,
-                                              plan=plan, reserve=reserve)
+def test_retry_route_refusals(monkeypatch, original, version, reserve, status, code):
+    get, post, request, _calls = _retry_route(monkeypatch, original, version=version, reserve=reserve)
     with pytest.raises(HTTPException) as raised:
         asyncio.run(post("old", main.SingAllRetryRequest(total=3), request))
     assert (raised.value.status_code, raised.value.detail["code"]) == (status, code)

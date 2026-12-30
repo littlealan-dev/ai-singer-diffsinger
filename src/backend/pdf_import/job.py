@@ -127,11 +127,17 @@ class ImportStartGuard:
         transaction.update(self.song, song)
 
 
+def payer(uid):
+    return credits.without_expired_packs(uid, credits.get_user_record(uid))
+
+
 def reserve(store, record, body):
     if record["status"] != "choosing":
         raise ImportErrorCode(409, "import_not_choosing")
     quote = store.quote(body.get("quoteId"))
     title = check_quote(record, quote, body, now())
+    if credits.start_block(payer(record["uid"]), quote["credits"]) == "free_plan":
+        raise ImportErrorCode(402, "free_plan")
     guard = ImportStartGuard(store, record, quote, title)
     item = credits.ReservationItem(
         guard.reservation_id, quote["credits"], billing_components=("pdf_import",), job_kind="pdf_import"

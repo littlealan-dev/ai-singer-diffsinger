@@ -23,6 +23,7 @@ from lxml import etree
 from pydantic import BaseModel, model_serializer
 
 from src.backend import credits
+from src.backend.sing_all import available_balance_from_user
 from src.backend.sing_all_store import active_job_for_song
 from src.musicxml.full_score import full_score_from_musicxml
 
@@ -141,7 +142,7 @@ class PdfImport(BaseModel):
     error: PdfError | None
     # Null for a fake repair, and when the chat model could not answer.
     followUp: FollowUp | None
-    # False when no Fix It can carry on from here: resuming the agent isn't built yet.
+    # False when no Convert can carry on from here: resuming the agent isn't built yet.
     canContinue: bool = True
 
     @model_serializer(mode="wrap")
@@ -451,8 +452,9 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
     async def quote(request: Request, identifier: str) -> PdfImportQuote:
         store, record = await load(request, identifier)
         body = await _body(request, "bars_invalid")
-        account = await asyncio.to_thread(credits.get_credits_by_user_id, record["uid"])
-        data = make_quote(record, body, uuid4().hex, account.available_balance if account else 0, now())
+        user = await asyncio.to_thread(job.payer, record["uid"])
+        data = make_quote(record, body, uuid4().hex, available_balance_from_user(user), now())
+        data["blocked"] = credits.start_block(user, data["credits"])
         await asyncio.to_thread(store.save_quote, data)
         event(
             record,

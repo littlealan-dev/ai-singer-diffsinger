@@ -57,6 +57,8 @@ from src.backend.premium_routing import PremiumSynthesisRouting
 from src.backend.credits import (
     get_instrumental_charge_state,
     instrumental_charge_scope,
+    start_block,
+    without_expired_packs,
 )
 from src.backend.synthesis_pricing import (
     estimate_synthesis_credits,
@@ -64,7 +66,6 @@ from src.backend.synthesis_pricing import (
     selected_score_duration,
 )
 from src.api.sing_all_estimate import quote_facts
-from src.backend.billing_store import has_active_paid_entitlement
 from src.backend.share_serving import (
     add_share_routes,
     share_opened_without_app_check,
@@ -1573,10 +1574,9 @@ def create_app() -> FastAPI:
         if payload.total != quote["total"]:
             raise HTTPException(status_code=409, detail={"code": "quote_changed", "quote": quote})
         db = get_firestore_client()
+        # No plan check: the user already started this Sing All, so its failed takes need only credits.
         user_record = await asyncio.to_thread(
             lambda: db.collection("users").document(user_id).get().to_dict() or {})
-        if not has_active_paid_entitlement(user_record.get("billing")):
-            raise HTTPException(status_code=409, detail={"code": "free_plan"})
         job = sing_all_retry_job(original, job_id=new_job_id, items=items,
                                  notify_email=user_email.strip() or None)
         scope = instrumental_charge_scope(user_id, original["sessionId"], original["scoreId"])
@@ -1586,7 +1586,8 @@ def create_app() -> FastAPI:
             else None)
         if result.status != "reserved":
             code = (result.reason if result.status == "refused" else
-                    "not_enough_credits" if result.status == "insufficient_balance" else result.status)
+                    (start_block(user_record, payload.total) or "not_enough_credits")
+                    if result.status == "insufficient_balance" else result.status)
             detail: Dict[str, Any] = {"code": code}
             if code == "sing_all_already_running":
                 active_job = await asyncio.to_thread(_running_sing_all_job, user_id, user_record)
@@ -1647,6 +1648,7 @@ def create_app() -> FastAPI:
         if active_job:
             return {"blocked": "already_running", "activeJobId": active_job["jobId"],
                     "activeSongId": active_job["sessionId"]}
+        user_record = await asyncio.to_thread(without_expired_packs, user_id, user_record)
 
         orchestrator: Orchestrator = request.app.state.orchestrator
         voicebanks = await orchestrator._get_voicebank_details()
@@ -1764,10 +1766,10 @@ def create_app() -> FastAPI:
                             instrumental_charge_required=charge_required)
         total = sum(int(item["creditsReserved"]) for item in items)
         balance = available_balance_from_user(user_record)
-        blocked = ("free_plan" if not has_active_paid_entitlement(user_record.get("billing"))
+        credit_block = start_block(user_record, total)
+        blocked = (credit_block if credit_block == "free_plan"
                    else "nothing_to_sing" if not any(row["include"] for row in rows)
-                   else "not_enough_credits" if total > balance
-                   else "style_unavailable" if style_blocked else None)
+                   else credit_block or ("style_unavailable" if style_blocked else None))
         notes = quote_notes(facts, judgment, summary,
                             repeats_available=repeats_available)
         normalized_choices = {
@@ -1870,7 +1872,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail={"code": "nothing_to_sing"})
         user_record = await asyncio.to_thread(
             lambda: db.collection("users").document(user_id).get().to_dict() or {})
-        if not has_active_paid_entitlement(user_record.get("billing")):
+        user_record = await asyncio.to_thread(without_expired_packs, user_id, user_record)
+        if start_block(user_record, total) == "free_plan":
             raise HTTPException(status_code=409, detail={"code": "free_plan"})
         if style.get("note") and not style.get("controls"):
             raise HTTPException(status_code=409, detail={"code": "style_unavailable"})
