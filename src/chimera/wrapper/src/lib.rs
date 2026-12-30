@@ -241,8 +241,9 @@ fn prepare(st: &mut State, req: &Value) -> Res {
     // uses calibrated throat and lip offsets alongside pronunciation corrections.
     let adapt_english = adapt_t && song.artic_offsets.is_empty()
         && song.artic_hold.is_empty() && song.body_shape.is_empty();
-    let adapt_combined = adapt_t && song.combined_singer && song.artic_hold.is_empty()
+    let profile_offsets = song.combined_singer && song.artic_hold.is_empty()
         && song.artic_offsets.keys().all(|k| matches!(k.as_str(), "larynx" | "lipProt"));
+    let adapt_combined = adapt_t && profile_offsets;
     let mut matched = vec![false; offsets.len()];
     let mut count = 0usize;
     let mut earliest = f64::INFINITY;
@@ -301,9 +302,15 @@ fn prepare(st: &mut State, req: &Value) -> Res {
                 return Err("phrase exceeds gesture capacity".into());
             }
         }
-        if song.language == "yue" && song.gestures.is_empty() && holds.is_empty() && offsets.is_empty() {
-            frication.cantonese(&plan.segments, body, g);
-            cantonese::adapt(&mut gestures, body);
+        if song.language == "yue" && song.gestures.is_empty() && holds.is_empty() {
+            // The combined bass uses throat and lip offsets, independent of /t/ → /l/.
+            if offsets.is_empty() || profile_offsets {
+                cantonese::link_t_l(g, &mut gestures);
+            }
+            if offsets.is_empty() {
+                frication.cantonese(&plan.segments, body, g);
+                cantonese::adapt(&mut gestures, body);
+            }
         }
         if adapt_english || adapt_combined {
             nasal_gr::adapt(&plan.segments, &mut gestures, body);
