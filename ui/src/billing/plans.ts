@@ -38,6 +38,9 @@ export const ANNUAL_PROMO = annualPromoFromEnv(
   import.meta.env.VITE_ANNUAL_PROMO_LABEL
 );
 
+/** The most Credit Packs an account can have at once: the API's TOPUP_MAX_ACTIVE_PACKS. */
+export const MAX_ACTIVE_CREDIT_PACKS = 5;
+
 /** The Credit Pack: $10 for 30 credits, or the sale's credits until the sale ends (the API grants the same). */
 const TOPUP_PROMO_CREDITS = Number(import.meta.env.VITE_TOPUP_PROMO_CREDITS || 0);
 const TOPUP_PROMO_ENDS_AT = import.meta.env.VITE_TOPUP_PROMO_ENDS_AT

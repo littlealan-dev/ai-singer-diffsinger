@@ -87,7 +87,8 @@ live link; "Share" and "Delete" are on each row. Uploading a score starts a new 
 
 ## credits_and_plans
 The "Upgrade" button at the top of the page opens the plans and the "Credit Pack", a one-off top-up
-alongside any plan. The credits next to it show what's available; click them for the breakdown.
+alongside any plan, the free one included. An account can have up to 5 active packs. The credits next
+to it show what's available; click them for the breakdown.
 Subscribers manage or cancel their plan under "Billing" in the account menu. Each take's quote
 shows its exact credits before it starts.
 

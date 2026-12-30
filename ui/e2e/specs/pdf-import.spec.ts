@@ -921,7 +921,12 @@ test("too few credits: Top up opens the paywall", async ({ page }) => {
   await addPdf(page);
   await expect(card(page)).toContainText("You have 10 cr · 57 needed");
   await card(page).getByRole("button", { name: "Top up" }).click();
-  await expect(page.locator(".billing-modal-overlay")).toBeVisible();
+  const paywall = page.locator(".billing-modal-overlay");
+  await expect(paywall).toBeVisible();
+  // The Free plan can buy a Credit Pack.
+  await expect(paywall.getByText("You can buy up to 5 more active packs")).toBeVisible();
+  await expect(paywall.getByText("Sing All is available to paid plan only")).toBeVisible();
+  await expect(paywall.getByRole("button", { name: "Buy Credit Pack" })).toBeVisible();
 });
 
 test("a changed quote is read again, and never charged silently", async ({ page }) => {

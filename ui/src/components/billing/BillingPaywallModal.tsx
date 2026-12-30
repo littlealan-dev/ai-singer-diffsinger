@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import clsx from "clsx";
-import { Check, Loader2, X } from "lucide-react";
+import { Check, Info, Loader2, X } from "lucide-react";
 import {
   cancelTopupCheckoutSession,
   clearPendingPlanChange,
@@ -22,6 +22,7 @@ import {
   ANNUAL_PROMO,
   getTopupPackOffer,
   INCLUDED_IN_EVERY_PLAN_FEATURES,
+  MAX_ACTIVE_CREDIT_PACKS,
   planChangeAppliesNow,
   isCurrentPlanCard,
   isPaidPlanKey,
@@ -550,7 +551,7 @@ export function BillingPaywallModal({
               </button>
             </div>
 
-            <div className={clsx("billing-plan-grid", plans.length + (activePaid ? 1 : 0) === 4 && "four-cards")}>
+            <div className={clsx("billing-plan-grid", plans.length === 3 && "four-cards")}>
               {plans.map((plan) => (
                 <PlanCard
                   key={plan.cardKey}
@@ -564,15 +565,16 @@ export function BillingPaywallModal({
                   onChangePlan={handlePlanChange}
                 />
               ))}
-              {activePaid ? (
-                <TopupPlanCard
-                  billing={billing}
-                  busy={busyAction === "topup"}
-                  emphasized={trigger === "credits_exhausted" || trigger === "insufficient_credits" || trigger === "sing_all_topup"}
-                  disabled={billing.loading || Boolean(billing.error) || billing.topupActivePackCount >= 3}
-                  onCheckout={handleTopupCheckout}
-                />
-              ) : null}
+              <TopupPlanCard
+                billing={billing}
+                activePaid={activePaid}
+                busy={busyAction === "topup"}
+                emphasized={trigger === "credits_exhausted" || trigger === "insufficient_credits" || trigger === "sing_all_topup"}
+                disabled={
+                  billing.loading || Boolean(billing.error) || billing.topupActivePackCount >= MAX_ACTIVE_CREDIT_PACKS
+                }
+                onCheckout={handleTopupCheckout}
+              />
             </div>
             <CreditRatesTable />
             <div className="billing-shared-features" aria-label="Included in every plan">
@@ -807,6 +809,7 @@ function formatDate(date: Date): string {
 
 type TopupCardProps = {
   billing: BillingState;
+  activePaid: boolean;
   busy: boolean;
   emphasized: boolean;
   disabled: boolean;
@@ -853,8 +856,8 @@ function CreditRatesTable() {
   );
 }
 
-function TopupPlanCard({ billing, busy, emphasized, disabled, onCheckout }: TopupCardProps) {
-  const remainingSlots = Math.max(0, 3 - billing.topupActivePackCount);
+function TopupPlanCard({ billing, activePaid, busy, emphasized, disabled, onCheckout }: TopupCardProps) {
+  const remainingSlots = Math.max(0, MAX_ACTIVE_CREDIT_PACKS - billing.topupActivePackCount);
   const offer = getTopupPackOffer();
   return (
     <article className={clsx("billing-plan-card", "topup", "billing-topup-plan-card", emphasized && "emphasized")}>
@@ -898,9 +901,15 @@ function TopupPlanCard({ billing, busy, emphasized, disabled, onCheckout }: Topu
           <span>
             {remainingSlots > 0
               ? `You can buy up to ${remainingSlots} more active pack${remainingSlots === 1 ? "" : "s"}`
-              : "Maximum 3 active packs reached"}
+              : `Maximum ${MAX_ACTIVE_CREDIT_PACKS} active packs reached`}
           </span>
         </li>
+        {activePaid ? null : (
+          <li>
+            <Info size={15} aria-hidden="true" />
+            <span>Sing All is available to paid plan only</span>
+          </li>
+        )}
       </ul>
       <div className="billing-plan-action">
         <button
@@ -908,7 +917,7 @@ function TopupPlanCard({ billing, busy, emphasized, disabled, onCheckout }: Topu
           className="billing-plan-button"
           onClick={onCheckout}
           disabled={disabled || busy}
-          title={billing.topupActivePackCount >= 3 ? "Maximum 3 active packs" : undefined}
+          title={remainingSlots === 0 ? `Maximum ${MAX_ACTIVE_CREDIT_PACKS} active packs` : undefined}
         >
           {busy ? "Opening Checkout..." : "Buy Credit Pack"}
         </button>
@@ -971,7 +980,7 @@ function getTriggerCopy(trigger: PaywallTrigger, billing: BillingState): { title
     case "credits_exhausted":
       return {
         title: "You're out of credits",
-        subtitle: "Upgrade to keep generating. Credits refresh monthly.",
+        subtitle: "Upgrade for more monthly credits, or buy a Credit Pack.",
       };
     case "overdrafted":
       return {
@@ -987,7 +996,7 @@ function getTriggerCopy(trigger: PaywallTrigger, billing: BillingState): { title
     case "sing_all_topup":
       return {
         title: "This take needs more credits",
-        subtitle: "Upgrade to continue with more monthly generation time.",
+        subtitle: "Upgrade for more monthly credits, or buy a Credit Pack.",
       };
     case "upload_blocked":
     case "drag_blocked":
@@ -1018,7 +1027,7 @@ function getTriggerCopy(trigger: PaywallTrigger, billing: BillingState): { title
     case "sale_bar":
       return {
         title: ANNUAL_PROMO ? `${ANNUAL_PROMO.label}: ${ANNUAL_PROMO.percentOff}% off` : "Choose a plan",
-        subtitle: "Offers on eligible Pro and Max annual purchases and Credit Packs for paid subscribers.",
+        subtitle: "Offers on eligible Pro and Max annual purchases and Credit Packs.",
       };
     case "credits_pill":
       if (billing.activePlanKey !== "free") {
