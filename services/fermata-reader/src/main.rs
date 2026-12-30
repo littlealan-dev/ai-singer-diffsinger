@@ -14,6 +14,7 @@ use std::{env, process, sync::Arc, time::Duration};
 use tokio::{
     net::TcpListener,
     sync::{Notify, Semaphore},
+    task::JoinError,
     time::timeout,
 };
 
@@ -31,10 +32,32 @@ fn error(status: StatusCode, code: &str) -> Response {
     (status, Json(json!({"code": code}))).into_response()
 }
 
+/// The original error goes along for the backend's log. The backend never shows it to the user.
+fn failure(status: StatusCode, code: &str, detail: impl ToString) -> Response {
+    (
+        status,
+        Json(json!({"code": code, "detail": detail.to_string()})),
+    )
+        .into_response()
+}
+
+/// What the parser said as it panicked.
+fn crashed(e: JoinError) -> Response {
+    let detail = match e.try_into_panic() {
+        Ok(panic) => match (panic.downcast_ref::<String>(), panic.downcast_ref::<&str>()) {
+            (Some(text), _) => text.clone(),
+            (_, Some(text)) => text.to_string(),
+            _ => "panic without a message".to_string(),
+        },
+        Err(e) => e.to_string(),
+    };
+    failure(StatusCode::INTERNAL_SERVER_ERROR, "read_crashed", detail)
+}
+
 fn review(pdf: &[u8]) -> Response {
     match reader::read(pdf) {
         Ok(value) => Json(value).into_response(),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "read_crashed"),
+        Err(e) => failure(StatusCode::INTERNAL_SERVER_ERROR, "read_crashed", e),
     }
 }
 
@@ -47,9 +70,9 @@ fn facts(pdf: &[u8]) -> Response {
                 body,
             )
                 .into_response(),
-            Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "read_crashed"),
+            Err(e) => failure(StatusCode::INTERNAL_SERVER_ERROR, "read_crashed", e),
         },
-        Err(_) => error(StatusCode::UNPROCESSABLE_ENTITY, "unreadable"),
+        Err(e) => failure(StatusCode::UNPROCESSABLE_ENTITY, "unreadable", e),
     }
 }
 
@@ -75,16 +98,14 @@ async fn parse(reader: Reader, body: Result<Bytes, BytesRejection>, parser: Pars
         });
         match timeout(reader.limit, work).await {
             Ok(Ok(response)) => response,
-            Ok(Err(_)) => error(StatusCode::INTERNAL_SERVER_ERROR, "read_crashed"),
+            Ok(Err(e)) => crashed(e),
             Err(_) => {
                 reader.shutdown.notify_one();
                 error(StatusCode::SERVICE_UNAVAILABLE, "read_timeout")
             }
         }
     });
-    supervisor
-        .await
-        .unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "read_crashed"))
+    supervisor.await.unwrap_or_else(crashed)
 }
 
 fn app(shutdown: Arc<Notify>, limit: Duration, read: Parser) -> Router {
@@ -140,8 +161,10 @@ async fn serve(listener: TcpListener, limit: Duration, read: Parser) -> std::io:
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let port = env::var("PORT").unwrap_or_else(|_| "8091".into());
-    // Parser panics can include text from the submitted score.
-    std::panic::set_hook(Box::new(|_| eprintln!("fermata-reader: internal panic")));
+    // The message can quote the score: these logs are private, and a crash can't be found without it.
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("fermata-reader: {}", info.to_string().replace('\n', " "))
+    }));
     let host = if env::args().nth(1).as_deref() == Some("--local") {
         "127.0.0.1"
     } else {

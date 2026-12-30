@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 
@@ -10,6 +11,8 @@ from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
 from google.oauth2 import id_token
 from pydantic import BaseModel, Field, ValidationError
+
+from .logs import log_error
 
 
 class FermataUnavailable(RuntimeError):
@@ -141,6 +144,7 @@ def _post(path: str, pdf: bytes) -> dict:
                 url + path, content=pdf, headers=headers, timeout=timeout
             )
         except (httpx.NetworkError, httpx.TimeoutException) as exc:
+            log_error("reader_unreachable", exc, logging.WARNING, path=path, attempt=attempt + 1)
             if attempt == 0:
                 continue
             raise FermataUnavailable("Cannot reach Fermata") from exc
@@ -148,12 +152,13 @@ def _post(path: str, pdf: bytes) -> dict:
             raise FermataUnavailable("Fermata request failed") from exc
         if not response.is_server_error:
             break
+    answer = f"{path} {response.status_code}: {response.text[:1500]}"
     if response.status_code == 413:
         raise PdfTooLarge("Fermata PDF limit exceeded")
     if response.is_client_error:
-        raise FermataUnreadable(f"Fermata rejected PDF ({response.status_code})")
+        raise FermataUnreadable(f"Fermata rejected PDF ({answer})")
     if not response.is_success:
-        raise FermataUnavailable(f"Fermata failed ({response.status_code})")
+        raise FermataUnavailable(f"Fermata failed ({answer})")
     try:
         data = response.json()
     except ValueError as exc:

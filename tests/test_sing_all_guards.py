@@ -123,7 +123,10 @@ def test_solfege_settings_refuse_active_song_and_apply_in_other_song(monkeypatch
     assert asyncio.run(endpoint("other-song", request, payload))["settings"]["system"] == "fixed_do"
 
 
-def test_song_delete_refuses_active_song_and_deletes_other_song(monkeypatch):
+@pytest.mark.parametrize("work", ["take, split or mix", "Sing All", "PDF conversion", "ZIP"])
+def test_song_delete_refuses_while_anything_runs_and_deletes_other_song(monkeypatch, work):
+    from src.backend.pdf_import import api as pdf_import
+
     deleted = []
 
     async def owner(_request):
@@ -135,13 +138,20 @@ def test_song_delete_refuses_active_song_and_deletes_other_song(monkeypatch):
     async def delete(song, _uid):
         deleted.append(song)
 
+    def running(kind, song):
+        return kind == work and song == "active-song"
+
     monkeypatch.setattr(main, "_get_user_id_or_401", owner)
     monkeypatch.setattr(main, "active_job_for_song",
-                        lambda _uid, song: {"status": "running"} if song == "active-song" else None)
+                        lambda _uid, song: {"status": "running"} if running("Sing All", song) else None)
+    monkeypatch.setattr(pdf_import, "song_is_converting",
+                        lambda _settings, _uid, song: running("PDF conversion", song))
+    monkeypatch.setattr(main.song_zip, "is_building", lambda song, _uid: running("ZIP", song))
+    jobs = SimpleNamespace(list_active_jobs=lambda user_id, session_id: (
+        [("made-up-job", {})] if running("take, split or mix", session_id) else []))
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         settings=SimpleNamespace(session_store="firestore"),
-        sessions=SimpleNamespace(get_song_row=row, delete_song=delete),
-        job_store=SimpleNamespace(list_active_jobs=lambda **_kwargs: []))))
+        sessions=SimpleNamespace(get_song_row=row, delete_song=delete), job_store=jobs)))
     endpoint = _route("/songs/{session_id}", "DELETE")
     refused = asyncio.run(endpoint("active-song", request))
     assert refused.status_code == 409 and b'"work_running"' in refused.body

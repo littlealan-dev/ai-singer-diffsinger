@@ -457,7 +457,8 @@ followUp  {id, role, content, timestamp} | null                 # the chat model
 
 ```
 source.pdf  review.json  draft.musicxml  draft_gate.json  facts_full.json  pages.json  (written at the reading, §8.4)
-round_{round}_check_{version}.pdf   # each version the agent checked, as the check engraved it; kept for our own study
+round_{round}_check_{version}.musicxml, .pdf   # each version the agent checked, and as the check engraved it
+round_{round}_submit_{n}.musicxml   # each file the agent handed in
 runs/{attempt}/events.jsonl  looks/{n}.png  submits/{n}.musicxml  validation/{n}.json
 runs/{attempt}/session.json.gz  workspace.tar.gz  score_so_far.musicxml   # saved when a round runs out (§8.10)
 result.musicxml  full_score.json
@@ -713,10 +714,10 @@ submit(path, changes, doubts, remaining):
 
 ### 8.9 Expiry, cancel and stuck jobs
 
-- **Cancel** (`DELETE` while choosing): status `cancelled`. Delete `source.pdf` and the derived files, the saved
-  agent and the score so far, and clear `activePdfImportId`. From round 2, the UI first reminds the user to download
+- **Cancel** (`DELETE` while choosing): status `cancelled`. The files are out of the user's reach at once, and
+  deleted 30 days later (Alan, 2026-12-30). Clear `activePdfImportId`. From round 2, the UI first reminds the user to download
   the score so far (UI spec §5.2).
-- **Expiry:** a choosing import older than 24 h is marked `expired` and its files are deleted. This happens lazily
+- **Expiry:** a choosing import older than 24 h is marked `expired`; its files are deleted 30 days later. This happens lazily
   on `GET`, and in the daily cleanup that already sweeps old jobs.
 - **Later rounds** expire 7 days after the last round ended, the same way, with the saved agent and the score so
   far.
@@ -1092,7 +1093,7 @@ FullScore
 | `PDF_MAX_PAGES` (read) | 40 (a concert programme may be long) |
 | Pages repaired | the whole PDF, up to `PDF_MAX_PAGES` (D-U9). No cap on chosen pages (D17) |
 | Active imports per Song | 1. One repairing import per user, like Sing All. |
-| Choosing import lifetime | 24 h in round 1; 7 days after the last round ended from round 2 (§8.9); then its files are deleted |
+| Choosing import lifetime | 24 h in round 1; 7 days after the last round ended from round 2 (§8.9); its files are deleted 30 days after that |
 | Saved agent | the workspace ≤ `PDF_IMPORT_RESUME_MAX_BYTES`, the conversation ≤ `PDF_IMPORT_RESUME_MAX_TOKENS`; past either, the next round starts fresh |
 | Source PDF after `done` | D8 |
 
@@ -1108,6 +1109,8 @@ FullScore
 - **Copyright:** an uploaded PDF is the user's material, handled like an uploaded MusicXML file.
 
 ## 14. Telemetry and daily report
+
+As built: [logs and data](sig-246-logs-and-data.md), which replaces the list of events below.
 
 **Events** (one log line each, prefixed `pdf_import_`):
 - `created{pages, music_pages, questions, read_ms, producer}`, `refused{code, producer}`;
@@ -1218,7 +1221,7 @@ Every event also carries `copyistRev`, `rateVersion`, the sandbox image tag and 
 | D5 | Wording of the circle notes | **Fermata's own explanation (`why`), word for word** (UI spec §5.4; Alan, 2026-12-25). Before, the UI worded them from `kind`, which was too broad and could misstate the problem. The check's problems had their own wording, by `category`, until they stopped being circled on 2026-12-29 (D15). |
 | D6 | The message when the job ends | Written **by the chat model** from the result payload (one extra call), per the chat-text rule |
 | D7 | Email when the job ends | **No** (Alan, 2026-12-29). The browser tab chimes, like Sing All (UI spec §5.3). Before, it was to be sent through Brevo. |
-| D8 | Keep the source PDF after `done`? | **Keep it 30 days, not shown in the UI**, for support and a future re-check, then delete it. It is deleted with the Song before that. |
+| D8 | Keep the source PDF after `done`? | **Keep it 30 days, not shown in the UI**, for support and a future re-check, then delete it. Deleting the Song only hides it: the files stay for the 30 days (Alan, 2026-12-30). |
 | D9 | Allow non-adjacent pages (e.g. 2, 3, 5)? | **Yes.** The quote gets one bar range per run of ticked pages, and the chosen bars are read as one score, in order. |
 | D10 | FullScore scope | **Build it in B1**, used for the card's facts and the result, and stored. Moving `parse_score` and synthesis onto it is its own story (§12.4). |
 | D11 | Where the agent loop runs | **A Cloud Run Job** (§6.2), replacing the preprocess-worker plan in the SIG-244 draft |

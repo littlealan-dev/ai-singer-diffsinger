@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
 import re
 import threading
+import time
 from concurrent.futures import Future
 from dataclasses import asdict
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -25,6 +28,7 @@ from . import agent, sandbox
 from .bars import chosen_part, facts_for_bars, trim_to_bars
 from .budget import expected_cost, expected_seconds, max_seconds
 from .finish import end_round, finish
+from .logs import follow, log_error, original
 from .quote import ImportErrorCode, check_quote
 from .store import busy, encoded, event, history, is_agent, now, read
 
@@ -108,6 +112,7 @@ class ImportStartGuard:
             stopRequested=False,
             notes=[],
             liveScore=None,
+            versions=_versions(),
         )
         patch = dict(
             status="repairing",
@@ -125,6 +130,16 @@ class ImportStartGuard:
         if self.title != self.shown_title:  # the user renamed the Song on the card
             song.update(title=self.title, titleEdited=True)
         transaction.update(self.song, song)
+
+
+def _versions():
+    """What a support case needs to know about how the repair was made."""
+    versions = {"build": os.getenv("BACKEND_BUILD_ID") or os.getenv("K_REVISION"), "model": "fake"}
+    if is_agent():
+        versions.update(
+            model=agent.model_name(), prompt=agent.prompt_version(), sandboxImage=sandbox.image()
+        )
+    return versions
 
 
 def payer(uid):
@@ -156,7 +171,9 @@ def reserve(store, record, body):
         "repair_started",
         credits=quote["credits"],
         budget_usd=quote["budgetUsd"],
-        model=agent.model_name() if is_agent() else "fake",
+        bars=quote["bars"],
+        circled_bars=quote["circledBars"],
+        **guard.record["repair"]["versions"],
     )
     return guard.record
 
@@ -188,9 +205,9 @@ def _progress(store, record, stage, fraction, eta, spent=0):
     return update(store.db.transaction())
 
 
-def live_file(record, version):
-    """A checked version's PDF. Every one is kept, for our own study."""
-    return f"round_{record['round']}_check_{version}.pdf"
+def live_file(record, version, kind="pdf"):
+    """A checked version, as its PDF or its MusicXML. Every one is kept, for our own study."""
+    return f"round_{record['round']}_check_{version}.{kind}"
 
 
 class LiveRecord(agent.Live):
@@ -206,7 +223,9 @@ class LiveRecord(agent.Live):
         self.last_note = None
         self.notes = 0
         self.last_score = draft
+        self.drawn = True
         self.version = 0
+        self.submits = 0
 
     def _update(self, patch):
         self.store.ref(self.record["id"]).update(patch)
@@ -221,13 +240,18 @@ class LiveRecord(agent.Live):
         self.notes += 1
 
     def checked(self, score, engraved):
-        if score == self.last_score:
+        if score == self.last_score and (self.drawn or not engraved):
             return
-        version = self.version + 1
-        self.store.put(self.record, live_file(self.record, version), engraved)
-        self._update({"repair.liveScore": dict(version=version, at=now().isoformat())})
-        self.version = version
-        self.last_score = score
+        self.version += 1
+        self.last_score, self.drawn = score, bool(engraved)
+        self.store.put(self.record, live_file(self.record, self.version, "musicxml"), score)
+        if engraved:
+            self.store.put(self.record, live_file(self.record, self.version), engraved)
+            self._update({"repair.liveScore": dict(version=self.version, at=now().isoformat())})
+
+    def submitted(self, score):
+        self.submits += 1
+        self.store.put(self.record, f"round_{self.record['round']}_submit_{self.submits}.musicxml", score)
 
 
 def _fake_result(store, record):
@@ -288,8 +312,9 @@ async def run_fake(store, record, commit):
                 return
             await _commit(commit, record, path, result)
     except Exception as exc:
-        logger.error("pdf_import_fake_error type=%s", type(exc).__name__)
-        await asyncio.to_thread(finish, store, record, "failed", error="job_failed")
+        log_error("fake_error", exc)
+        cause = {"step": "fake", "message": original(exc)}
+        await asyncio.to_thread(finish, store, record, "failed", error="job_failed", cause=cause)
         return
     await asyncio.to_thread(finish, store, record, "done", result=result)
 
@@ -309,9 +334,11 @@ def _open_run(store, record, workdir):
     if part:  # `_check_bars` made sure that the bars are matched
         facts = facts_for_bars(facts, line_up, record["chosenBars"])
     model = agent.gemini()
+    started = time.monotonic()
     box = sandbox.open_sandbox(f"{record['id']}-{record['round']}", max_seconds() + 600)
     try:
         agent.prepare(box, pdf, draft)
+        event(record, "sandbox_started", start_ms=round((time.monotonic() - started) * 1000))
         live = LiveRecord(store, record, draft)
         return agent.RepairRun(box, model, facts, path, workdir, record["repair"]["budgetUsd"], part, live)
     except BaseException:
@@ -322,10 +349,11 @@ def _open_run(store, record, workdir):
 def _on_thread(work):
     """Run blocking work for up to an hour. A daemon thread, so that the backend can still shut down."""
     future = Future()
+    context = contextvars.copy_context()  # the log lines' import, song and user
 
     def target():
         try:
-            future.set_result(work())
+            future.set_result(context.run(work))
         except BaseException as exc:
             future.set_exception(exc)
 
@@ -348,7 +376,7 @@ async def _drive(store, record, run):
                 )
             except Exception as exc:
                 # One missed heartbeat is no reason to throw away a paid run.
-                logger.warning("pdf_import_heartbeat_error type=%s", type(exc).__name__)
+                log_error("heartbeat_error", exc, logging.WARNING)
                 live = True
             if not live:
                 await asyncio.to_thread(run.stop)
@@ -375,6 +403,11 @@ def _run_stats(run):
         spent_usd=round(run.spent, 4),
         model_calls=run.model_calls,
         tokens=run.tokens,
+        input_tokens=run.input_tokens,
+        cached_tokens=run.cached_tokens,
+        output_tokens=run.output_tokens,
+        checks=run.checks,
+        submits=run.submits,
         wrapped_up=run.wrapping,
     )
 
@@ -387,7 +420,7 @@ async def _explain(explain, record, payload):
                 explain(record["sessionId"], record["uid"], payload), MESSAGE_SECONDS
             )
         except Exception as exc:
-            logger.warning("pdf_import_message_error type=%s", type(exc).__name__)
+            log_error("message_error", exc, logging.WARNING)
             continue
         if text:
             return dict(id=uuid4().hex, role="assistant", content=text, timestamp=now().isoformat())
@@ -437,6 +470,7 @@ def _check_log(validation):
 
 async def run_agent(store, record, commit, explain):
     run = None
+    step = "load"
     try:
         with TemporaryDirectory(dir=store.root.parent) as directory:
             workdir = Path(directory)
@@ -446,12 +480,14 @@ async def run_agent(store, record, commit, explain):
             except asyncio.CancelledError:
                 (await opened).sandbox.close()
                 raise
+            step = "ai"
             try:
                 outcome = await _drive(store, record, run)
             finally:
                 await asyncio.to_thread(run.sandbox.close)
                 await asyncio.to_thread(_keep_log, store, record, workdir)
                 event(record, "agent_ended", **_run_stats(run))  # also when the user stopped it
+            step = "save"
             stats = _run_stats(run)
             # From here on, Stop is too late.
             if not await asyncio.to_thread(_progress, store, record, "saving", 0.95, 0, stats["spent_usd"]):
@@ -471,13 +507,15 @@ async def run_agent(store, record, commit, explain):
         await asyncio.to_thread(lambda: finish(store, record, "stopped", stats=_run_stats(run)))
         return
     except Exception as exc:
-        # The message can hold the score's text; the log keeps the type, and Docker's own reason.
-        reason = str(exc) if isinstance(exc, sandbox.SandboxError) else ""
-        logger.error("pdf_import_agent_error type=%s %s", type(exc).__name__, reason)
+        step = "sandbox" if isinstance(exc, sandbox.SandboxError) else step
+        log_error("agent_error", exc, step=step)
+        cause = {"step": step, "message": original(exc)}
         payload = dict(type="pdf_import_failed", code="job_failed", credits_charged=0, score_added_to_song=False)
         message = await _explain(explain, record, payload)
         await asyncio.to_thread(
-            lambda: finish(store, record, "failed", error="job_failed", message=message, stats=_run_stats(run))
+            lambda: finish(
+                store, record, "failed", error="job_failed", cause=cause, message=message, stats=_run_stats(run)
+            )
         )
         return
     check = _check_log(outcome.validation)
@@ -512,7 +550,7 @@ def _check_bars(store, record, body):
 def _finished(task):
     _tasks.pop(task.get_name(), None)
     if not task.cancelled() and task.exception():
-        logger.error("pdf_import_completion_error type=%s", type(task.exception()).__name__)
+        log_error("completion_error", task.exception())
 
 
 async def start(store, record, body, commit, explain):
@@ -534,25 +572,36 @@ async def start(store, record, body, commit, explain):
         _tasks[record["id"]] = task
         task.add_done_callback(_finished)
     except Exception as exc:
-        logger.error("pdf_import_start_error %s", exc)
-        return await asyncio.to_thread(finish, store, running, "failed", error="job_start_failed")
+        log_error("start_error", exc)
+        cause = {"step": "start", "message": original(exc)}
+        return await asyncio.to_thread(finish, store, running, "failed", error="job_start_failed", cause=cause)
     return running
 
 
 def refresh(store, record):
     clock = now()
     if record["status"] == "choosing" and datetime.fromisoformat(record["expiresAt"]) <= clock:
-        return store.end_choice(record, "expired")
+        return store.end_choice(record, "expired", "expiry")
     if record["status"] == "repairing":
         cutoff = clock - timedelta(minutes=10)
         if datetime.fromisoformat(record["repair"]["heartbeatAt"]) < cutoff and record["id"] not in _tasks:
-            return finish(store, record, "failed", error="job_failed", stale_before=cutoff)
+            cause = {"step": "lost", "message": f"no sign of life since {record['repair']['heartbeatAt']}"}
+            return finish(
+                store, record, "failed", error="job_failed", cause=cause, stale_before=cutoff, by="cleanup"
+            )
     return record
 
 
 def sweep(store):
-    query = store.db.collection("pdfImports").where(
-        filter=FieldFilter("status", "in", ["repairing", "choosing"])
-    )
-    for doc in query.stream():
-        refresh(store, read(doc.reference))
+    """End what was left behind, and delete the files of imports that ended 30 days ago."""
+    imports = store.db.collection("pdfImports")
+    open_ones = imports.where(filter=FieldFilter("status", "in", ["repairing", "choosing"]))
+    old_ones = imports.where(filter=FieldFilter("filesDeleteAt", "<=", now().isoformat()))
+    for query, work in ((open_ones, partial(refresh, store)), (old_ones, store.delete_old_files)):
+        for doc in query.stream():
+            try:
+                record = read(doc.reference)
+                follow(record)
+                work(record)
+            except Exception as exc:  # noqa: BLE001 - one that can't be ended doesn't keep the others
+                log_error("sweep_error", exc, importId=doc.id)

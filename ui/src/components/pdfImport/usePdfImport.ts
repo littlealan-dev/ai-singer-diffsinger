@@ -15,7 +15,7 @@ import {
   type PdfImportQuote,
 } from "../../api";
 import {
-  pdfImportCancelled, pdfImportDoneSeen, pdfImportDownloaded, pdfImportDropped, pdfImportFixClicked,
+  pdfImportCancelled, pdfImportDoneSeen, pdfImportDownloaded, pdfImportDropped, pdfImportConvertClicked, pdfImportErrorShown,
   pdfImportPagesShown, pdfImportRoundSeen, pdfImportStopped,
 } from "../../analytics";
 import { progressPollDelayMs } from "../../progressPolling";
@@ -99,6 +99,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     const nextRound = before.status === "repairing" && record.status === "choosing";
     if (!nextRound && !(isOpen(before) && !isOpen(record))) return;
     if (record.status === "done" && record.result) pdfImportDoneSeen(record.result.charged);
+    if (record.error && before.status === "repairing") pdfImportErrorShown("convert", record.error.code);
     if (nextRound && record.lastRound && !record.error) pdfImportRoundSeen(record.lastRound);
     if (!isOpen(record)) setActiveId(null);
     onSongChangedRef.current(record.sessionId);
@@ -141,15 +142,18 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   const read = useCallback(async (sessionId: string, file: File, replace: boolean): Promise<PdfImport | null> => {
     setReading({ fileName: file.name, error: null });
     if (file.size > limits.maxBytes) {
+      pdfImportErrorShown("upload", "pdf_too_large");
       setReading({ fileName: file.name, error: errorCopy("pdf_too_large", limits) });
       return null;
     }
     try {
       const record = await createPdfImport(sessionId, file, replace);
       pdfImportDropped(record.file.bytes, record.file.pageCount);
+      if (record.status === "refused") pdfImportErrorShown("upload", record.error?.code);
       accept(record);
       return record;
     } catch (error) {
+      pdfImportErrorShown("upload", errorCode(error));
       setReading({ fileName: file.name, error: errorCopy(errorCode(error), limits) });
       throw error;
     }
@@ -226,7 +230,10 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
           if (cancelled) return;
           // Another tab moved the import on, or it has expired: show its state.
           if (error instanceof ApiError && [404, 409, 410].includes(error.status)) void refresh(activeId);
-          else setProblem("I couldn't get the price just now. Try again in a minute.");
+          else {
+            pdfImportErrorShown("quote", errorCode(error));
+            setProblem("I couldn't get the price just now. Try again in a minute.");
+          }
         },
       );
     }, QUOTE_DEBOUNCE_MS);
@@ -313,6 +320,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
       await action(active);
     } catch (error) {
       const code = errorCode(error);
+      pdfImportErrorShown("action", code);
       if (["quote_expired", "quote_changed", "insufficient_credits", "free_plan"].includes(code ?? "")) {
         setQuoteAttempt((n) => n + 1);
       } else if (["title_invalid", "repair_active", "song_busy", "whole_score_only"].includes(code ?? "")) {
@@ -333,7 +341,7 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
       setProblem(errorCopy("title_invalid", limits));
       return;
     }
-    pdfImportFixClicked({
+    pdfImportConvertClicked({
       round: record.round,
       pages: ticked.filter(Boolean).length,
       circledBars: quote.circledBars,

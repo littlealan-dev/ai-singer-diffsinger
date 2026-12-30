@@ -8,7 +8,7 @@ from google.cloud import firestore
 
 from src.backend import credits
 
-from .store import encoded, event, history, now, read
+from .store import encoded, ended, event, history, now, read
 
 
 ROUND_LIFE = timedelta(days=7)
@@ -21,7 +21,10 @@ def settle_fixed_reservation(uid, reservation_id, amount, guard):
 
 
 class _EndGuard:
-    def __init__(self, store, record, status, patch, action, message, *, stale_before=None, check=None):
+    def __init__(
+        self, store, record, status, patch, action, message, *,
+        stale_before=None, check=None, usage=None, by="job",
+    ):
         self.ref = store.ref(record["id"])
         self.song = store.session(record)
         self.user = store.user(record)
@@ -31,6 +34,8 @@ class _EndGuard:
         self.message = message
         self.stale_before = stale_before
         self.check = check
+        self.usage = usage
+        self.by = by
 
     def read(self, transaction):
         self.record = read(self.ref, transaction)
@@ -54,6 +59,10 @@ class _EndGuard:
         patch |= self.patch | dict(status=self.status, updatedAt=now().isoformat())
         if self.status == "stopped":
             patch["repair"] = dict(self.record["repair"], stopRequested=True)
+        if self.status != "choosing":
+            patch |= ended(self.by)
+        if self.usage:
+            patch["usage"] = [*self.record.get("usage", []), dict(round=self.record["round"], **self.usage)]
         if self.check:
             # What the final check found, one entry per round: for our own study, never sent to the UI.
             patch["checks"] = [*self.record.get("checks", []), dict(round=self.record["round"], **self.check)]
@@ -70,20 +79,27 @@ class _EndGuard:
 
 
 def finish(
-    store, record, status, *, result=None, error=None, message=None, stale_before=None, stats=None, check=None
+    store, record, status, *, result=None, error=None, cause=None, message=None, stale_before=None,
+    stats=None, check=None, by="job",
 ):
-    """End the import: `done` charges the quote, every other status releases it."""
+    """End the import: `done` charges the quote, every other status releases it.
+
+    `cause` is the original error, {step, message}. It stays on the server: the user gets only the code.
+    """
     if record["status"] != "repairing":
         return record
-    patch = dict(result=result, error={"code": error} if error else None)
-    guard = _EndGuard(store, record, status, patch, status, message, stale_before=stale_before, check=check)
-    ended = _close(record, guard, charge=status == "done")
-    if ended:
+    patch = dict(result=result, error={"code": error} | (cause or {}) if error else None)
+    guard = _EndGuard(
+        store, record, status, patch, status, message, stale_before=stale_before, check=check, usage=stats, by=by
+    )
+    if _close(record, guard, charge=status == "done"):
         fields = _stats(record, stats, check)
         if status == "done":
             fields["charged"] = record["repair"]["credits"]
         elif error:
-            fields["reason"] = error
+            fields.update(reason=error, **(cause or {}))
+        else:
+            fields["by"] = by
         event(guard.record, status, **fields)
     return guard.record
 
@@ -117,7 +133,7 @@ def end_round(store, record, *, fixed, reason, remaining, message=None, stats=No
     )
     if fixed:
         patch["scoreSoFar"] = dict(round=record["round"])
-    guard = _EndGuard(store, record, "choosing", patch, "round_ended", message, check=check)
+    guard = _EndGuard(store, record, "choosing", patch, "round_ended", message, check=check, usage=stats)
     if _close(record, guard, charge=fixed):
         event(guard.record, "round_ended", **summary, **_stats(record, stats, check))
     return guard.record

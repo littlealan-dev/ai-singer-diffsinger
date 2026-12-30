@@ -25,13 +25,15 @@ from pydantic import BaseModel, model_serializer
 from src.backend import credits
 from src.backend.sing_all import available_balance_from_user
 from src.backend.sing_all_store import active_job_for_song
+from src.mcp.logging_utils import set_log_context
 from src.musicxml.full_score import full_score_from_musicxml
 
 from . import fermata, job
 from .finish import finish
+from .logs import follow, log_error, original
 from .places import page_map, staff_bars
 from .quote import ImportErrorCode, PdfImportQuote, PdfQuestion, make_quote, reading_questions
-from .store import Store, event, now, prefix
+from .store import Store, encoded, ended, event, now, prefix, read
 from .validate import Validation, long_rests, split_bars, validate
 from .validate.marks import _pdfium_lock
 
@@ -200,10 +202,11 @@ def _inspect(path, max_pages):
                     ),
                     "other",
                 )
-                return count, family, "pdf_too_many_pages" if count > max_pages else None
+                return count, family, "pdf_too_many_pages" if count > max_pages else None, None
         except pdfium.PdfiumError as exc:
             code = "pdf_encrypted" if exc.err_code == pdfium.raw.FPDF_ERR_PASSWORD else "pdf_unreadable"
-            return 0, "unknown", code
+            log_error("pdf_not_opened", exc, logging.WARNING, code=code)
+            return 0, "unknown", code, original(exc)
 
 
 def _gate(facts, draft, path):
@@ -211,15 +214,17 @@ def _gate(facts, draft, path):
         checked = validate(facts, draft, path)
         if not checked.p0:
             return checked
-        logger.warning("pdf_import_validation_failed p0=%d", len(checked.p0))
+        logger.warning(
+            "pdf_import_validation_failed p0=%d first=%s", len(checked.p0), [p.detail for p in checked.p0[:5]]
+        )
         return Validation(p0=checked.p0)
     except Exception as exc:
-        logger.warning("pdf_import_validation_failed type=%s", type(exc).__name__)
+        log_error("validation_failed", exc, logging.WARNING)
         return Validation()
 
 
 def _read(record, path, limits):
-    count, producer, refusal = _inspect(path, limits.maxPages)
+    count, producer, refusal, detail = _inspect(path, limits.maxPages)
     record["file"].update(pageCount=count)
     record["fermata"]["producer"] = producer
     pdf = path.read_bytes()
@@ -238,7 +243,8 @@ def _read(record, path, limits):
                 reviewPath=prefix(record) + "review.json",
             )
             if review.refusal:
-                reason = review.refusal.reason.lower()
+                detail = review.refusal.reason
+                reason = detail.lower()
                 refusal = (
                     "pdf_scanned"
                     if any(t in reason for t in ("no staves", "scan", "no vector"))
@@ -272,11 +278,12 @@ def _read(record, path, limits):
             raise ImportErrorCode(503, "reader_unavailable") from exc
         except fermata.PdfTooLarge as exc:
             raise ImportErrorCode(413, "pdf_too_large") from exc
-        except (ValueError, TypeError, KeyError, ArithmeticError, etree.XMLSyntaxError):
-            refusal = "pdf_unreadable"
+        except (ValueError, TypeError, KeyError, ArithmeticError, etree.XMLSyntaxError) as exc:
+            log_error("pdf_not_read", exc, logging.WARNING)
+            refusal, detail = "pdf_unreadable", original(exc)
     if refusal:
-        record.update(status="refused", error=dict(code=refusal), expiresAt=None)
-        record["fermata"]["refusal"] = refusal
+        record.update(status="refused", error=dict(code=refusal), expiresAt=None, **ended("reader"))
+        record["fermata"].update(refusal=refusal, refusalDetail=detail)
     return assets
 
 
@@ -295,13 +302,21 @@ def _persist(store, record, assets):
         return created
     f = record["fermata"]
     if created["status"] == "refused":
-        event(record, "refused", code=record["error"]["code"], producer=f["producer"])
+        event(
+            record,
+            "refused",
+            code=record["error"]["code"],
+            detail=f["refusalDetail"],
+            producer=f["producer"],
+            pages=record["file"]["pageCount"],
+        )
     else:
         event(
             record,
             "created",
             pages=record["file"]["pageCount"],
             music_pages=f["musicPages"],
+            bars=record["barCount"],
             questions=len(record["questions"]),
             read_ms=f["readMs"],
             producer=f["producer"],
@@ -309,18 +324,38 @@ def _persist(store, record, assets):
     return created
 
 
+def _keep_rejected(store, record, path, exc):
+    """The reader or our code failed, so there is no import. Keep the PDF and the error for a support case."""
+    try:
+        record.update(status="rejected", expiresAt=None, **ended("reader"))
+        record["error"] = {"code": getattr(exc, "code", "error"), "step": "read", "message": original(exc)}
+        store.put(record, "source.pdf", path.read_bytes())
+        store.ref(record["id"]).set(encoded(record))
+    except Exception as failure:  # noqa: BLE001 - the user still gets the first error
+        log_error("not_kept", failure)
+
+
 def _get(store, identifier, uid):
     return job.refresh(store, store.get(identifier, uid))
+
+
+def song_is_converting(settings, uid, session_id):
+    store = Store(settings)
+    active = (store.db.collection("users").document(uid).get().to_dict() or {}).get("activePdfImportId")
+    record = read(store.ref(active)) if active else {}
+    if record.get("sessionId") != session_id:
+        return False
+    return job.refresh(store, record)["status"] == "repairing"  # ends a repair whose server died
 
 
 async def replace_import(settings, identifier, uid):
     store = Store(settings)
     record = await asyncio.to_thread(_get, store, identifier, uid)
     if record["status"] == "choosing":
-        await asyncio.to_thread(store.end_choice, record, "cancelled")
+        await asyncio.to_thread(store.end_choice, record, "cancelled", "replace")
     elif record["status"] == "repairing":
-        ended = await asyncio.to_thread(finish, store, record, "stopped")
-        if ended["status"] == "repairing":
+        stopped = await asyncio.to_thread(partial(finish, store, record, "stopped", by="replace"))
+        if stopped["status"] == "repairing":
             raise ImportErrorCode(409, "song_busy")
 
 
@@ -339,6 +374,10 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
 
     @app.exception_handler(ImportErrorCode)
     async def error_response(request, exc):
+        # Everything the user gets as an error, with what caused it.
+        route = getattr(request.scope.get("route"), "path", "")
+        level = logging.ERROR if exc.status >= 500 else logging.WARNING
+        log_error("rejected", exc, level, code=exc.code, status=exc.status, method=request.method, route=route)
         return JSONResponse({"code": exc.code}, status_code=exc.status)
 
     @router.get("/pdf-imports/availability")
@@ -347,6 +386,7 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
 
     async def context(request):
         uid, email = await authenticate(request)
+        set_log_context(user_id=uid)
         limits = availability(uid, email)
         if not limits.enabled:
             raise ImportErrorCode(403, "pdf_import_disabled")
@@ -354,7 +394,10 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
 
     async def load(request, identifier):
         uid, _, _, store = await context(request)
-        return store, await asyncio.to_thread(_get, store, identifier, uid)
+        set_log_context(job_id=f"pdf-import-{identifier}")
+        record = await asyncio.to_thread(_get, store, identifier, uid)
+        follow(record)
+        return store, record
 
     @router.post("/sessions/{session_id}/pdf-imports", status_code=201)
     async def create(
@@ -364,6 +407,7 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
         replace: Annotated[str, Form()] = "",
     ) -> PdfImport:
         uid, email, limits, store = await context(request)
+        set_log_context(session_id=session_id)
         try:
             state = await get_session(request.app.state.sessions, session_id, uid)
         except HTTPException as exc:
@@ -422,7 +466,15 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
                 sha256=digest,
                 path=prefix(record) + "source.pdf",
             )
-            assets = await asyncio.to_thread(_read, record, path, limits)
+            follow(record)
+            try:
+                assets = await asyncio.to_thread(_read, record, path, limits)
+            except Exception as exc:
+                if not isinstance(exc, ImportErrorCode):
+                    log_error("read_error", exc)
+                if getattr(exc, "status", 500) >= 500:
+                    await asyncio.to_thread(_keep_rejected, store, record, path, exc)
+                raise
         if (
             prior
             and prior["status"] == "choosing"
@@ -463,6 +515,8 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
             circled_bars=data["circledBars"],
             credits=data["credits"],
             budget_usd=data["budgetUsd"],
+            blocked=data["blocked"],
+            whole_score=sum(last - first + 1 for first, last in data["barRanges"]) == record["barCount"],
         )
         return PdfImportQuote.model_validate(data)
 
@@ -511,12 +565,12 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
     async def stop(request: Request, identifier: str) -> PdfImport:
         store, record = await load(request, identifier)
         if record["status"] == "repairing":
-            record = await asyncio.to_thread(finish, store, record, "stopped")
+            record = await asyncio.to_thread(partial(finish, store, record, "stopped", by="user"))
         return PdfImport.model_validate(record)
 
     @router.delete("/pdf-imports/{identifier}")
     async def cancel(request: Request, identifier: str) -> PdfImport:
         store, record = await load(request, identifier)
-        return PdfImport.model_validate(await asyncio.to_thread(store.end_choice, record, "cancelled"))
+        return PdfImport.model_validate(await asyncio.to_thread(store.end_choice, record, "cancelled", "user"))
 
     app.include_router(router)

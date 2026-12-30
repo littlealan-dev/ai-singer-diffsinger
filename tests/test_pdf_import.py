@@ -279,7 +279,8 @@ def service(monkeypatch, firestore_emulator, request):
     from fastapi.testclient import TestClient
     from google.auth.credentials import AnonymousCredentials
     from google.cloud import firestore
-    from src.backend import firebase_app, credits
+
+    from src.backend import credits, firebase_app
     from src.backend.pdf_import import api, job
 
     uid = uuid4().hex
@@ -321,8 +322,8 @@ def service(monkeypatch, firestore_emulator, request):
         )
         for k, v in settings.items():
             monkeypatch.setenv(k, v)
-        from src.backend import main
         from src.api.score import parse_score
+        from src.backend import main
 
         app = main.create_app()
 
@@ -392,7 +393,7 @@ def reading(service, monkeypatch):
         <part id="P1"><measure number="0"><attributes><divisions>1</divisions>
         <time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>{notes}</measure>
         {measures}</part></score-partwise>"""
-    monkeypatch.setattr(api, "_inspect", lambda *_: (1, "other", None))
+    monkeypatch.setattr(api, "_inspect", lambda *_: (1, "other", None, None))
     monkeypatch.setattr(api.fermata, "read", lambda _: review)
     monkeypatch.setattr(api.fermata, "facts", lambda _: {"pages": [], "systems": []})
     monkeypatch.setattr(api, "validate", lambda *_: Validation(p1=[Problem("words", [], [], 1, "private")]))
@@ -478,6 +479,7 @@ def test_local_reader_flow(service, monkeypatch, record_property):
     import os
     import time
     from pathlib import Path
+
     from src.backend.pdf_import import job
 
     if not os.getenv("SIG246_CORPUS") or not os.getenv("FERMATA_READER_URL", "").startswith(
@@ -542,6 +544,55 @@ def test_guard_conflicts_and_stop(reading, monkeypatch):
     assert response.status_code == 402 and response.json() == {"code": "insufficient_credits"}
 
 
+def test_a_song_cannot_be_deleted_while_work_runs_in_it(reading, monkeypatch):
+    from src.backend import song_zip
+    from src.backend.pdf_import import job
+
+    monkeypatch.setattr(job, "FAKE_SECONDS", 20)
+    client, store, user = reading
+    converting = _create(client, b"%PDF-one")
+    other = _create(client, b"%PDF-two")
+    path, body = _quote(client, converting)
+    assert client.post(path + "/repair", json=body).json()["status"] == "repairing"
+    song = f"/songs/{converting['sessionId']}"
+
+    def refused():
+        response = client.delete(song)
+        return response.status_code == 409 and response.json()["code"] == "work_running"
+
+    assert refused()
+    # Choosing pages isn't work, and another Song's conversion doesn't count.
+    assert client.delete(f"/songs/{other['sessionId']}").json() == {"deleted": True}
+    client.post(path + "/stop")
+
+    take = store.db.collection("jobs").document()
+    for kind in ("synthesis", "preprocess", "export_mix"):
+        take.set({"userId": user.id, "sessionId": converting["sessionId"], "jobKind": kind, "status": "running"})
+        assert refused(), kind
+    take.delete()
+
+    ref = store.db.collection("songZipExports").document()
+    build = {"uid": user.id, "sessionId": converting["sessionId"], "state": "building"}
+    ref.set(build | {"updatedAt": song_zip._now()})
+    assert refused()
+    ref.set(build | {"updatedAt": song_zip._now() - 2 * song_zip._STALE_AFTER})  # its worker died
+    assert client.delete(song).json() == {"deleted": True}
+
+
+def test_a_dead_conversion_does_not_keep_its_song(reading):
+    from src.backend.pdf_import import job
+
+    client, store, user = reading
+    record = _create(client, b"%PDF-stale")
+    _, body = _quote(client, record)
+    job.reserve(store, store.get(record["id"], user.id), body)
+    old = (job.now() - timedelta(minutes=11)).isoformat()
+    store.ref(record["id"]).update({"repair.heartbeatAt": old})
+    assert client.delete(f"/songs/{record['sessionId']}").json() == {"deleted": True}
+    assert store.ref(record["id"]).get().get("status") == "failed"
+    assert user.get().get("credits.reserved") == 0
+
+
 def test_cloud_transport_releases(reading, monkeypatch):
     monkeypatch.setenv("PDF_IMPORT_JOB_TRANSPORT", "cloud_run_job")
     client, store, user = reading
@@ -554,7 +605,7 @@ def test_cloud_transport_releases(reading, monkeypatch):
 
 
 def test_repeat_cancel_and_expire(reading):
-    client, store, _ = reading
+    client, store, user = reading
     first = _create(client, b"%PDF-repeat")
     song = first["sessionId"]
     duplicate = client.post(f"/sessions/{song}/pdf-imports", files={"file": ("repeat.pdf", b"%PDF-repeat")})
@@ -568,7 +619,10 @@ def test_repeat_cancel_and_expire(reading):
     assert client.get(path + "/score-so-far.musicxml").json() == {"code": "nothing_to_download"}
     assert client.delete(path).json()["status"] == "cancelled"
     assert client.delete(path).json() == {"code": "import_not_choosing"}
-    assert not (store.root / first["id"]).exists()
+    # Out of the user's reach, and kept for a support case.
+    assert client.get(path + "/source.pdf").json() == {"code": "import_expired"}
+    kept = store.get(first["id"], user.id)
+    assert kept["endedBy"] == "user" and store.download(kept, "source.pdf") == b"%PDF-repeat"
     record = _create(client, b"%PDF-expired")
     store.ref(record["id"]).update(
         {"expiresAt": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()}
@@ -576,7 +630,52 @@ def test_repeat_cancel_and_expire(reading):
     path = f"/pdf-imports/{record['id']}"
     assert client.get(path + "/source.pdf").status_code == 410
     assert client.get(path).json()["status"] == "expired"
-    assert not (store.root / record["id"]).exists()
+    kept = store.get(record["id"], user.id)
+    assert kept["endedBy"] == "expiry" and store.download(kept, "source.pdf") == b"%PDF-expired"
+
+
+def test_files_are_deleted_30_days_after_the_end_and_the_song_keeps_its_own(reading):
+    from src.backend.pdf_import import job
+    from src.backend.pdf_import import store as stored
+
+    client, store, user = reading
+    record = _create(client, b"%PDF-old")
+    path, body = _quote(client, record)
+    client.post(path + "/repair", json=body)
+    assert _wait(client, path)["status"] == "done"
+    kept = store.get(record["id"], user.id)
+    left = datetime.fromisoformat(kept["filesDeleteAt"]) - datetime.fromisoformat(kept["endedAt"])
+    assert left == timedelta(days=30)
+
+    job.sweep(store)
+    assert store.download(kept, "source.pdf")
+    store.ref(record["id"]).update({"filesDeleteAt": (job.now() - timedelta(minutes=1)).isoformat()})
+    job.sweep(store)
+    assert {p.name for p in (store.root / record["id"]).iterdir()} == set(stored.SONG_FILES)
+    after = store.get(record["id"], user.id)
+    assert after["status"] == "done" and after["filesDeletedAt"] and "filesDeleteAt" not in after
+
+
+def test_one_import_that_cannot_be_ended_does_not_keep_the_others(reading, monkeypatch, caplog):
+    from src.backend.pdf_import import job
+
+    client, store, _ = reading
+    old = (job.now() - timedelta(minutes=1)).isoformat()
+    ids = [_create(client, name)["id"] for name in (b"%PDF-one", b"%PDF-two")]
+    for identifier in ids:
+        store.ref(identifier).update({"expiresAt": old})
+    end_choice, tried = store.end_choice, []
+
+    def once(*args):
+        tried.append(args)
+        if len(tried) == 1:
+            raise RuntimeError("the database is away")
+        return end_choice(*args)
+
+    monkeypatch.setattr(store, "end_choice", once)
+    job.sweep(store)
+    assert "expired" in {store.ref(i).get().get("status") for i in ids}
+    assert "pdf_import_sweep_error" in caplog.text and "the database is away" in caplog.text
 
 
 def test_sweep_recovers_lost_execution_and_expired_choice(reading):
@@ -594,20 +693,94 @@ def test_sweep_recovers_lost_execution_and_expired_choice(reading):
     assert store.ref(expired["id"]).get().get("status") == "expired"
     assert store.ref(record["id"]).get().get("status") == "failed"
     assert client.get(path).json()["error"] == {"code": "job_failed"}
+    lost = store.get(record["id"], user.id)
+    assert lost["error"]["step"] == "lost" and old in lost["error"]["message"] and lost["endedBy"] == "cleanup"
     assert user.get().get("credits.reserved") == 0
 
 
 @pytest.mark.parametrize("reason,code", [("no staves", "pdf_scanned"), ("unknown font", "pdf_unreadable")])
-def test_reader_refusal_is_a_record(reading, monkeypatch, reason, code):
+def test_reader_refusal_is_a_record(reading, monkeypatch, caplog, reason, code):
     from src.backend.pdf_import import fermata
 
-    client, _, _ = reading
+    client, store, user = reading
     refusal = _review()
     refusal.refusal = fermata.Refusal(reason=reason)
     monkeypatch.setattr(fermata, "read", lambda _: refusal)
     record = _create(client, b"%PDF-refusal")
     assert record["status"] == "refused" and record["error"] == {"code": code}
     assert not record["questions"] and record["draft"] is None
+    # Fermata's own words are kept, and logged with the import's ID.
+    kept = store.get(record["id"], user.id)
+    assert kept["fermata"]["refusalDetail"] == reason and store.download(kept, "source.pdf")
+    [line] = [r.getMessage() for r in caplog.records if r.getMessage().startswith("pdf_import_refused")]
+    assert f'"detail": "{reason}"' in line and record["id"] in line
+
+
+@pytest.mark.parametrize("error,status,code", [
+    ("unavailable", 503, "reader_unavailable"), ("bug", 500, None),
+])
+def test_an_upload_that_fails_on_our_side_keeps_the_pdf_and_the_original_error(
+    reading, monkeypatch, caplog, error, status, code
+):
+    from src.backend.pdf_import import api, fermata
+
+    client, store, user = reading
+    client = type(client)(client.app, raise_server_exceptions=False)
+    song = client.post("/sessions").json()["session_id"]
+
+    def fail(*_):
+        if error == "bug":
+            raise OSError("the disk is full")
+        raise fermata.FermataUnavailable("Fermata failed (/read 500: glyph 42 has no outline)")
+
+    monkeypatch.setattr(api.fermata, "read", fail)
+    response = client.post(f"/sessions/{song}/pdf-imports", files={"file": ("a.pdf", b"%PDF-mine")})
+    message = "the disk is full" if error == "bug" else "glyph 42 has no outline"
+    assert response.status_code == status and message not in response.text
+    if code:
+        assert response.json() == {"code": code}
+    [record] = [d.to_dict() for d in store.db.collection("pdfImports").where("uid", "==", user.id).stream()]
+    assert record["status"] == "rejected" and message in record["error"]["message"] and record["filesDeleteAt"]
+    assert store.download(record, "source.pdf") == b"%PDF-mine"
+    assert message in caplog.text and "Traceback" in caplog.text
+    assert "activePdfImportId" not in store.session(record).get().to_dict()
+
+
+def test_the_readers_answer_is_kept_in_the_error(monkeypatch, caplog):
+    import httpx
+
+    from src.backend.pdf_import import fermata
+
+    monkeypatch.setenv("FERMATA_READER_URL", "http://reader.test")
+    monkeypatch.setenv("FERMATA_READER_AUTH", "none")
+    answer = httpx.Response(422, json={"code": "unreadable", "detail": "page 3: broken content stream"})
+    monkeypatch.setattr(fermata.httpx, "post", lambda *_, **__: answer)
+    with pytest.raises(fermata.FermataUnreadable, match="/facts 422: .*page 3: broken content stream"):
+        fermata.facts(b"%PDF-")
+
+    def refuse(*_, **__):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(fermata.httpx, "post", refuse)
+    with pytest.raises(fermata.FermataUnavailable):
+        fermata.read(b"%PDF-")
+    assert caplog.text.count("pdf_import_reader_unreachable") == 2 and "connection refused" in caplog.text
+
+
+def test_an_error_keeps_its_causes_and_loses_its_keys(monkeypatch):
+    from src.backend.pdf_import.logs import MAX_STEP, _short, original
+
+    monkeypatch.setenv("PDF_IMPORT_GEMINI_API_KEY", "made-up-key")
+    try:
+        try:
+            raise ValueError("sent made-up-key")
+        except ValueError as exc:
+            raise RuntimeError("no answer") from exc
+    except RuntimeError as exc:
+        assert original(exc) == "RuntimeError: no answer <- ValueError: sent [key]"
+    step = _short({"command": "x" * 9_000, "list": ["y"] * 60})
+    assert step["command"].endswith("[1000 more characters]") and step["list"][-1] == "[10 more]"
+    assert len(str(step)) < MAX_STEP
 
 
 def test_gate_failure_keeps_reader_questions(reading, monkeypatch):

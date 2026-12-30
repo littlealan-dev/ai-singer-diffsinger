@@ -7,6 +7,7 @@ thread, with its own event loop. Google ADK is imported only here, when a repair
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import logging
@@ -19,6 +20,7 @@ from pathlib import Path
 
 from .bars import ChosenPart
 from .budget import MODEL, WRAP_RESERVE_USD, cost_usd, max_seconds
+from .logs import log_error, log_step
 from .sandbox import Sandbox, SandboxError
 from .validate import Problem, Validation, validate
 from .validate import engrave_check as engraving
@@ -69,8 +71,11 @@ class Live:
     def note(self, text: str) -> None:
         """The agent's own line, as it starts a tool call."""
 
-    def checked(self, score: bytes, engraved: bytes) -> None:
-        """A score that opened in the check, and the PDF drawn from it."""
+    def checked(self, score: bytes, engraved: bytes | None) -> None:
+        """A score the agent had checked, and the PDF drawn from it, if it could be drawn."""
+
+    def submitted(self, score: bytes) -> None:
+        """A file the agent handed in, before our check of it."""
 
 
 @dataclass
@@ -93,6 +98,10 @@ class Outcome:
 
 def model_name() -> str:
     return os.getenv("PDF_IMPORT_AGENT_MODEL", MODEL)
+
+
+def prompt_version() -> str:
+    return hashlib.sha256(PROMPT.read_bytes() + PROMPT_PART.read_bytes()).hexdigest()[:12]
 
 
 def api_key() -> str:
@@ -164,11 +173,13 @@ class RepairRun:
         self.stage = "starting"
         self.spent = 0.0
         self.tokens = 0
+        self.input_tokens = self.cached_tokens = self.output_tokens = 0
         self.model_calls = 0
         self.wrapping = False
         self._wrap_turns = 0
         self._ended: str | None = None  # passed | submitted | budget
-        self._checks = 0
+        self.checks = 0
+        self.submits = 0
         self._images: list[tuple[str, bytes]] = []
         self._submit: dict | None = None  # the last submitted file, with its report
         self._remaining: list[str] = []  # from the last submit call, even when its file couldn't be read
@@ -211,6 +222,7 @@ class RepairRun:
         data.update(kind=kind, t=round(self.seconds(), 2), spent_usd=round(self.spent, 4))
         self.log.write(json.dumps(data, default=str, ensure_ascii=False) + "\n")
         self.log.flush()
+        log_step(data)
 
     async def _main(self) -> bool:
         """Drive the agent. True when the time limit ended it."""
@@ -294,6 +306,7 @@ class RepairRun:
         try:
             return validate(self.facts, path, self.pdf)
         except Exception as exc:
+            log_error("validation_failed", exc)
             detail = f"the validation could not run: {type(exc).__name__}: {exc}"
             return Validation(p0=[Problem("engraving", [], [], None, detail)])
 
@@ -317,10 +330,11 @@ class RepairRun:
         try:
             tell(*args)
         except Exception as exc:
-            logger.warning("pdf_import_live_error type=%s", type(exc).__name__)
+            log_error("live_error", exc, logging.WARNING)
 
-    def _show_checked(self, source: Path) -> None:
-        self.live.checked(source.read_bytes(), self.sandbox.get(PICTURE_OUT, MAX_PICTURE_BYTES))
+    def _show_checked(self, source: Path, drawn: bool) -> None:
+        engraved = self.sandbox.get(PICTURE_OUT, MAX_PICTURE_BYTES) if drawn else None
+        self.live.checked(source.read_bytes(), engraved)
 
     def _score(self, path: str, name: str) -> Path:
         data = self.sandbox.get(path, MAX_SCORE_BYTES)
@@ -392,9 +406,9 @@ class RepairRun:
         }
 
     def _check(self, score_path: str) -> dict:
-        self._checks += 1
+        self.checks += 1
         try:
-            source = self._score(score_path, f"check_{self._checks}.musicxml")
+            source = self._score(score_path, f"check_{self.checks}.musicxml")
         except ValueError as exc:
             return {"error": f"cannot read {score_path}: {exc}", "budget": self._budget()}
         refusal = self.part and self.part.refusal(source.read_bytes())
@@ -407,6 +421,8 @@ class RepairRun:
             line_starts = engraving.check(self.facts, source, self.pdf, found)
         except Exception as exc:
             self._event("engrave_check", crash=repr(exc))
+            log_error("check_error", exc, logging.WARNING)
+            self._show(self._show_checked, source, False)
             reason = f"the file could not be engraved: {type(exc).__name__}: {exc}"
             return {"error": reason, "budget": self._budget()}
         finally:
@@ -418,8 +434,7 @@ class RepairRun:
         for problem in problems:
             kinds[problem.category] = kinds.get(problem.category, 0) + 1
         picture = self._picture(score_path, line_starts)
-        if picture["engraved_pdf"]:
-            self._show(self._show_checked, source)
+        self._show(self._show_checked, source, bool(picture["engraved_pdf"]))
         self._event("engrave_check", path=score_path, by_kind=kinds, first=lines[:20], **picture)
         return {
             "differences": len(lines),
@@ -440,7 +455,7 @@ class RepairRun:
                 raise ValueError(str(reply.get("stderr") or reply.get("error"))[-500:])
             no_font = [str(c) for c in json.loads(reply["stdout"])["no_font"]][:40]
         except (ValueError, KeyError, TypeError) as exc:
-            logger.warning("pdf_import_picture_failed error=%s", exc)
+            log_error("picture_failed", exc, logging.WARNING)
             return {"engraved_pdf": None, "engraved_pdf_error": f"the engraving could not be drawn: {exc}"}
         picture = {"engraved_pdf": f"{WORKSPACE}/{PICTURE_OUT}"}
         if no_font:
@@ -450,11 +465,13 @@ class RepairRun:
 
     def _submitted(self, score_path, changes, doubts, remaining) -> dict:
         self._remaining = list(remaining)
+        self.submits += 1
         try:
             source = self._score(score_path, "submitted.musicxml")
         except ValueError as exc:
             self._event("submit", path=score_path, error=str(exc), remaining=remaining)
             return {"error": f"cannot read {score_path}: {exc}", "budget": self._budget()}
+        self._show(self.live.submitted, source.read_bytes())
         self.stage = "checking"
         try:
             found = self._validate(source)
@@ -533,7 +550,12 @@ class RepairRun:
         usage = llm_response.usage_metadata
         self.model_calls += 1
         self.spent += cost_usd(usage)
-        self.tokens += (usage.total_token_count or 0) if usage else 0
+        if usage:
+            self.tokens += usage.total_token_count or 0
+            self.input_tokens += (usage.prompt_token_count or 0) + (usage.tool_use_prompt_token_count or 0)
+            self.cached_tokens += usage.cached_content_token_count or 0
+            self.output_tokens += (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
+        _log_usage(usage)
         parts = (llm_response.content.parts if llm_response.content else None) or []
         self._event(
             "model",
@@ -546,6 +568,27 @@ class RepairRun:
             error=llm_response.error_message,
         )
         return None
+
+
+def _log_usage(usage) -> None:
+    """The line the daily cost report adds up, as `llm_gemini` writes it for the other calls."""
+    counts = usage.model_dump() if usage else {}
+    prompt, cached = counts.get("prompt_token_count"), counts.get("cached_content_token_count")
+    fields = ("candidates_token_count", "thoughts_token_count", "tool_use_prompt_token_count", "total_token_count")
+    logger.info(
+        "gemini_usage",
+        extra={
+            "event": "gemini_usage",
+            "provider": "gemini",
+            "model": model_name(),
+            "role": "pdf_import",
+            "usage_metadata_present": bool(usage),
+            "prompt_token_count": prompt,
+            "cached_content_token_count": cached,
+            "uncached_prompt_token_count": None if prompt is None else prompt - (cached or 0),
+            **{name: counts.get(name) for name in fields},
+        },
+    )
 
 
 def prepare(sandbox: Sandbox, pdf: bytes, draft: bytes) -> None:

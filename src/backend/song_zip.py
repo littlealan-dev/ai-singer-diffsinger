@@ -354,6 +354,16 @@ def _sweep(db, ref, session_id: str, uid: str) -> dict | None:
     return record if record and _belongs(record, session_id, uid) else None
 
 
+def is_building(session_id: str, uid: str) -> bool:
+    """True while one of the Song's ZIPs is being made. A build that died doesn't count."""
+    query = (get_firestore_client().collection("songZipExports")
+             .where(filter=FieldFilter("sessionId", "==", session_id))
+             .where(filter=FieldFilter("state", "==", "building")))
+    stale_before = _now() - _STALE_AFTER
+    return any(_belongs(record, session_id, uid) and record["updatedAt"] >= stale_before
+               for record in (doc.to_dict() for doc in query.stream()))
+
+
 async def _quote_with_build(session_id: str, uid: str, orchestrator) -> tuple[dict, Build | None, dict | None]:
     blocked, build = await _prepare(session_id, uid, orchestrator)
     if not build:

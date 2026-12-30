@@ -662,10 +662,13 @@ test("from another Song, a repair's state is at the top and in My songs, and it 
   await page.reload();
   await expect(pill).toHaveText("PDF to score · In progress");
   await mySongs("PDF to score · In progress");
+  const remove = page.getByTestId("song-row").getByRole("button", { name: "Delete" });
+  await expect(remove).toBeDisabled();
   await page.mouse.click(10, 400); // the page has been used, so it may play sound
   await page.getByTestId("my-songs").click();
   backend.finish();
   await expect(job).toHaveText("PDF to score · Done"); // while the list is open
+  await expect(remove).toBeEnabled();
   await expect.poll(chimes).toBe(1);
   await close();
   await expect(pill).toHaveText("PDF to score · Done");

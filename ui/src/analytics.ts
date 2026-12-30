@@ -234,16 +234,21 @@ export function pdfImportNoteOpened(kind: string) {
   logAnalyticsEvent("pdf_import_note_opened", { kind });
 }
 
-export function pdfImportFixClicked(fix: {
+export function pdfImportConvertClicked(fix: {
   round: number; pages: number; circledBars: number; credits: number; titleEdited: boolean;
 }) {
-  logAnalyticsEvent("pdf_import_fix_clicked", {
+  logAnalyticsEvent("pdf_import_convert_clicked", {
     round: fix.round,
     pages: fix.pages,
     circled_bars: fix.circledBars,
     credits: fix.credits,
     title_edited: fix.titleEdited,
   });
+}
+
+/** An error the user was shown: `code` is ours, never the original message. */
+export function pdfImportErrorShown(step: "upload" | "quote" | "action" | "convert", code: string | null | undefined) {
+  logAnalyticsEvent("pdf_import_error_shown", { step, code: code || "unknown" });
 }
 
 export function pdfImportTopupOpened(needed: number) {

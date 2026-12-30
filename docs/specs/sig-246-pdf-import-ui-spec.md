@@ -642,13 +642,14 @@ chat model, through `followUp`.
 | `pdf_import_pages_shown` | `pages`, `music_pages`, `questions`, `circled_bars` |
 | `pdf_import_viewer_opened` | `page` |
 | `pdf_import_note_opened` | `kind` |
-| `pdf_import_fix_clicked` | `round`, `pages`, `circled_bars`, `credits`, `title_edited` |
+| `pdf_import_convert_clicked` | `round`, `pages`, `circled_bars`, `credits`, `title_edited` |
 | `pdf_import_topup_opened` | `needed` |
 | `pdf_import_cancelled` | `round`, `downloaded` |
 | `pdf_import_stopped` | `fraction` |
 | `pdf_import_done_seen` | `charged` |
 | `pdf_import_round_seen` | `round`, `fixed`, `charged`, `items_left` |
 | `pdf_import_downloaded` | `round` |
+| `pdf_import_error_shown` | `step` (`upload`, `quote`, `action`, `convert`), `code` |
 
 No file names and no titles are logged.
 

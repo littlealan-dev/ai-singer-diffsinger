@@ -1169,10 +1169,9 @@ def create_app() -> FastAPI:
             await sessions.get_song_row(session_id, user_id)
         except (KeyError, PermissionError):
             return _song_error(404, "song_not_found", "song.not_found")
-        if (request.app.state.settings.session_store == "firestore"
-                and await asyncio.to_thread(active_job_for_song, user_id, session_id)):
-            return _song_error(409, "work_running", "song.work_running")
-        if await asyncio.to_thread(job_store.list_active_jobs, user_id=user_id, session_id=session_id):
+        if await asyncio.to_thread(
+            _song_work_running, request.app.state.settings, job_store, user_id, session_id
+        ):
             return _song_error(409, "work_running", "song.work_running")
         try:
             await sessions.delete_song(session_id, user_id)
@@ -3409,6 +3408,19 @@ def _upload_song_block(state: Any) -> Optional[Dict[str, Any]]:
     # The player belongs to one score, so a newly uploaded score has no sung voices yet.
     block["info"] = songs.song_info_response(state.song_info, title=state.title, voices=[])
     return block
+
+
+def _song_work_running(settings: Settings, job_store: JobStore, user_id: str, session_id: str) -> bool:
+    """True while anything runs in the Song: a take, a split, a mix, a Sing All, a PDF conversion or a ZIP."""
+    if job_store.list_active_jobs(user_id=user_id, session_id=session_id):
+        return True
+    if settings.session_store != "firestore":
+        return False
+    from src.backend.pdf_import.api import song_is_converting
+
+    return (bool(active_job_for_song(user_id, session_id))
+            or song_is_converting(settings, user_id, session_id)
+            or song_zip.is_building(session_id, user_id))
 
 
 async def _with_song_status(job_store: JobStore, rows: list[Dict[str, Any]]) -> list[Dict[str, Any]]:

@@ -58,7 +58,7 @@ def _docker(*args: str, data: bytes | None = None, timeout: float = 30) -> bytes
     return done.stdout
 
 
-def _image() -> str:
+def image() -> str:
     return os.getenv("PDF_IMPORT_SANDBOX_IMAGE", IMAGE)
 
 
@@ -75,7 +75,7 @@ class DockerSandbox(Sandbox):
             *("--network", "none", "--user", "1000:1000", "--cap-drop", "ALL"),
             *("--security-opt", "no-new-privileges", "--pids-limit", "256"),
             *("--memory", "4g", "--memory-swap", "4g", "--cpus", "2"),
-            _image(),
+            image(),
             # The container ends by itself, whatever becomes of the backend.
             *("timeout", "--kill-after=10", str(ttl_seconds), "python", RUNNER),
         )
@@ -133,7 +133,7 @@ def check_ready() -> None:
     if os.getenv("APP_ENV") != "dev":
         raise SandboxError("the docker sandbox is for local dev only (APP_ENV=dev)")
     try:
-        _docker("image", "inspect", "--format", "{{.Id}}", _image(), timeout=10)
+        _docker("image", "inspect", "--format", "{{.Id}}", image(), timeout=10)
     except SandboxError as exc:
         raise SandboxError(
             f"{exc}. Start Docker, and build the image with scripts/build_pdf_import_sandbox_local.sh"

@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -21,6 +21,9 @@ from .quote import ImportErrorCode
 
 logger = logging.getLogger(__name__)
 
+FILES_LIFE = timedelta(days=30)  # after the import ended: as long as Cloud Logging keeps logs (Alan, 2026-12-30)
+SONG_FILES = ("result.musicxml", "full_score.json")  # the Song uses these: they stay
+
 
 def now():
     return datetime.now(timezone.utc)
@@ -30,14 +33,24 @@ def is_agent():
     return os.getenv("PDF_IMPORT_REPAIR_MODE", "fake") == "agent"
 
 
+def ended(by):
+    """What a record gets when it ends. `by`: user, replace, expiry, job, cleanup or reader."""
+    stamp = now()
+    return dict(endedAt=stamp.isoformat(), endedBy=by, filesDeleteAt=(stamp + FILES_LIFE).isoformat())
+
+
 def event(record, name, **fields):
     context = dict(
+        importId=record["id"],
+        round=record["round"],
         copyistRev=(record.get("fermata") or {}).get("copyistRev"),
         rateVersion=record.get("rateVersion", os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-29")),
         sandboxImage=os.getenv("PDF_IMPORT_SANDBOX", "docker") if is_agent() else "fake",
         execution=(record.get("repair") or {}).get("execution"),
     )
-    logger.info("pdf_import_%s %s", name, json.dumps(context | fields))
+    logger.info(
+        "pdf_import_%s %s", name, json.dumps(context | fields), extra={"event": f"pdf_import_{name}"}
+    )
 
 
 def _ranges(data, encode):
@@ -160,7 +173,7 @@ class Store:
 
         return persist(self.db.transaction())
 
-    def end_choice(self, record, status):
+    def end_choice(self, record, status, by):
         @firestore.transactional
         def end(tx):
             ref = self.ref(record["id"])
@@ -171,7 +184,7 @@ class Store:
                 raise ImportErrorCode(409, "import_not_choosing")
             song = self.session(current)
             state = read(song, tx)
-            patch = dict(status=status, expiresAt=None, updatedAt=now().isoformat())
+            patch = dict(status=status, expiresAt=None, updatedAt=now().isoformat(), **ended(by))
             tx.update(ref, patch)
             if state.get("activePdfImportId") == current["id"]:
                 tx.update(
@@ -180,11 +193,10 @@ class Store:
                 )
             return current | patch
 
-        ended = end(self.db.transaction())
-        if ended:
-            self.delete_files(ended)
-            event(ended, status)
-            return ended
+        closed = end(self.db.transaction())
+        if closed:
+            event(closed, status, by=by)
+            return closed
         return self.get(record["id"], record["uid"])
 
     def put(self, record, name, data):
@@ -205,12 +217,23 @@ class Store:
             return storage_client.download_bytes(self.bucket, prefix(record) + name)
         return (self.root / record["id"] / name).read_bytes()
 
-    def delete_files(self, record):
+    def delete_files(self, record, keep=()):
         if self.bucket:
             for blob in storage_client.list_blobs(self.bucket, prefix(record)):
-                storage_client.delete_blob(self.bucket, blob.name)
+                if Path(blob.name).name not in keep:
+                    storage_client.delete_blob(self.bucket, blob.name)
+        elif keep:
+            for path in (self.root / record["id"]).glob("*"):
+                if path.name not in keep:
+                    path.unlink()
         else:
             shutil.rmtree(self.root / record["id"], ignore_errors=True)
+
+    def delete_old_files(self, record):
+        self.delete_files(record, keep=SONG_FILES)
+        self.ref(record["id"]).update(
+            {"filesDeleteAt": firestore.DELETE_FIELD, "filesDeletedAt": now().isoformat()}
+        )
 
 
 def prefix(record):

@@ -62,7 +62,7 @@ async fn panic_is_a_json_error() {
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(
         to_bytes(response.into_body(), 1024).await.unwrap(),
-        r#"{"code":"read_crashed"}"#
+        r#"{"code":"read_crashed","detail":"failed read"}"#
     );
 }
 

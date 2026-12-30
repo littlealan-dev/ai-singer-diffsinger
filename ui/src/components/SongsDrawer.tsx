@@ -154,8 +154,8 @@ export default function SongsDrawer({
           <ul className="songs-drawer-list">
             {songs.map((song) => {
               const marks = jobMarks.filter((mark) => mark.songId === song.id);
-              const singingAll = marks.some((mark) => mark.kind === "sing_all" && mark.state === "running");
-              const working = song.status === "working" || singingAll;
+              const jobRunning = marks.some((mark) => mark.state === "running");
+              const working = song.status === "working" || jobRunning;
               const isCurrent = song.id === currentSongId;
               const shareBlocked = shareBlockedReason({
                 share: { available: shareAvailable, enabled: Boolean(song.shared) },
@@ -173,7 +173,7 @@ export default function SongsDrawer({
                             {jobMarkLabel(mark)}
                           </span>
                         ))}
-                        {working && !singingAll ? <span className="songs-drawer-working">Working…</span> : null}
+                        {working && !jobRunning ? <span className="songs-drawer-working">Working…</span> : null}
                         <span>{lastActivityLabel(song.last_active_at, now)}</span>
                         <span>{sungPartsLabel(song.track_count)}</span>
                         {song.shared ? <span className="songs-drawer-shared">Shared</span> : null}

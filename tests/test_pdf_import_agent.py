@@ -375,10 +375,15 @@ def test_shutting_the_backend_down_ends_the_agent(monkeypatch, tmp_path):
     assert box.closed and run.log.closed
 
 
-def test_a_crash_charges_nothing_and_is_explained(scripted):
+def test_a_crash_charges_nothing_and_is_explained(scripted, caplog):
     ended, _, _ = scripted([(run_step(COPY), 0.1), (RuntimeError("429 example"), 0)])
     assert ended["status"] == "failed" and ended["error"] == {"code": "job_failed"}
     assert ended["followUp"]["content"] == "The chat model's words."
+    # The original error is for us only: not for the user, and not for the chat model.
+    kept = scripted.store.get(ended["id"], scripted.user.id)
+    assert kept["error"]["step"] == "ai" and "429 example" in kept["error"]["message"]
+    assert "429 example" in caplog.text and "Traceback" in caplog.text
+    assert "429 example" not in str(scripted.told) + str(ended)
     assert scripted.told[0]["type"] == "pdf_import_failed" and scripted.told[0]["credits_charged"] == 0
     assert balance(scripted) == 500
 
@@ -519,7 +524,51 @@ def test_the_user_sees_the_notes_and_each_new_checked_version(scripted):
     assert done["status"] == "done", done["error"]
     # Afterwards, the versions are only for our own study.
     assert client.get(f"{path}/live-score/2.pdf").status_code == 409
-    assert scripted.store.download(scripted.store.get(done["id"], scripted.user.id), "round_1_check_2.pdf")
+    kept = scripted.store.get(done["id"], scripted.user.id)
+    assert scripted.store.download(kept, "round_1_check_2.pdf")
+    assert b"<step>C" in scripted.store.download(kept, "round_1_check_1.musicxml")
+    assert b"<step>C" not in scripted.store.download(kept, "round_1_check_2.musicxml")
+
+
+def test_every_score_is_kept_and_every_step_is_logged_as_it_happens(scripted, caplog):
+    from src.mcp.logging_utils import JsonFormatter, attach_context_filter
+
+    attach_context_filter(caplog.handler)
+    broken = f"{COPY}; echo broken > broken.musicxml"
+    undrawn = ("engrave_check", {"note": "Checking a broken file.", "score_path": "broken.musicxml"})
+    steps = [run_step(broken), undrawn, submit_step(path="broken.musicxml"), run_step(FIX), CHECK, submit_step()]
+    done, _, _ = scripted([(step, 0.1) for step in steps])
+    assert done["status"] == "done", done["error"]
+    kept = scripted.store.get(done["id"], scripted.user.id)
+
+    def file(name):
+        return scripted.store.download(kept, name)
+
+    # The one that couldn't be drawn has its MusicXML too, and the picture on screen keeps its own number.
+    assert file("round_1_check_1.musicxml") == b"broken\n"
+    with pytest.raises(FileNotFoundError):
+        file("round_1_check_1.pdf")
+    assert kept["repair"]["liveScore"]["version"] == 2
+    assert file("round_1_check_2.pdf") == b"%PDF engraving of " + file("round_1_check_2.musicxml")
+    assert file("round_1_submit_1.musicxml") == b"broken\n"
+    assert file("round_1_submit_2.musicxml") == file("result.musicxml")
+
+    lines = [r for r in caplog.records if getattr(r, "event", "") == "pdf_import_step"]
+    logged = [r.kind for r in lines]
+    assert logged == [json.loads(line)["kind"] for line in file("agent_events_1.json").splitlines()]
+    assert logged.count("model") == 6 and logged[0] == "start" and logged[-1] == "end"
+    assert {r.levelname for r in lines} == {"INFO"}
+    # Every line of the run names the import and the Song, also the ones from the agent's own thread.
+    ours = [r for r in caplog.records if r.getMessage().startswith(("pdf_import_", "gemini_usage"))]
+    in_import = ours[[r.event for r in ours].index("pdf_import_created"):]
+    assert {(r.job_id, r.session_id) for r in in_import} == {(f"pdf-import-{done['id']}-1", done["sessionId"])}
+    entry = json.loads(JsonFormatter().format(lines[0]))
+    assert entry["event"] == "pdf_import_step" and entry["job_id"].startswith(f"pdf-import-{done['id']}")
+    assert sum(getattr(r, "event", "") == "gemini_usage" and r.role == "pdf_import" for r in caplog.records) == 6
+
+    [usage] = kept["usage"]
+    assert usage["round"] == 1 and usage["model_calls"] == 6 and usage["checks"] == 2 and usage["submits"] == 2
+    assert usage["input_tokens"] == usage["tokens"] and kept["repair"]["versions"]["prompt"]
 
 
 def test_a_repair_goes_on_when_its_progress_cannot_be_saved(scripted, monkeypatch):
