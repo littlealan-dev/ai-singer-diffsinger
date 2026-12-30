@@ -7,7 +7,9 @@ Use "Add a score", then "Upload MusicXML…", to load another song. Only MusicXM
 The "Tracks & Stems" panel lists every sung take and every instrument track. Each has Mute, Solo
 and a volume slider, so one part can be made louder or softer than another. Instrument tracks also
 have a sound selector to change the instrument, and the "Instrumental Level" slider sets all
-instruments together. Each sung take has a download button for its own audio.
+instruments together. The song keeps the instruments you choose, and "Download zip" uses them in its
+mixes and its MIDI file. Changing one is free, but the zip has to make its mixes again with the new
+instrument, at the usual credits; the MIDI file costs nothing. Each sung take has a download button for its own audio.
 
 ## reverb
 "Reverb", at the top of the "Tracks & Stems" panel, puts the whole mix in a room: "Studio",
@@ -59,7 +61,7 @@ charged, and next to the zoom buttons above the score. The zip is made from the 
 including parts sung later in the chat: every sung take, a full mix for each of lyrics and solfège
 that was sung, and, when the score has instruments, a part-dominant mix for each part, plus a README
 with the song's info. The button shows the credits for the mixes it has to make; mixes already made
-from the same takes are free. If the tab is in the background when Sing All finishes, the tab plays
+with the same takes, instruments and room are free. If the tab is in the background when Sing All finishes, the tab plays
 a chime and its title is marked.
 
 ## share
@@ -94,7 +96,7 @@ shows its exact credits before it starts.
 |---|---|---|
 | A sung take (lyrics or solfège) | 1 per {vocal_credit_seconds} seconds, rounded up | for each part, every time it's sung. Sing All with "Both" sings two takes per part |
 | Instrumental accompaniment | 1 per {instrumental_credit_minutes} minutes, rounded up | once per uploaded score, however many instrument tracks it has |
-| A mix file in Download zip | {mix_credits_per_file} per file | for each mix the zip has to make; a mix already made with the same takes is free |
+| A mix file in Download zip | {mix_credits_per_file} per file | for each mix the zip has to make; a mix already made with the same takes, instruments and room is free |
 
 Length follows the "With Repeats" setting, and the final charge uses the actual audio length.
 Free: splitting a part into singable lines, "Download mix (real-time)", downloading takes, the

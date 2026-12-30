@@ -1912,6 +1912,13 @@ const SONG_ZIP_POLL_MS = 2000;
 const SONG_ZIP_FAILED = "Couldn't make the zip. Try again.";
 const SONG_ZIP_QUOTE_CHANGED = "The price changed. Click again to download.";
 
+/** The same text for mixes that give the same zip: volume, mute and solo don't change it. */
+const zipSoundKey = ({ reverb, instruments }: Pick<PlayerMixRequest, "reverb" | "instruments">): string =>
+  JSON.stringify([
+    reverbSoundKey(reverb ?? null),
+    ...instruments.map((row) => [row.raw_part_id, row.unassigned ? null : row.gm_program]),
+  ]);
+
 type ZipSource = "score_bar" | "card";
 type ZipScope = { songId: string; generation: number };
 
@@ -1920,7 +1927,7 @@ function useSongZip(
   generation: number,
   vocalSources: string,
   packageStates: string,
-  savedReverbKey: string,
+  savedZipSound: string,
   flushMix: () => Promise<boolean>,
   singAllRunning: boolean,
   workspaceGeneration: { current: number },
@@ -1959,7 +1966,7 @@ function useSongZip(
       } while (polling && canApply());
     })();
     return () => { cancelled = true; };
-  }, [songId, generation, vocalSources, packageStates, savedReverbKey, busy, workspaceGeneration]);
+  }, [songId, generation, vocalSources, packageStates, savedZipSound, busy, workspaceGeneration]);
 
   const download = async (source: ZipSource) => {
     if (!songId || clickRef.current || singAllRunning || !quote?.manifest_hash ||
@@ -1974,7 +1981,7 @@ function useSongZip(
     const confirmation = { manifest_hash: quote.manifest_hash, credits: quote.credits };
 
     try {
-      // The zip has the room as it is now. If that changes the price, the start refuses.
+      // The zip has the room and instruments as they are now. If that changes the price, the start refuses.
       const saved = await flushMix();
       if (!stillOpen()) return;
       if (!saved) {
@@ -2263,8 +2270,8 @@ export default function MainApp() {
     request: null,
     unsaved: null,
   });
-  // The mix the server has, as far as the room can be heard in it: the zip is priced on it.
-  const [savedReverbKey, setSavedReverbKey] = useState("dry");
+  // What the server's mix has that the zip is priced on: the room and each instrument.
+  const [savedZipSound, setSavedZipSound] = useState("");
 
   // Sends the waiting mix now. One request at a time and the latest wins: a
   // mix that is due while another is on its way goes out when that one returns.
@@ -2304,7 +2311,7 @@ export default function MainApp() {
         if (state.songId === pending.songId && state.epoch === pending.epoch) {
           state.saved = pending.signature;
           state.unsaved = null;
-          setSavedReverbKey(reverbSoundKey(pending.body.reverb ?? null));
+          setSavedZipSound(zipSoundKey(pending.body));
           sentEdits.forEach((revision, key) => {
             const edit = edits.get(key);
             if (edit?.revision === revision) edit.pending = false;
@@ -3808,7 +3815,7 @@ export default function MainApp() {
       state.songId = songId;
       state.structure = structure;
       state.saved = mixSignature;
-      setSavedReverbKey(reverbSoundKey(reverb));
+      setSavedZipSound(zipSoundKey(JSON.parse(mixSignature)));
       vocalVolumeEditsRef.current.clear();
       return;
     }
@@ -3862,7 +3869,6 @@ export default function MainApp() {
     mixBaselineEpoch,
     mixSignature,
     multiTrackAudioTracks,
-    reverb,
     sendPendingMix,
     songLoadState,
   ]);
@@ -4715,7 +4721,7 @@ export default function MainApp() {
     job.package?.state === "mixing" || job.package?.state === "zipping");
   const { state: songZipDownloadState, download: downloadSongZip } = useSongZip(
     currentSong?.id ?? null, workspaceGenerationRef.current, vocalSources, songPackageStates,
-    savedReverbKey, flushMix, songSingAllRunning, workspaceGenerationRef, () => openPaywall("sing_all_topup"),
+    savedZipSound, flushMix, songSingAllRunning, workspaceGenerationRef, () => openPaywall("sing_all_topup"),
   );
 
   const handleSingAllRetryStarted = (job: SingAllProgress) => {

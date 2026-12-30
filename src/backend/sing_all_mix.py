@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -179,14 +180,8 @@ def balanced_mix(
     }
 
 
-def render_instruments(
-    midi_path: Path, soundfont_path: Path, sample_rate: int,
-    sounds: list[TrackSound | None],
-) -> np.ndarray:
-    """Render MIDI track events directly through an in-process FluidSynth."""
-    if sample_rate <= 0:
-        raise ValueError("sample_rate must be positive.")
-    midi = mido.MidiFile(str(midi_path))
+def _note_tracks(midi: mido.MidiFile, sounds: list[TrackSound | None]) -> list[int]:
+    """The indexes of the note-bearing tracks, one for each sound, in order."""
     note_tracks = [
         index for index, track in enumerate(midi.tracks)
         if any(message.type == "note_on" and message.velocity for message in track)
@@ -195,6 +190,67 @@ def render_instruments(
         raise ValueError(
             f"Expected {len(note_tracks)} sounds for note-bearing tracks, got {len(sounds)}."
         )
+    return note_tracks
+
+
+def midi_with_sounds(
+    data: bytes, score_sounds: list[TrackSound | None], sounds: list[TrackSound | None],
+) -> bytes:
+    """The MIDI file with the player's instruments in place of the score's.
+
+    Parts with the same instrument share a channel, and a channel has one
+    program. So a changed track moves to a channel that no other part uses.
+    """
+    if sounds == score_sounds:
+        return data
+    midi = mido.MidiFile(file=io.BytesIO(data))
+    changed = {
+        index: sound
+        for index, before, sound in zip(_note_tracks(midi, sounds), score_sounds, sounds)
+        if sound is not None and sound != before
+    }
+
+    def channels_of(index: int) -> list[int]:
+        return [message.channel for message in midi.tracks[index] if hasattr(message, "channel")]
+
+    used = {channel for index in range(len(midi.tracks)) if index not in changed
+            for channel in channels_of(index)}
+    free = [channel for channel in range(16) if channel != 9 and channel not in used]
+    moved: dict[tuple[int, int], int] = {}
+    for index, sound in changed.items():
+        old = channels_of(index)[0]
+        if sound.bank == 128:
+            channel = 9
+        else:
+            # The staves of one part stay together on one channel.
+            key = (old, sound.program)
+            if key not in moved:
+                moved[key] = free.pop(0) if free else old
+            channel = moved[key]
+        track = mido.MidiTrack([mido.Message("program_change", channel=channel, program=sound.program)])
+        waited = 0
+        for message in midi.tracks[index]:
+            waited += message.time
+            if message.type == "program_change":
+                continue
+            fields = {"channel": channel} if hasattr(message, "channel") else {}
+            track.append(message.copy(time=waited, **fields))
+            waited = 0
+        midi.tracks[index] = track
+    output = io.BytesIO()
+    midi.save(file=output)
+    return output.getvalue()
+
+
+def render_instruments(
+    midi_path: Path, soundfont_path: Path, sample_rate: int,
+    sounds: list[TrackSound | None],
+) -> np.ndarray:
+    """Render MIDI track events directly through an in-process FluidSynth."""
+    if sample_rate <= 0:
+        raise ValueError("sample_rate must be positive.")
+    midi = mido.MidiFile(str(midi_path))
+    note_tracks = _note_tracks(midi, sounds)
     if len(note_tracks) > 256:
         raise ValueError("FluidSynth supports at most 256 distinct track sounds.")
     for sound in sounds:

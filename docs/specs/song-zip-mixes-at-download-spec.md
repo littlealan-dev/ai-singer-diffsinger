@@ -61,8 +61,12 @@ takes   = every usable take in those modes      # today: only the recipe Sing Al
 | lyrics and solfège takes | yes | per mode: the full mix + one part-dominant mix per part |
 
 - "Sounding instrument" is today's test: `any(sound is not None for sound in track_sounds(score))`
-  on the current instrumental MIDI. The player's mute and volume of an instrument don't count:
-  mixer-only changes never change the zip (SIG-227).
+  on the current instrumental MIDI, with the player's instruments (below). The player's mute and
+  volume of an instrument don't count: they never change the zip (SIG-227).
+- **Instruments (Alan, 2026-12-30).** Each instrument is the one chosen in the player, else the
+  score's. Changing any one of them quotes the zip again: its mixes are made again at the usual
+  price, and an instrument used before is free. The MIDI file in the zip has the chosen instruments
+  too, at no charge. A part with "Choose an instrument" sounds in the zip once one is chosen.
 - The README's `Modes:` line uses the derived mode.
 - The manifest keeps its `recipe: {mode, mixes}` key, now holding the derived values. A Song's
   existing export no longer matches and is rebuilt on the next click. Mix identity doesn't include
