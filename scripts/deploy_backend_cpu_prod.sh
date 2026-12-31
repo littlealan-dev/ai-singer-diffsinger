@@ -16,6 +16,9 @@ require_green_ci
 # DEPLOY_TRAFFIC=all: deploy and send all traffic to the new revision at once.
 # DRY_RUN=1 prints commands without contacting Google Cloud or deploying.
 #
+# env/prod.private.env, when there is one, is merged last. It is not in git: it holds what a public repository must not
+# show, such as PDF_IMPORT_ALLOWLIST (the accounts that PDF import is limited to).
+#
 # Going from a GPU revision to CPU is done once with
 # convert_backend_to_cpu_prod.sh: a GPU revision's settings stay on the
 # service, and update cannot remove all of them. This script stops if they
@@ -56,11 +59,15 @@ umask 077
 merged_env_dir="$(mktemp -d)"
 merged_env="${merged_env_dir}/api-cpu.env"
 trap 'rm -rf "${merged_env_dir}"' EXIT
-python3 - "${ROOT_DIR}/env/prod.env" "${ROOT_DIR}/env/prod.api-cpu.env" > "${merged_env}" <<'PY'
+python3 - "${ROOT_DIR}/env/prod.env" "${ROOT_DIR}/env/prod.api-cpu.env" "${ROOT_DIR}/env/prod.private.env" \
+  > "${merged_env}" <<'PY'
+import os
 import sys
 
 values = {}
 for path in sys.argv[1:]:
+    if path.endswith("private.env") and not os.path.exists(path):
+        continue
     with open(path, encoding="utf-8") as source:
         for line in source:
             line = line.strip()
@@ -74,6 +81,26 @@ if not invoker:
 if values.get("SYNTHESIS_WORKER_INVOKER_SERVICE_ACCOUNT") != "__PREPROCESS_WORKER_INVOKER_SERVICE_ACCOUNT__":
     raise SystemExit("CPU API overlay must reuse the preprocess invoker")
 values["SYNTHESIS_WORKER_INVOKER_SERVICE_ACCOUNT"] = invoker
+if values.get("PDF_IMPORT_ENABLED", "").lower() in ("1", "true", "yes"):
+    if not values.get("PDF_IMPORT_ALLOWLIST") and os.environ.get("PDF_IMPORT_FOR_EVERYONE") != "1":
+        raise SystemExit(
+            "PDF import is on with no PDF_IMPORT_ALLOWLIST, which opens it to every user. Set the list in "
+            "env/prod.private.env, or run this with PDF_IMPORT_FOR_EVERYONE=1 to open it."
+        )
+    missing = [
+        name
+        for name in (
+            "FERMATA_READER_URL",
+            "PDF_IMPORT_JOB",
+            "PDF_IMPORT_API_URL",
+            "PDF_IMPORT_JOB_SERVICE_ACCOUNT",
+            "PDF_IMPORT_SANDBOX_INSTANCE",
+            "PDF_IMPORT_SANDBOX_TEMPLATE",
+        )
+        if not values.get(name)
+    ]
+    if missing:
+        raise SystemExit(f"PDF import is on, but these are not set: {', '.join(missing)}")
 for key, value in values.items():
     print(f"{key}={value}")
 PY

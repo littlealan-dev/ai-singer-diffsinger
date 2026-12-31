@@ -45,8 +45,8 @@ LINT_RULE_SPECS: Dict[str, LintRuleSpec] = {
         severity="P0",
         domain="STRUCTURAL",
         definition="Timeline sections for a target must fully cover the part span without gaps or overlaps.",
-        fail_condition="A target's sections are out of order, overlap, or leave a gap in contiguous measure coverage.",
-        suggestion="Rewrite the section boundaries so they are contiguous from start to end with no gaps or overlaps.",
+        fail_condition="A target's sections are out of order, overlap, or leave out a bar of the source part.",
+        suggestion="Rewrite the section boundaries so they cover each bar of the source part once, in order.",
         message_template="Target sections must be contiguous with no gaps or overlaps.",
     ),
     "invented_target_voice_part": LintRuleSpec(

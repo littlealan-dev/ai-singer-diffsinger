@@ -334,6 +334,7 @@ def test_open_staff_evidence_includes_late_bars(monkeypatch) -> None:
                               if not note.get("is_rest")))
     late_note["measure_number"] = 6
     score["parts"][0]["notes"].append(late_note)
+    score["parts"][0]["measure_numbers"].append(6)
     seen = []
     def capture_xml(_score, _parts, bars):
         seen.append(bars)

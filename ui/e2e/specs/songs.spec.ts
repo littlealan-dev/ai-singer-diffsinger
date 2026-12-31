@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { signInAsE2EUser } from "../auth";
+import { dropFile, expectUploadBlocked, UPLOAD_BLOCKED } from "../support";
 
 // A Song is a score with its chat, takes and mix, at its own address
 // (/app/song/{id}). These tests cover reopening one, the "New song or
@@ -318,14 +319,7 @@ async function mockBackend(page: Page, { instruments = false } = {}): Promise<Ba
     if (route_.endsWith("/upload")) {
       const body = request.postDataBuffer()?.toString("utf-8") ?? "";
       const name = /filename="([^"]+)"/.exec(body)?.[1] ?? "";
-      const replace = /name="replace"\r\n\r\ntrue/.test(body);
-      if (running(song.id).length) {
-        if (!replace) return json({ code: "work_running", message: "Something is still running." }, 409);
-        // The file is good; stop the work first. A job too late to stop keeps the score.
-        if (stopWork(song).some((job) => job.status === "running")) {
-          return json({ code: "stop_too_late", message: "Too late to stop." }, 409);
-        }
-      }
+      if (running(song.id).length) return json({ code: "work_running", message: "Something is still running." }, 409);
       uploads.push(name);
       const scoreId = `score-${uploads.length}`;
       if (!song.isSong) Object.assign(song, { isSong: true, createdAt: now() });
@@ -787,29 +781,63 @@ test("a reopened Song with two sung parts shows exactly two vocal tracks", async
   await expect(timeline(page)).toHaveText("0:00 / 0:05");
 });
 
-test("Replace waits when the running job is too late to stop", async ({ page }) => {
+test("no score can be added to a Song while a take is sung in it", async ({ page }) => {
   test.setTimeout(120_000);
-  const backend = await openStudio(page, "songs-replace-too-late");
+  const backend = await openStudio(page, "songs-upload-while-busy");
   await startSong(page, "first-tune.xml");
   await startLongTake(page, backend, { jobId: "job-a-3s", part: "Voice", seconds: 3 });
-  backend.setStopResult("too_late");
-
-  await chooseScore(page, "second-tune.xml");
-  await expect(choicePopup(page)).toContainText("the running work is stopped");
-  await choicePopup(page).getByRole("button", { name: /^Replace/ }).click();
-  await expect(page.getByText("The current job is just finishing and can't be stopped.")).toBeVisible();
-  await expect(choicePopup(page)).toHaveCount(0);
-  await expect(songTitle(page)).toHaveText("first-tune");
+  await expectUploadBlocked(page);
   expect(backend.uploads()).toEqual(["first-tune.xml"]);
+  expect(backend.stopRequests()).toBe(0);
 
-  // The file is kept: the choice comes back when the job ends.
+  // Another Song can be worked on meanwhile.
+  const busySong = page.url();
+  await newSong(page);
+  await startSong(page, "second-tune.xml");
+  await page.goto(busySong);
+  await expect(page.getByTestId("stop-work")).toBeVisible();
+  await expectUploadBlocked(page);
+
   backend.finishJob("job-a-3s");
-  await expect(choicePopup(page)).toBeVisible();
-  await expect(choicePopup(page)).toContainText("second-tune.xml");
   await expect(vocalRows(page)).toHaveCount(1);
+  await expect(page.getByTestId("score-upload-input")).toBeEnabled();
+  expect(await dropFile(page, ".score-panel", "third-tune.xml")).toEqual({ offered: true, handled: true });
+  await expect(page.locator(".drop-overlay")).toHaveCount(0);
   await choicePopup(page).getByRole("button", { name: /^Replace/ }).click();
-  await expect(songTitle(page)).toHaveText("second-tune");
+  await expect(songTitle(page)).toHaveText("third-tune");
   await expect(vocalRows(page)).toHaveCount(0);
+});
+
+test("work that starts while the popup is open turns Replace off until it ends", async ({ page }) => {
+  const backend = await openStudio(page, "songs-popup-then-work");
+  await startSong(page, "first-tune.xml");
+  await chooseScore(page, "second-tune.xml");
+  const replace = choicePopup(page).getByRole("button", { name: /^Replace/ });
+  await expect(replace).toBeEnabled();
+  backend.reply({ text: "Hello from the studio.", hold: true });
+  await page.getByTestId("chat-input").fill("hello there");
+  await page.getByTestId("chat-input").press("Enter");
+  await expect(replace).toBeDisabled();
+  await expect(replace).toContainText(UPLOAD_BLOCKED);
+  backend.releaseReply();
+  await expect(replace).toBeEnabled();
+  await replace.click();
+  await expect(songTitle(page)).toHaveText("second-tune");
+});
+
+test("a page that doesn't know about the work: the server's refusal keeps the score", async ({ page }) => {
+  const backend = await openStudio(page, "songs-stale-tab");
+  await startSong(page, "first-tune.xml");
+  await page.route("**/sessions/*/upload", (route) => route.fulfill({
+    status: 409, json: { code: "work_running", message: "Something is still running in this song." },
+  }));
+  await chooseScore(page, "second-tune.xml");
+  await choicePopup(page).getByRole("button", { name: /^Replace/ }).click();
+  await expect(page.getByText("Something is still running in this song.")).toBeVisible();
+  await expect(songTitle(page)).toHaveText("first-tune");
+  await expect(scorePreview(page)).toBeVisible();
+  expect(backend.uploads()).toEqual(["first-tune.xml"]);
+  expect(backend.stopRequests()).toBe(0);
 });
 
 test("Song info opens from the title, saves only what changed, and comes back after a reload", async ({ page }) => {

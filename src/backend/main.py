@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, AsyncIterator, Iterator, Literal, Optional
 import asyncio
 from contextlib import asynccontextmanager
+from functools import partial
 import hmac
 import json
 import time
@@ -46,6 +47,7 @@ from src.backend import song_zip, songs
 from src.backend.audio_mix import MixTrackSource, get_audio_duration_seconds, render_mix_to_wav
 from src.backend.job_store import JobStore, build_progress_payload
 from src.backend.job_dispatch import (
+    PDF_IMPORT_KIND,
     PREPROCESS_JOB_KIND,
     SING_ALL_RECONCILE_KIND,
     SYNTHESIS_JOB_KIND,
@@ -53,10 +55,13 @@ from src.backend.job_dispatch import (
     job_route,
 )
 from src.backend.message_catalog import backend_message
+from src.backend.pdf_import.records import ImportErrorCode, event as pdf_import_event
 from src.backend.premium_routing import PremiumSynthesisRouting
 from src.backend.credits import (
     get_instrumental_charge_state,
     instrumental_charge_scope,
+    start_block,
+    without_expired_packs,
 )
 from src.backend.synthesis_pricing import (
     estimate_synthesis_credits,
@@ -64,7 +69,6 @@ from src.backend.synthesis_pricing import (
     selected_score_duration,
 )
 from src.api.sing_all_estimate import quote_facts
-from src.backend.billing_store import has_active_paid_entitlement
 from src.backend.share_serving import (
     add_share_routes,
     share_opened_without_app_check,
@@ -99,7 +103,7 @@ from src.backend.sing_all_store import (
     active_job_for_song, answer_decision as answer_sing_all_decision_record,
     apply as apply_sing_all_job, count_zip_download, create_job_with_reservations,
     latest_judgment, running_jobs as running_sing_all_jobs,
-    load as load_sing_all_job,
+    load as load_sing_all_job, pdf_import_open,
     read_judgment, read_quote, read_style,
     save_judgment, save_quote, save_style,
 )
@@ -109,6 +113,7 @@ from src.backend.session import (
     FirestoreSessionStore,
     SessionMusicXmlUnavailableError,
     SessionStore,
+    SongBusyError,
     stored_musicxml_local_path,
 )
 from src.backend.firebase_app import (
@@ -993,6 +998,8 @@ def create_app() -> FastAPI:
             if not data.get("parentJobId")
         ]
         player_payload, tracks = build_song_player(request, session_id, user_id, state, player, session_jobs)
+        if state.active_pdf_import_id:
+            song["activePdfImportId"] = state.active_pdf_import_id
         song["info"] = songs.song_info_response(
             state.song_info, title=state.title,
             voices=songs.voice_names(track for track, _ in tracks),
@@ -1166,10 +1173,9 @@ def create_app() -> FastAPI:
             await sessions.get_song_row(session_id, user_id)
         except (KeyError, PermissionError):
             return _song_error(404, "song_not_found", "song.not_found")
-        if (request.app.state.settings.session_store == "firestore"
-                and await asyncio.to_thread(active_job_for_song, user_id, session_id)):
-            return _song_error(409, "work_running", "song.work_running")
-        if await asyncio.to_thread(job_store.list_active_jobs, user_id=user_id, session_id=session_id):
+        if await asyncio.to_thread(
+            _song_work_running, request.app.state.settings, job_store, user_id, session_id
+        ):
             return _song_error(409, "work_running", "song.work_running")
         try:
             await sessions.delete_song(session_id, user_id)
@@ -1204,8 +1210,9 @@ def create_app() -> FastAPI:
     ) -> Dict[str, Any]:
         """Upload a MusicXML file, parse it, and attach to a session.
 
-        With replace="true" (the user chose Replace), running work is stopped
-        once the file has parsed, so a bad file stops nothing.
+        Refused while anything runs in the Song: the user stops the work, or waits for it.
+        With replace="true" (the user chose Replace), the score takes the place of a PDF
+        whose pages are being chosen, once the file has parsed.
         """
         sessions: SessionStore = request.app.state.sessions
         settings: Settings = request.app.state.settings
@@ -1214,14 +1221,16 @@ def create_app() -> FastAPI:
         await _require_active_credits(user_id, user_email)
         state = await _get_session_or_404(sessions, session_id, user_id)
         replace_requested = (replace or "").strip().lower() == "true"
-        work_running = bool(
-            await asyncio.to_thread(job_store.list_active_jobs, user_id=user_id, session_id=session_id)
-        ) or bool(await asyncio.to_thread(active_job_for_song, user_id, session_id))
-        if work_running and not replace_requested:
-            return JSONResponse(
-                status_code=409,
-                content={"code": "work_running", "message": backend_message("upload.work_running")},
-            )
+        active_import = getattr(state, "active_pdf_import_id", None)
+        if (active_import and not replace_requested) or await asyncio.to_thread(
+            _song_work_running, settings, job_store, user_id, session_id
+        ):
+            return _song_error(409, "work_running", "upload.work_running")
+        replaced_import = None
+        if active_import:
+            from src.backend.pdf_import.api import Store, choice_to_replace
+
+            replaced_import = await asyncio.to_thread(choice_to_replace, Store(settings), active_import, user_id)
 
         original_name = Path(file.filename or "").name
         suffix = Path(original_name).suffix.lower()
@@ -1257,181 +1266,204 @@ def create_app() -> FastAPI:
                 )
                 normalize_mxl_ms = (time.monotonic() - normalize_start) * 1000.0
 
-            renumbered = await asyncio.to_thread(
-                _renumber_unnumbered_measures_in_file, temp_canonical_path
+            return await commit_score_file(
+                session_id, user_id, temp_canonical_path, original_name, {},
+                user_upload=True, replaced_import=replaced_import,
+                uploaded_path=temp_upload_path, suffix=suffix, content_type=file.content_type,
+                producer=getattr(request.state, "user_display_name", ""),
+                uploaded_bytes=uploaded_bytes, upload_write_ms=upload_write_ms,
+                normalize_mxl_ms=normalize_mxl_ms,
             )
-            if renumbered:
-                logger.info(
-                    "upload_measures_renumbered session_id=%s suffix=%s measures=%s",
-                    session_id,
-                    suffix,
-                    renumbered,
-                )
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
-            rel_path = str(temp_canonical_path.relative_to(settings.project_root))
-            try:
-                parse_score_start = time.monotonic()
-                score = await asyncio.to_thread(
-                    request.app.state.router.call_tool,
-                    "parse_score",
-                    {"file_path": rel_path, "expand_repeats": False},
-                )
-                parse_score_ms = (time.monotonic() - parse_score_start) * 1000.0
-            except (
-                McpStartupInProgressError,
-                McpShuttingDownError,
-                McpWorkerUnavailableError,
-            ) as exc:
-                raise _backend_starting_http_exception(exc) from exc
-            except McpRequestTimeoutError as exc:
-                parse_score_ms = (time.monotonic() - parse_score_start) * 1000.0
+    async def commit_score_file(
+        session_id, user_id, path, display_name, extra_files, *,
+        user_upload=False, replaced_import=None, replaces=None, save=None,
+        uploaded_path=None, suffix=".xml", content_type="application/vnd.recordare.musicxml+xml",
+        producer="", uploaded_bytes=None, upload_write_ms=0.0, normalize_mxl_ms=0.0,
+    ):
+        """Parse and commit a staged upload or the selected MusicXML from PDF import.
+
+        `save(score_id, change, prepare)` writes the change to the Song itself, together with its own records.
+        `replaced_import`, a PDF whose pages are being chosen, stays as it is until the score's own write ends it.
+        """
+        temp_canonical_path = path
+        temp_upload_path = uploaded_path or path
+        original_name = display_name
+        stored_suffix = _SCORE_UPLOAD_STORED_SUFFIXES[suffix]
+        if uploaded_bytes is None:
+            uploaded_bytes = path.stat().st_size
+        renumbered = await asyncio.to_thread(
+            _renumber_unnumbered_measures_in_file, temp_canonical_path
+        )
+        if renumbered:
+            logger.info(
+                "upload_measures_renumbered session_id=%s suffix=%s measures=%s",
+                session_id,
+                suffix,
+                renumbered,
+            )
+
+        rel_path = str(temp_canonical_path.relative_to(settings.project_root))
+        try:
+            parse_score_start = time.monotonic()
+            score = await asyncio.to_thread(
+                app.state.router.call_tool,
+                "parse_score",
+                {"file_path": rel_path, "expand_repeats": False},
+            )
+            parse_score_ms = (time.monotonic() - parse_score_start) * 1000.0
+        except (
+            McpStartupInProgressError,
+            McpShuttingDownError,
+            McpWorkerUnavailableError,
+        ) as exc:
+            raise _backend_starting_http_exception(exc) from exc
+        except McpRequestTimeoutError as exc:
+            parse_score_ms = (time.monotonic() - parse_score_start) * 1000.0
+            logger.warning(
+                "upload_parse_timeout session_id=%s user_id=%s suffix=%s "
+                "uploaded_bytes=%s parse_score_ms=%.2f timeout_seconds=%.2f retry_skipped=true",
+                session_id,
+                user_id,
+                suffix,
+                uploaded_bytes,
+                parse_score_ms,
+                exc.timeout_seconds,
+            )
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "code": "score_parse_timeout",
+                    "message": (
+                        "This score took too long to parse. Try a simpler "
+                        "MusicXML export or contact support."
+                    ),
+                },
+            ) from exc
+        except McpToolError as exc:
+            if exc.code == "invalid_musicxml":
                 logger.warning(
-                    "upload_parse_timeout session_id=%s user_id=%s suffix=%s "
-                    "uploaded_bytes=%s parse_score_ms=%.2f timeout_seconds=%.2f retry_skipped=true",
+                    "upload_invalid_musicxml session_id=%s user_id=%s suffix=%s "
+                    "uploaded_bytes=%s retry_skipped=true",
                     session_id,
                     user_id,
                     suffix,
                     uploaded_bytes,
-                    parse_score_ms,
-                    exc.timeout_seconds,
                 )
                 raise HTTPException(
-                    status_code=422,
+                    status_code=400,
                     detail={
-                        "code": "score_parse_timeout",
-                        "message": (
-                            "This score took too long to parse. Try a simpler "
-                            "MusicXML export or contact support."
-                        ),
+                        "code": "invalid_musicxml",
+                        "message": str(exc),
                     },
                 ) from exc
-            except McpToolError as exc:
-                if exc.code == "invalid_musicxml":
-                    logger.warning(
-                        "upload_invalid_musicxml session_id=%s user_id=%s suffix=%s "
-                        "uploaded_bytes=%s retry_skipped=true",
-                        session_id,
-                        user_id,
-                        suffix,
-                        uploaded_bytes,
-                    )
-                    raise HTTPException(
-                        status_code=400,
-                        detail={
-                            "code": "invalid_musicxml",
-                            "message": str(exc),
-                        },
-                    ) from exc
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
-            except McpError as exc:
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
-            logger.info(
-                "upload_musicxml_timing session_id=%s suffix=%s upload_write_ms=%.2f "
-                "normalize_mxl_ms=%.2f parse_score_ms=%.2f uploaded_bytes=%s",
-                session_id,
-                suffix,
-                upload_write_ms,
-                normalize_mxl_ms,
-                parse_score_ms,
-                uploaded_bytes,
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        except McpError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        logger.info(
+            "upload_musicxml_timing session_id=%s suffix=%s upload_write_ms=%.2f "
+            "normalize_mxl_ms=%.2f parse_score_ms=%.2f uploaded_bytes=%s",
+            session_id,
+            suffix,
+            upload_write_ms,
+            normalize_mxl_ms,
+            parse_score_ms,
+            uploaded_bytes,
+        )
+        busy = also = None
+        if user_upload:
+            # Work may have started while the file was read. The score's own write asks again.
+            if await asyncio.to_thread(_song_work_running, settings, job_store, user_id, session_id):
+                return _song_error(409, "work_running", "upload.work_running")
+            if settings.session_store == "firestore":
+                busy = partial(_work_running_in, user_id, session_id)
+            if replaced_import:
+                from src.backend.pdf_import.api import Store
+
+                also = partial(Store(settings).replace, replaced_import)
+
+        score_id = uuid.uuid4().hex
+        session_dir = sessions.session_dir(session_id) / "scores" / score_id / "upload"
+        session_dir.mkdir(parents=True, exist_ok=True)
+        target_path = session_dir / f"score{stored_suffix}"
+        temp_upload_path.replace(target_path)
+        canonical_musicxml_path = target_path
+        if suffix == ".mxl":
+            canonical_musicxml_path = session_dir / "score.xml"
+            temp_canonical_path.replace(canonical_musicxml_path)
+
+        files = {
+            "musicxml_path": str(canonical_musicxml_path.relative_to(settings.project_root)),
+            "uploaded_musicxml_path": str(target_path.relative_to(settings.project_root)),
+            "musicxml_name": original_name,
+        }
+        if extra_files:
+            files.update(extra_files)
+        if settings.backend_use_storage:
+            # Persist the uploaded file in object storage when configured.
+            storage_path = _session_input_storage_path(
+                user_id, session_id, target_path.suffix, score_id
             )
-            if work_running:
-                # Replace: the file is good, so stop the work. Anything that
-                # could not be stopped finishes as normal, and the score stays.
-                stop = await _stop_song_work(
-                    request, session_id=session_id, user_id=user_id, state=state
+            content_type = content_type or "application/octet-stream"
+            await asyncio.to_thread(
+                upload_file, settings.storage_bucket, target_path, storage_path, content_type
+            )
+            files["musicxml_storage_path"] = storage_path
+            active_storage_path = storage_path
+            if canonical_musicxml_path != target_path:
+                active_storage_path = _session_active_musicxml_storage_path(
+                    user_id, session_id, canonical_musicxml_path.suffix, score_id
                 )
-                if (any(job["result"] != "stopped" for job in stop["jobs"])
-                        or (stop["singAll"] or {}).get("result") == "too_late"):
-                    logger.info(
-                        "upload_replace_stop_too_late session_id=%s results=%s",
-                        session_id,
-                        [job["result"] for job in stop["jobs"]],
-                    )
-                    return JSONResponse(
-                        status_code=409,
-                        content={
-                            "code": "stop_too_late",
-                            "message": backend_message("upload.stop_too_late"),
-                        },
-                    )
-
-            score_id = uuid.uuid4().hex
-            session_dir = sessions.session_dir(session_id) / "scores" / score_id / "upload"
-            session_dir.mkdir(parents=True, exist_ok=True)
-            target_path = session_dir / f"score{stored_suffix}"
-            temp_upload_path.replace(target_path)
-            canonical_musicxml_path = target_path
-            if suffix == ".mxl":
-                canonical_musicxml_path = session_dir / "score.xml"
-                temp_canonical_path.replace(canonical_musicxml_path)
-
-            files = {
-                "musicxml_path": str(canonical_musicxml_path.relative_to(settings.project_root)),
-                "uploaded_musicxml_path": str(target_path.relative_to(settings.project_root)),
-                "musicxml_name": original_name,
-            }
-            if settings.backend_use_storage:
-                # Persist the uploaded file in object storage when configured.
-                storage_path = _session_input_storage_path(
-                    user_id, session_id, target_path.suffix, score_id
-                )
-                content_type = file.content_type or "application/octet-stream"
                 await asyncio.to_thread(
-                    upload_file, settings.storage_bucket, target_path, storage_path, content_type
+                    upload_file,
+                    settings.storage_bucket,
+                    canonical_musicxml_path,
+                    active_storage_path,
+                    "application/vnd.recordare.musicxml+xml",
                 )
-                files["musicxml_storage_path"] = storage_path
-                active_storage_path = storage_path
-                if canonical_musicxml_path != target_path:
-                    active_storage_path = _session_active_musicxml_storage_path(
-                        user_id, session_id, canonical_musicxml_path.suffix, score_id
-                    )
-                    await asyncio.to_thread(
-                        upload_file,
-                        settings.storage_bucket,
-                        canonical_musicxml_path,
-                        active_storage_path,
-                        "application/vnd.recordare.musicxml+xml",
-                    )
-                files["active_musicxml_storage_path"] = active_storage_path
-                # Keep this instance's copy where restoring the active score looks
-                # first, so it needs no download here.
-                stored_copy = stored_musicxml_local_path(
-                    sessions.session_dir(session_id), active_storage_path
-                )
-                if stored_copy != canonical_musicxml_path.resolve():
-                    stored_copy.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(canonical_musicxml_path, stored_copy)
-            if isinstance(score, dict):
-                score = dict(score)
-                score["source_musicxml_path"] = str(canonical_musicxml_path)
-                expanded_score = score.get("expanded_score")
-                if isinstance(expanded_score, dict):
-                    expanded_score["source_musicxml_path"] = str(canonical_musicxml_path)
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-
+            files["active_musicxml_storage_path"] = active_storage_path
+            # Keep this instance's copy where restoring the active score looks
+            # first, so it needs no download here.
+            stored_copy = stored_musicxml_local_path(
+                sessions.session_dir(session_id), active_storage_path
+            )
+            if stored_copy != canonical_musicxml_path.resolve():
+                stored_copy.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(canonical_musicxml_path, stored_copy)
+        if isinstance(score, dict):
+            score = dict(score)
+            score["source_musicxml_path"] = str(canonical_musicxml_path)
+            expanded_score = score.get("expanded_score")
+            if isinstance(expanded_score, dict):
+                expanded_score["source_musicxml_path"] = str(canonical_musicxml_path)
         score_summary = score.get("score_summary") if isinstance(score, dict) else None
         if isinstance(score, dict):
             score = dict(score)
             score.pop("score_summary", None)
         score_info = await asyncio.to_thread(score_info_from_musicxml, canonical_musicxml_path)
+        fields = dict(
+            score_id=score_id, score=score, summary=score_summary, files=files, file_name=original_name,
+            score_info=score_info, producer=producer, replaces=replaces,
+        )
         try:
-            version = await sessions.commit_uploaded_score(
-                session_id, score_id=score_id, score=score, summary=score_summary, files=files,
-                file_name=original_name, score_info=score_info,
-                producer=getattr(request.state, "user_display_name", ""),
-            )
+            if save:
+                change = await sessions.stage_uploaded_score(session_id, **fields)
+                await save(score_id, change, partial(sessions.prepare_change, session_id, change))
+                version = 1
+            else:
+                version = await sessions.commit_uploaded_score(session_id, busy=busy, also=also, **fields)
+        except (SongBusyError, ImportErrorCode):
+            return _song_error(409, "work_running", "upload.work_running")
         except InvalidArgument as exc:
             # Firestore rejected the parsed score. Its error does not say which
             # field, and retrying the same file fails the same way.
             logger.exception(
-                "upload_commit_rejected session_id=%s user_id=%s score_id=%s "
-                "musicxml_name=%s",
+                "upload_commit_rejected session_id=%s user_id=%s score_id=%s",
                 session_id,
                 user_id,
                 score_id,
-                original_name,
             )
             raise HTTPException(
                 status_code=422,
@@ -1443,9 +1475,13 @@ def create_app() -> FastAPI:
                     ),
                 },
             ) from exc
+        if replaced_import:
+            pdf_import_event(replaced_import, "cancelled", by="replace")
         # The Song's thumbnail, for its share link preview and My songs row. Made here rather
         # than in the background, as Cloud Run slows the CPU once the response is sent.
         await _render_and_store_thumbnail(sessions, settings, session_id, version, canonical_musicxml_path)
+        if save:
+            return None
         return {
             "session_id": session_id,
             "score_id": score_id,
@@ -1545,10 +1581,9 @@ def create_app() -> FastAPI:
         if payload.total != quote["total"]:
             raise HTTPException(status_code=409, detail={"code": "quote_changed", "quote": quote})
         db = get_firestore_client()
+        # No plan check: the user already started this Sing All, so its failed takes need only credits.
         user_record = await asyncio.to_thread(
             lambda: db.collection("users").document(user_id).get().to_dict() or {})
-        if not has_active_paid_entitlement(user_record.get("billing")):
-            raise HTTPException(status_code=409, detail={"code": "free_plan"})
         job = sing_all_retry_job(original, job_id=new_job_id, items=items,
                                  notify_email=user_email.strip() or None)
         scope = instrumental_charge_scope(user_id, original["sessionId"], original["scoreId"])
@@ -1558,7 +1593,8 @@ def create_app() -> FastAPI:
             else None)
         if result.status != "reserved":
             code = (result.reason if result.status == "refused" else
-                    "not_enough_credits" if result.status == "insufficient_balance" else result.status)
+                    (start_block(user_record, payload.total) or "not_enough_credits")
+                    if result.status == "insufficient_balance" else result.status)
             detail: Dict[str, Any] = {"code": code}
             if code == "sing_all_already_running":
                 active_job = await asyncio.to_thread(_running_sing_all_job, user_id, user_record)
@@ -1619,6 +1655,7 @@ def create_app() -> FastAPI:
         if active_job:
             return {"blocked": "already_running", "activeJobId": active_job["jobId"],
                     "activeSongId": active_job["sessionId"]}
+        user_record = await asyncio.to_thread(without_expired_packs, user_id, user_record)
 
         orchestrator: Orchestrator = request.app.state.orchestrator
         voicebanks = await orchestrator._get_voicebank_details()
@@ -1736,10 +1773,10 @@ def create_app() -> FastAPI:
                             instrumental_charge_required=charge_required)
         total = sum(int(item["creditsReserved"]) for item in items)
         balance = available_balance_from_user(user_record)
-        blocked = ("free_plan" if not has_active_paid_entitlement(user_record.get("billing"))
+        credit_block = start_block(user_record, total)
+        blocked = (credit_block if credit_block == "free_plan"
                    else "nothing_to_sing" if not any(row["include"] for row in rows)
-                   else "not_enough_credits" if total > balance
-                   else "style_unavailable" if style_blocked else None)
+                   else credit_block or ("style_unavailable" if style_blocked else None))
         notes = quote_notes(facts, judgment, summary,
                             repeats_available=repeats_available)
         normalized_choices = {
@@ -1842,7 +1879,8 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail={"code": "nothing_to_sing"})
         user_record = await asyncio.to_thread(
             lambda: db.collection("users").document(user_id).get().to_dict() or {})
-        if not has_active_paid_entitlement(user_record.get("billing")):
+        user_record = await asyncio.to_thread(without_expired_packs, user_id, user_record)
+        if start_block(user_record, total) == "free_plan":
             raise HTTPException(status_code=409, detail={"code": "free_plan"})
         if style.get("note") and not style.get("controls"):
             raise HTTPException(status_code=409, detail={"code": "style_unavailable"})
@@ -2103,6 +2141,9 @@ def create_app() -> FastAPI:
         if (request.app.state.settings.session_store == "firestore"
                 and await asyncio.to_thread(active_job_for_song, user_id, session_id)):
             raise HTTPException(status_code=409, detail={"code": "sing_all_already_running"})
+        if (request.app.state.settings.session_store == "firestore"
+                and await asyncio.to_thread(pdf_import_open, session_id)):
+            raise HTTPException(status_code=409, detail={"code": "pdf_import_open"})
         try:
             result = await orchestrator.update_solfege_settings(
                 session_id,
@@ -2795,6 +2836,10 @@ def create_app() -> FastAPI:
             midi_signature=midi_signature, restore_midi=restore_midi,
         )
 
+    from src.backend.pdf_import.api import register
+    register(app, _get_user_context_or_401, _require_active_credits, _get_session_or_404,
+             _song_work_running, commit_score_file, app.state.orchestrator.explain_pdf_import,
+             lambda request: _require_worker_caller(request, job_route(settings, PDF_IMPORT_KIND)))
     return app
 
 
@@ -3377,6 +3422,28 @@ def _upload_song_block(state: Any) -> Optional[Dict[str, Any]]:
     return block
 
 
+def _song_work_running(settings: Settings, job_store: JobStore, user_id: str, session_id: str) -> bool:
+    """True while anything runs in the Song: a take, a split, a mix, a Sing All, a PDF conversion or a ZIP."""
+    if job_store.list_active_jobs(user_id=user_id, session_id=session_id):
+        return True
+    if settings.session_store != "firestore":
+        return False
+    from src.backend.pdf_import.api import song_is_converting
+
+    return (bool(active_job_for_song(user_id, session_id))
+            or song_is_converting(settings, user_id, session_id)
+            or song_zip.is_building(session_id, user_id))
+
+
+def _work_running_in(user_id: str, session_id: str, transaction: Any) -> bool:
+    """The jobs and Sing All part of `_song_work_running`, read inside a transaction."""
+    from src.backend.pdf_import.store import busy
+
+    db = get_firestore_client()
+    user = db.collection("users").document(user_id).get(transaction=transaction).to_dict() or {}
+    return busy(db, transaction, {"sessionId": session_id}, user)
+
+
 async def _with_song_status(job_store: JobStore, rows: list[Dict[str, Any]]) -> list[Dict[str, Any]]:
     """Add each row's status from its current job, in one batched read. For display only."""
     jobs = await asyncio.to_thread(
@@ -3675,7 +3742,8 @@ def _should_require_app_check(request: Request) -> bool:
     if path in {"/auth/turnstile/verify", "/billing/webhook", "/healthz", "/readyz"}:
         return False
     if path.startswith(("/internal/preprocess-jobs/", "/internal/synthesis-jobs/",
-                        "/internal/sing-all/reconcile", "/internal/sing-all/sweep")):
+                        "/internal/sing-all/reconcile", "/internal/sing-all/sweep",
+                        "/internal/pdf-imports/")):
         return False
     if share_opened_without_app_check(request):
         return False

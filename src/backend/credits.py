@@ -11,10 +11,12 @@ import logging
 import math
 import uuid
 
+from google.api_core.exceptions import InvalidArgument
 from google.cloud import firestore
 from src.backend.firebase_app import get_firestore_client
 from src.backend.config import Settings
 from src.backend.billing_migration import FREE_TIER_MONTHLY_ALLOWANCE, ensure_billing_state_for_login
+from src.backend.billing_store import has_active_paid_entitlement
 from src.backend.billing_topup import (
     TopupPack,
     consume_reserved_topup_credits_in_transaction,
@@ -22,6 +24,7 @@ from src.backend.billing_topup import (
     release_reserved_topup_credits_in_transaction,
     reserve_topup_credits_in_transaction,
     refresh_topup_pack_state_in_transaction,
+    remove_expired_packs,
     topup_aggregate_fields,
 )
 from src.backend.message_catalog import backend_message
@@ -100,13 +103,17 @@ class UserCredits:
     last_grant_invoice_id: Optional[str] = None
 
     @property
-    def available_balance(self) -> int:
-        topup_available = (
+    def pack_credits(self) -> int:
+        """Credit Pack credits free to use: what a running job holds is not counted."""
+        return (
             self.topup_total_available
             if self.topup_total_available or self.topup_total_reserved
             else max(0, self.topup_total_remaining - self.topup_total_reserved)
         )
-        return self.balance - self.reserved + topup_available
+
+    @property
+    def available_balance(self) -> int:
+        return self.balance - self.reserved + self.pack_credits
 
     @property
     def is_expired(self) -> bool:
@@ -420,6 +427,31 @@ def get_credits_by_user_id(uid: str) -> Optional[UserCredits]:
         return None
     data = snapshot.to_dict() or {}
     return _user_credits_from_data(data)
+
+
+def start_block(user: Mapping[str, Any], cost: int) -> Literal["free_plan", "not_enough_credits"] | None:
+    """Why this account can't start a Sing All or a PDF import: one rule for both.
+
+    They are for customers: an active paid plan, or Credit Pack credits free to use. "free_plan"
+    is an account with neither ("Upgrade to ..."); a customer who is short of credits gets "Top up".
+    """
+    account = _user_credits_from_data(dict(user))
+    if not has_active_paid_entitlement(user.get("billing")) and account.pack_credits <= 0:
+        return "free_plan"
+    return "not_enough_credits" if cost > account.available_balance else None
+
+
+def without_expired_packs(uid: str, user: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The user's record, with the credits of packs past their expiry date taken out."""
+    expires_at = (user.get("topupCredits") or {}).get("earliestExpiresAt")
+    if expires_at is None or expires_at > datetime.now(timezone.utc):
+        return user
+    remove_expired_packs(uid)
+    return get_user_record(uid)
+
+
+def get_user_record(uid: str) -> Dict[str, Any]:
+    return get_firestore_client().collection("users").document(uid).get().to_dict() or {}
 
 
 def get_or_create_credits(uid: str, email: str) -> UserCredits:
@@ -1519,12 +1551,14 @@ def _settle_reservation_credits(
     transaction = db.transaction()
     try:
         return _transactional_settle(transaction)
-    except Exception:
+    except Exception as exc:
         logger.exception("Error settling credits for user %s, job %s", uid, job_id)
         return SettleCreditsResult(
             status="infra_error",
             actual_credits=actual_credits,
             overdrafted=False,
+            # The guard's own data can never be written: trying again won't help.
+            reason="invalid_data" if isinstance(exc, InvalidArgument) else None,
         )
 
 

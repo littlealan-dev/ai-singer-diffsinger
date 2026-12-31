@@ -170,30 +170,25 @@ test("A real take: player record, reload, mix, leaving mid-take, Replace during 
   await expect(page.getByTestId("synthesis-audio")).toHaveCount(2, { timeout: 30_000 });
   await expect(page.getByTestId("stop-work")).toHaveCount(0);
 
-  // 4. Replace while a take sings: stopped and replaced, or too late and kept.
+  // 4. While a take sings no score can be added; once it has stopped or ended, Replace works.
   await send(page, "[e2e:confirm] Start the quoted synthesis.");
   await expect(page.getByTestId("stop-work")).toBeVisible({ timeout: 60_000 });
-  // The input is disabled until the reply (the take's "accepted") arrives.
-  await expect(page.getByTestId("score-upload-input")).toBeEnabled({ timeout: 60_000 });
+  await expect(page.getByTestId("score-upload-input")).toBeDisabled();
+  await expect.poll(async () => {
+    const job = (await state(page, request, songId)).job;
+    return job?.id !== away.job?.id && job?.status === "running";
+  }, { timeout: 60_000 }).toBe(true);
+  await page.getByTestId("stop-work").click();
+  await expect(page.getByTestId("score-upload-input")).toBeEnabled({ timeout: 120_000 });
   await chooseScore(page, "Spring Canon.xml");
-  await expect(choicePopup(page)).toBeVisible({ timeout: 30_000 });
-  const working = (await choicePopup(page).textContent())?.includes("the running work is stopped");
   await choicePopup(page).getByRole("button", { name: /^Replace/ }).click();
-  const tooLate = page.getByText("The current job is just finishing and can't be stopped.");
-  await expect(songTitle(page).filter({ hasText: "Spring Canon" }).or(tooLate)).toBeVisible({ timeout: 120_000 });
-  if (await tooLate.isVisible()) {
-    await expect(songTitle(page)).toHaveText("Morning Hymn");
-  } else {
-    await expect(vocalRows(page)).toHaveCount(0);
-    // Live, the take's bubble says "Stopped."; the refund line is in the saved chat.
-    if (working) await expect(chat(page)).toContainText("Stopped.");
-    const after = await state(page, request, songId);
-    expect(after.player?.vocals ?? []).toEqual([]);
-    expect(after.player?.scoreId).toBe(after.score_id);
-    await page.reload();
-    await expect(songTitle(page)).toHaveText("Spring Canon");
-    await expect(vocalRows(page)).toHaveCount(0);
-    if (working) await expect(chat(page)).toContainText("Stopped the take");
-    await expect(page.getByTestId("stop-work")).toHaveCount(0);
-  }
+  await expect(songTitle(page)).toHaveText("Spring Canon", { timeout: 120_000 });
+  await expect(vocalRows(page)).toHaveCount(0);
+  const after = await state(page, request, songId);
+  expect(after.player?.vocals ?? []).toEqual([]);
+  expect(after.player?.scoreId).toBe(after.score_id);
+  await page.reload();
+  await expect(songTitle(page)).toHaveText("Spring Canon");
+  await expect(vocalRows(page)).toHaveCount(0);
+  await expect(page.getByTestId("stop-work")).toHaveCount(0);
 });

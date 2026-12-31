@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import math
+import os
 from typing import Any, Mapping, Optional
 
 
@@ -13,6 +14,15 @@ INSTRUMENTAL_CREDIT_DURATION_SECONDS = 120
 MIX_CREDITS_PER_FILE = 1
 CREDIT_DURATION_PRECISION_SECONDS = 0.001
 SYNTHESIS_PRICING_VERSION = 1
+
+
+def pdf_import_rule() -> dict[str, int]:
+    """What converting a PDF costs. The quote and the in-app help both read it here."""
+    return {
+        "baseCredits": int(os.getenv("PDF_IMPORT_BASE_CREDITS", "20")),
+        "barsPerCredit": int(os.getenv("PDF_IMPORT_BARS_PER_CREDIT", "20")),
+        "circledBarsPerCredit": int(os.getenv("PDF_IMPORT_CIRCLED_BARS_PER_CREDIT", "1")),
+    }
 
 
 def _normalized_positive_duration(duration_seconds: float) -> float:

@@ -56,8 +56,14 @@ def _safe_name(value: Any, *, fallback: str = "Song") -> str:
     return name.strip(" .")[:80].strip(" .") or fallback
 
 
-def track_sounds(score_summary: dict) -> list[TrackSound | None]:
-    """Use the first browser-default instrument row for each part key."""
+def track_sounds(score_summary: dict, instruments: list[dict] | None = None) -> list[TrackSound | None]:
+    """Each MIDI track's sound: the player's saved instrument for its part, else the score's.
+
+    ``instruments`` are the player's saved rows. As in the player, a part's staves share the
+    first staff's row, and a part with no sound of its own is silent until one is chosen.
+    """
+    chosen = {row["rawPartId"]: int(row["gmProgram"]) for row in instruments or []
+              if row.get("rawPartId") and row.get("gmProgram") is not None and not row.get("unassigned")}
     performance = score_summary.get("performance_midi") or {}
     first: dict[str, TrackSound | None] = {}
     sounds: list[TrackSound | None] = []
@@ -66,15 +72,18 @@ def track_sounds(score_summary: dict) -> list[TrackSound | None]:
             continue
         key = str(part.get("raw_part_id") or part.get("part_index"))
         if key not in first:
+            program = chosen.get(part.get("raw_part_id"))
             if part.get("program_source") == "user_assignable":
-                first[key] = None
+                first[key] = None if program is None else TrackSound(
+                    bank=128 if part.get("percussion") else 0, program=program)
             else:
                 preset = part.get("playback_preset") or {}
                 first[key] = TrackSound(
                     bank=int(preset.get("bank") if preset.get("bank") is not None
                              else part.get("soundfont_bank") if part.get("soundfont_bank") is not None
                              else 128 if part.get("percussion") else 0),
-                    program=int(preset.get("program") if preset.get("program") is not None
+                    program=int(program if program is not None
+                                else preset.get("program") if preset.get("program") is not None
                                 else part.get("midi_program") if part.get("midi_program") is not None
                                 else 0),
                 )

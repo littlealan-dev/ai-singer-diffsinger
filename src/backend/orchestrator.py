@@ -63,7 +63,7 @@ from src.backend.firebase_app import get_firestore_client
 from src.backend.app_help import APP_HELP
 from src.backend.reverb import ReverbChange, ReverbSpace
 from src.backend.sing_all import open_sing_all_result
-from src.backend.sing_all_store import active_job_for_song, child_allowed
+from src.backend.sing_all_store import active_job_for_song, child_allowed, pdf_import_open
 from src.backend.sing_all_prompts import quote_prompt, style_prompt
 from src.backend.preprocess_dispatch import PreprocessDispatcher, PreprocessDispatchError
 from src.backend.job_dispatch import (
@@ -173,6 +173,29 @@ MESSAGE_ONLY_FOLLOWUP_INSTRUCTIONS = (
     "Render only a concise user-facing message. No tools will be executed from "
     "this response, so return tool_calls as [] and do not claim that you are "
     "starting or completing further work."
+)
+PDF_IMPORT_ENDED_INSTRUCTIONS = (
+    "The user uploaded a PDF score, and SightSinger was converting it into a score it can "
+    "sing. That conversion has just ended; the payload says how. Tell the user in a short message, in "
+    "the language of the conversation, using only what the payload says. No tools will be executed "
+    "from this response, so return tool_calls as [] and do not claim that you are starting or "
+    "completing further work.\n"
+    "- pdf_import_result: the score is ready in the song. In this order:\n"
+    "  1. Sum up what was fixed, from changes.\n"
+    "  2. Say the doubts, if any: the places the conversion is still unsure of, for the user to compare "
+    "with their PDF. For each, the bar, the part and what to look at.\n"
+    "  3. Ask whether to Sing All, or which part to sing first, and which verse when the score "
+    "summary lists several.\n"
+    "  Call the parts by their names in parts.\n"
+    "- pdf_import_round_ended: the conversion stopped before the score was finished. Say what it ran out "
+    "of (budget, time; gave_up means it stopped by itself). If fixed_something, say what was fixed "
+    "and what is still to do, that credits_charged credits were charged, that the score was not added "
+    "to the song, and that the unfinished MusicXML can be downloaded from the card. Otherwise say "
+    "that nothing was fixed and nothing was charged. When can_carry_on is false, do not say that the "
+    "conversion can be continued.\n"
+    "- pdf_import_failed: something went wrong on our side. Say that nothing was charged and suggest "
+    "adding the PDF again, or a MusicXML file if they have one.\n"
+    "Write plainly for a musician: name bars and parts, not files, tools, checks or internal terms."
 )
 QUOTE_PRESENTATION_REJECTION_DETAIL = (
     "Your quote_presentation did not match the quote payload, so nothing was shown "
@@ -695,7 +718,7 @@ class Orchestrator:
                     await self._append_chat_reply(session_id, response_message)
                     return {"type": "chat_text", "message": response_message}
                 if (self._should_start_preprocess_workflow(llm_response.tool_calls)
-                        and await self._sing_all_preprocess_handoff_refusal(user_id, session_id) is None):
+                        and await self._preprocess_handoff_refusal(user_id, session_id) is None):
                     explicit_verse_number = self._normalize_verse_number(
                         (snapshot.get("files") or {}).get(EXPLICIT_VERSE_METADATA_KEY)
                         if isinstance(snapshot.get("files"), dict)
@@ -3903,7 +3926,7 @@ class Orchestrator:
                     raise RuntimeError(
                         "Preprocess workflow handoff cannot start from inside a preprocess job."
                     )
-                refusal = await self._sing_all_preprocess_handoff_refusal(user_id, session_id)
+                refusal = await self._preprocess_handoff_refusal(user_id, session_id)
                 if refusal is not None:
                     pending_calls = list(followup_response.tool_calls)
                     pending_thought_summary = followup_response.thought_summary or ""
@@ -5877,24 +5900,24 @@ class Orchestrator:
         """Return True when default role requested a preprocess-model handoff."""
         return any(call.name == TOOL_START_PREPROCESS_WORKFLOW for call in tool_calls)
 
-    async def _sing_all_blocks_song(self, user_id: str, session_id: str) -> bool:
-        """A Sing All running in this Song blocks edits, except its own split children."""
+    async def _song_block_reason(self, user_id: str, session_id: str) -> Optional[str]:
+        """Why this Song takes no edits now: a Sing All (its own split children pass) or an open PDF import."""
         job = await asyncio.to_thread(active_job_for_song, user_id, session_id)
         if not job:
-            return False
+            return "pdf_import_open" if await asyncio.to_thread(pdf_import_open, session_id) else None
         context = _preprocess_job_context.get()
-        return not (context is not None and any(
-            item.get("childJobId") == context[0] for item in job.get("items") or []))
+        own_child = context is not None and any(
+            item.get("childJobId") == context[0] for item in job.get("items") or [])
+        return None if own_child else "sing_all_already_running"
 
-    async def _sing_all_preprocess_handoff_refusal(
+    async def _preprocess_handoff_refusal(
         self, user_id: str, session_id: str,
     ) -> Optional[Dict[str, str]]:
         """Guard workflow handoffs before they bypass the generic tool executor."""
         if self._settings.session_store != "firestore":
             return None
-        if await self._sing_all_blocks_song(user_id, session_id):
-            return {"status": "action_required", "reason": "sing_all_already_running"}
-        return None
+        reason = await self._song_block_reason(user_id, session_id)
+        return {"status": "action_required", "reason": reason} if reason else None
 
     def _build_preprocess_workflow_planning_context(
         self,
@@ -6722,6 +6745,31 @@ class Orchestrator:
         if response is None:
             return "", None
         return self._format_followup_message_text(response.final_message), None
+
+    async def explain_pdf_import(
+        self, session_id: str, user_id: str, payload: Dict[str, Any], change: Any = None
+    ) -> Optional[str]:
+        """The chat model's message about how a PDF repair ended, or None when it gave none.
+
+        `change` is the one that will put the finished score into the Song.
+        """
+        view = (change,) if change else ()
+        snapshot = await self._sessions.get_snapshot(session_id, user_id, *view)
+        score = (snapshot.get("current_score") or {}).get("score")
+        if payload.get("type") != "pdf_import_result":
+            # Until a repair finishes, a score the song still holds is the one being replaced.
+            snapshot = {**snapshot, "current_score": None, "score_summary": None, "last_preprocess_plan": None}
+            score = None
+        response, error = await self._decide_message_only_followup_with_llm(
+            snapshot,
+            json.dumps(payload, sort_keys=True, ensure_ascii=False),
+            score,
+            user_id=user_id,
+            instructions=PDF_IMPORT_ENDED_INSTRUCTIONS,
+        )
+        if error or response is None or not response.final_message:
+            return None
+        return self._format_followup_message_text(response.final_message)
 
     async def _render_repair_start_message(
         self,
@@ -9003,7 +9051,7 @@ class Orchestrator:
                 summarize_payload(call.arguments),
             )
             if call.name == TOOL_START_PREPROCESS_WORKFLOW:
-                refusal = await self._sing_all_preprocess_handoff_refusal(user_id, session_id)
+                refusal = await self._preprocess_handoff_refusal(user_id, session_id)
                 if refusal is not None:
                     return ToolExecutionResult(
                         score=current_score,
@@ -9055,9 +9103,9 @@ class Orchestrator:
                 TOOL_REPARSE, TOOL_PREPROCESS_VOICE_PARTS, TOOL_PREPARE_SYNTHESIS_QUOTE,
                 TOOL_SYNTHESIZE, TOOL_ADD_SOLFEGE_VERSE, TOOL_MODIFY_SOLFEGE_SETTINGS,
                 TOOL_REPLACE_BIRTHDAY_NAME,
-            } and self._settings.session_store == "firestore" and await self._sing_all_blocks_song(
-                user_id, session_id):
-                refusal = {"status": "action_required", "reason": "sing_all_already_running"}
+            } and self._settings.session_store == "firestore" and (
+                reason := await self._song_block_reason(user_id, session_id)):
+                refusal = {"status": "action_required", "reason": reason}
                 return ToolExecutionResult(
                     score=current_score,
                     audio_response={"type": "chat_text", "message": ""},

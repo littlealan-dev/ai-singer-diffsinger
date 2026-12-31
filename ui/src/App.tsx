@@ -5,8 +5,7 @@ import { ProtectedRoute } from "./components/ProtectedRoute";
 import { MaintenanceGate } from "./components/MaintenanceGate";
 import { BackendReadinessGate } from "./components/BackendReadinessGate";
 import WaitlistConfirmed from "./WaitlistConfirmed";
-import LegalTerms from "./LegalTerms";
-import LegalPrivacy from "./LegalPrivacy";
+import MarketingRedirect from "./MarketingRedirect";
 import CookieBanner from "./components/CookieBanner";
 import MaintenancePage from "./MaintenancePage";
 import SharePage from "./share/SharePage";
@@ -53,8 +52,9 @@ export default function App() {
         <Route path="/s/:token" element={<SharePage />} />
         <Route path="/maintenance" element={<MaintenancePage />} />
         <Route path="/waitlist/confirmed" element={<WaitlistConfirmed />} />
-        <Route path="/legal/terms" element={<LegalTerms />} />
-        <Route path="/legal/privacy" element={<LegalPrivacy />} />
+        {/* The legal pages' old addresses: the marketing site has the only copy. */}
+        <Route path="/legal/terms" element={<MarketingRedirect path="/terms" />} />
+        <Route path="/legal/privacy" element={<MarketingRedirect path="/privacy" />} />
       </Routes>
     </BrowserRouter>
   );

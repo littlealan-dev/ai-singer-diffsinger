@@ -31,7 +31,9 @@ from src.backend.instrumental_midi_files import (
 from src.backend.reverb import DRY, ReverbSetting, from_stored, of_player
 from src.backend.reverb_audio import ROOM_UNAVAILABLE, RoomUnavailableError, require_room
 from src.backend.sing_all import ACTIVE_JOB_STATUSES
-from src.backend.sing_all_mix import PlannedMix, Stem, TakeRef, TrackSound, plan_mixes
+from src.backend.sing_all_mix import (
+    PlannedMix, Stem, TakeRef, TrackSound, midi_with_sounds, plan_mixes,
+)
 from src.backend.synthesis_pricing import MIX_CREDITS_PER_FILE
 
 _STALE_AFTER = timedelta(minutes=10)
@@ -53,6 +55,7 @@ class Build:
     readme: bytes
     takes: dict[str, package.PackageTake]
     midi: bytes | None
+    score_sounds: list[TrackSound | None]
     sounds: list[TrackSound | None]
     mixes: list[Mix]
     recipe_job: dict
@@ -135,14 +138,13 @@ def _take_for_zip(track: dict, job: dict, parent_meta: package.PackageTake | Non
         str(verse) if verse is not None else "")
 
 
-async def _current_midi(state, repeats: bool, orchestrator) -> tuple[bytes | None, list[TrackSound | None]]:
-    score = state.score_summary or {}
-    if not package._has_instrument_parts(score):
-        return None, []
+async def _current_midi(state, repeats: bool, orchestrator) -> bytes | None:
+    if not package._has_instrument_parts(state.score_summary or {}):
+        return None
     kind = "expanded" if repeats else "written"
     local_key = package._midi_key(repeats)
     if not state.files.get(local_key):
-        return None, []
+        return None
     settings = orchestrator._settings
     if settings.backend_use_storage:
         path = state.files.get(INSTRUMENTAL_MIDI_STORAGE_PATH_KEYS[kind])
@@ -151,8 +153,7 @@ async def _current_midi(state, repeats: bool, orchestrator) -> tuple[bytes | Non
     job = {"uid": state.user_id, "sessionId": state.id, "choices": {"repeats": repeats}}
     with tempfile.TemporaryDirectory(prefix="song-zip-midi-") as scratch:
         path = await package._midi(job, {"files": state.files}, orchestrator, private_dir=Path(scratch))
-        midi = await asyncio.to_thread(path.read_bytes)
-    return midi, package.track_sounds(score)
+        return await asyncio.to_thread(path.read_bytes)
 
 
 def _mix_sources(plan: PlannedMix, manifest: dict) -> tuple[str, ...]:
@@ -203,7 +204,7 @@ def _legacy_path(plan: PlannedMix, source_ids: tuple[str, ...], legacy: list[dic
 
 
 def _plan(db, state, orchestrator, manifest: dict, sources: dict[str, package.PackageTake],
-          legacy: list[dict]) -> list[Mix]:
+          legacy: list[dict], score_sounds: list[TrackSound | None]) -> list[Mix]:
     takes = [TakeRef(take["part_key"], sources[take["source_job_id"]].name, take["mode"])
              for take in manifest["takes"]]
     planned = plan_mixes(takes, manifest["recipe"]["mixes"],
@@ -228,8 +229,9 @@ def _plan(db, state, orchestrator, manifest: dict, sources: dict[str, package.Pa
     for plan, ids, identity in identities:
         path = (existing.get(identity) or {}).get("path")
         if path != f"{base}/mixes/{identity}.mp3":
-            # A Sing All package's own mixes are all dry.
-            path = None if "reverb" in manifest else _legacy_path(plan, ids, legacy, orchestrator)
+            # A Sing All package's own mixes are all dry, with the score's instruments.
+            path = (None if "reverb" in manifest or manifest["sounds"] != _stored_sounds(score_sounds)
+                    else _legacy_path(plan, ids, legacy, orchestrator))
         result.append(Mix(plan, ids, identity, path))
     return result
 
@@ -250,12 +252,19 @@ def _source_tracks(tracks: list[tuple[dict, dict]], mode: str) -> dict[tuple[str
             if mode == "both" or (track.get("mode") or "lyrics") == mode}
 
 
-async def _build_inputs(db, state, repeats: bool, reverb: ReverbSetting, source_tracks: dict, recipe_job: dict,
-                        parents: list[dict], orchestrator) -> Build:
+def _stored_sounds(sounds: list[TrackSound | None]) -> list[list[int] | None]:
+    return [[sound.bank, sound.program] if sound else None for sound in sounds]
+
+
+async def _build_inputs(db, state, repeats: bool, reverb: ReverbSetting, sounds: list[TrackSound | None],
+                        source_tracks: dict, recipe_job: dict, parents: list[dict], orchestrator) -> Build:
     modes = {mode for mode, _ in source_tracks}
     recipe = {"mode": "both" if modes == {"lyrics", "solfege"} else next(iter(modes)),
               "mixes": "all"}
-    midi, sounds = await _current_midi(state, repeats, orchestrator)
+    midi = await _current_midi(state, repeats, orchestrator)
+    score_sounds = package.track_sounds(state.score_summary or {}) if midi is not None else []
+    if midi is None:
+        sounds = []
     meta = _source_metadata(parents)
     legacy_order = {item["childJobId"]: i for i, (item, _) in enumerate(_done_takes(recipe_job))}
     entries = []
@@ -272,7 +281,7 @@ async def _build_inputs(db, state, repeats: bool, reverb: ReverbSetting, source_
         "v": 1, "score_id": state.score_id, "repeats": repeats,
         "recipe": recipe,
         "takes": entries, "midi_sha256": _hash(midi) if midi is not None else None,
-        "sounds": [[sound.bank, sound.program] if sound else None for sound in sounds],
+        "sounds": _stored_sounds(sounds),
         "soundfont": Path(orchestrator._settings.sing_all_soundfont_path).name,
         "readme_sha256": _hash(readme),
     }
@@ -282,8 +291,8 @@ async def _build_inputs(db, state, repeats: bool, reverb: ReverbSetting, source_
               and job.get("finalScoreVersion") == state.current_score_version
               and job.get("scoreId") == state.score_id
               and bool((job.get("choices") or {}).get("repeats")) == repeats]
-    mixes = await asyncio.to_thread(_plan, db, state, orchestrator, manifest, sources, legacy)
-    return Build(_json(manifest), title, readme, sources, midi, sounds, mixes,
+    mixes = await asyncio.to_thread(_plan, db, state, orchestrator, manifest, sources, legacy, score_sounds)
+    return Build(_json(manifest), title, readme, sources, midi, score_sounds, sounds, mixes,
                  recipe_job, state.current_score_version, state.song_info)
 
 
@@ -314,8 +323,9 @@ async def _prepare(session_id: str, uid: str, orchestrator) -> tuple[str | None,
         return "no_takes", None
     # With rooms turned off the saved choice stays, and every mix is the dry one.
     reverb = of_player(player, state.score_id) if orchestrator._settings.reverb_enabled else DRY
+    sounds = package.track_sounds(state.score_summary or {}, player.get("instruments"))
     return None, await _build_inputs(
-        db, state, bool(player.get("repeats")), reverb, source_tracks, recipe_job, parents, orchestrator)
+        db, state, bool(player.get("repeats")), reverb, sounds, source_tracks, recipe_job, parents, orchestrator)
 
 
 def _summary(blocked: str | None, export_id: str | None, build: Build | None,
@@ -342,6 +352,16 @@ def _sweep(db, ref, session_id: str, uid: str) -> dict | None:
         _finish(db, ref, record, {"state": "failed", "error": "stale"}, stale_before=stale_before)
         record = ref.get().to_dict()
     return record if record and _belongs(record, session_id, uid) else None
+
+
+def is_building(session_id: str, uid: str) -> bool:
+    """True while one of the Song's ZIPs is being made. A build that died doesn't count."""
+    query = (get_firestore_client().collection("songZipExports")
+             .where(filter=FieldFilter("sessionId", "==", session_id))
+             .where(filter=FieldFilter("state", "==", "building")))
+    stale_before = _now() - _STALE_AFTER
+    return any(_belongs(record, session_id, uid) and record["updatedAt"] >= stale_before
+               for record in (doc.to_dict() for doc in query.stream()))
 
 
 async def _quote_with_build(session_id: str, uid: str, orchestrator) -> tuple[dict, Build | None, dict | None]:
@@ -475,6 +495,7 @@ def _shortcut(build: Build, orchestrator) -> tuple[str, list[dict]] | None:
         return None
     manifest = json.loads(build.manifest)
     if ("reverb" in manifest
+            or build.sounds != build.score_sounds
             or bool(choices.get("repeats")) != manifest["repeats"]
             or recipe.get("scoreId") != manifest["score_id"]
             or recipe.get("finalScoreVersion") != build.score_version):
@@ -623,6 +644,11 @@ def _frozen_reverb(manifest: dict) -> ReverbSetting:
     return from_stored(manifest["reverb"]) if "reverb" in manifest else DRY
 
 
+def _frozen_sounds(manifest: dict) -> list[TrackSound | None]:
+    """The instruments the user confirmed with the quote, whatever the player says by now."""
+    return [TrackSound(*sound) if sound else None for sound in manifest["sounds"]]
+
+
 async def _worker_inputs(db, record: dict, orchestrator) -> tuple[Build, dict]:
     uid, sid = record["uid"], record["sessionId"]
     manifest = json.loads(record["manifest"])
@@ -649,8 +675,8 @@ async def _worker_inputs(db, record: dict, orchestrator) -> tuple[Build, dict]:
     recipe_job = next((job for job in parents if _package_state(job) == "done"), None)
     if not recipe_job:
         raise ValueError("no_package")
-    build = await _build_inputs(db, state, manifest["repeats"], _frozen_reverb(manifest), tracks,
-                                recipe_job, parents, orchestrator)
+    build = await _build_inputs(db, state, manifest["repeats"], _frozen_reverb(manifest),
+                                _frozen_sounds(manifest), tracks, recipe_job, parents, orchestrator)
     if build.hash != record["manifestHash"] or build.mixes_to_make > record["mixesToMake"]:
         raise ValueError("quote_changed")
     return build, jobs
@@ -711,7 +737,8 @@ async def run_song_zip(export_id: str, orchestrator) -> None:
             accompaniment = {}
             if build.midi is not None:
                 midi_path = directory / "instruments.mid"
-                await asyncio.to_thread(midi_path.write_bytes, build.midi)
+                midi = await asyncio.to_thread(midi_with_sounds, build.midi, build.score_sounds, build.sounds)
+                await asyncio.to_thread(midi_path.write_bytes, midi)
             mix_files = []
             for mix in build.mixes:
                 path = directory / f"{mix.identity}.mp3"

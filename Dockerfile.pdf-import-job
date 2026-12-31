@@ -1,0 +1,52 @@
+# The PDF repair job (docs/specs/sig-246-pdf-import-backend-spec.md, C3): one repair, then exit.
+# It holds only the files the job loads. tests/test_pdf_import_job.py fails when a new import is missing here.
+# Local dev: scripts/build_pdf_import_images_local.sh
+FROM python:3.11-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app
+
+WORKDIR /app
+COPY requirements-pdf-import-job.txt ./
+RUN pip install --no-cache-dir --no-deps -r requirements-pdf-import-job.txt
+
+COPY src/__init__.py src/
+COPY src/mcp/__init__.py src/mcp/logging_utils.py src/mcp/
+COPY src/musicxml/__init__.py src/musicxml/full_score.py src/musicxml/
+COPY src/backend/__init__.py src/backend/firebase_app.py src/backend/storage_client.py src/backend/
+COPY src/backend/config/system_prompt_pdf_import_agent.txt \
+     src/backend/config/system_prompt_pdf_import_agent_part.txt \
+     src/backend/config/
+COPY src/backend/pdf_import/__init__.py \
+     src/backend/pdf_import/agent.py \
+     src/backend/pdf_import/bars.py \
+     src/backend/pdf_import/budget.py \
+     src/backend/pdf_import/google_api.py \
+     src/backend/pdf_import/logs.py \
+     src/backend/pdf_import/records.py \
+     src/backend/pdf_import/repair.py \
+     src/backend/pdf_import/repair_job.py \
+     src/backend/pdf_import/sandbox.py \
+     src/backend/pdf_import/
+COPY src/backend/pdf_import/validate/__init__.py \
+     src/backend/pdf_import/validate/engrave.py \
+     src/backend/pdf_import/validate/engrave_check.py \
+     src/backend/pdf_import/validate/gate.py \
+     src/backend/pdf_import/validate/marks.py \
+     src/backend/pdf_import/validate/models.py \
+     src/backend/pdf_import/validate/pdfgate.py \
+     src/backend/pdf_import/validate/validate.py \
+     src/backend/pdf_import/validate/
+
+# The libraries that load only during a repair: a missing one must fail here, not in a user's conversion.
+RUN python -W ignore -c "import src.backend.pdf_import.repair_job, music21, verovio, PIL.Image, google.oauth2.id_token, google.auth.transport.requests; \
+    from google.adk.agents import LlmAgent; from google.adk.agents.run_config import RunConfig; \
+    from google.adk.models import Gemini, LlmResponse; from google.adk.runners import InMemoryRunner"
+
+# JSON logs, so Cloud Logging and the daily cost report can read every field. Local dev turns it off.
+ENV LOG_JSON=1
+
+RUN useradd --create-home --uid 1000 appuser
+USER appuser
+CMD ["python", "-m", "src.backend.pdf_import.repair_job"]

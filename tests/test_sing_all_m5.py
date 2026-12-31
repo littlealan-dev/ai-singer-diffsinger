@@ -3,6 +3,7 @@
 import asyncio
 import io
 import json
+import os
 import socket
 import subprocess
 import time
@@ -49,7 +50,9 @@ def storage_emulator(monkeypatch, tmp_path):
         ["npx", "firebase", "emulators:start", "--only", "storage",
          "--project", "demo-project", "--config", str(config)],
         cwd=Path(__file__).resolve().parents[1], stdout=log,
-        stderr=subprocess.STDOUT, start_new_session=True)
+        stderr=subprocess.STDOUT, start_new_session=True,
+        # Stopping it deletes the uploaded files in TMPDIR: never those of the local stack.
+        env={**os.environ, "TMPDIR": str(tmp_path)})
     try:
         deadline = time.monotonic() + 45
         while time.monotonic() < deadline:

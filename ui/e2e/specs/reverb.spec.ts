@@ -110,17 +110,25 @@ type Backend = {
   settings: () => Record<string, Setting | null>;
   saves: () => Array<{ song: string; reverb?: Setting }>;
   zipStarts: () => Setting[];
+  zipQuotes: () => number;
   chats: () => Setting[];
   jobRequests: () => string[];
   answerChat: (reverb: Setting | null) => void;
   failSaves: (fail: boolean) => void;
 };
 
-async function mockBackend(page: Page, initial: Record<string, Setting | null>, zipReady = false): Promise<Backend> {
+/** An instrument part that the score plays with this General MIDI program. */
+type Instrument = { id: string; label: string; program: number };
+
+async function mockBackend(
+  page: Page, initial: Record<string, Setting | null>, zipReady = false, instruments: Instrument[] = [],
+): Promise<Backend> {
   const xml = await readFile(path.resolve("e2e/fixtures/basic-one-part.xml"));
   const settings = { ...initial };
   const saves: Array<{ song: string; reverb?: Setting }> = [];
   const zipStarts: Setting[] = [];
+  let programs = instruments.map((instrument) => instrument.program);
+  let zipQuotes = 0;
   const chats: Setting[] = [];
   const jobRequests: string[] = [];
   let chatReverb: Setting | null = null;
@@ -139,9 +147,12 @@ async function mockBackend(page: Page, initial: Record<string, Setting | null>, 
   const quote = (song: string) => {
     const setting = settings[song];
     const active = setting && setting.space !== "off" && setting.amount_percent > 0;
+    const changed = instruments.some((instrument, index) => instrument.program !== programs[index]);
+    const credits = active || changed ? 2 : 0;
     return {
-      state: "available", blocked: null, credits: active ? 2 : 0, mixes_to_make: active ? 2 : 0,
-      manifest_hash: active ? `${setting.space}-${setting.amount_percent}` : "dry", export_id: null, error: null,
+      state: "available", blocked: null, credits, mixes_to_make: credits,
+      manifest_hash: `${active ? `${setting.space}-${setting.amount_percent}` : "dry"}:${programs}`,
+      export_id: null, error: null,
     };
   };
   await page.route("**/soundfonts/FluidR3_GM.sf2", (route) => route.fulfill({ status: 404 }));
@@ -194,7 +205,14 @@ async function mockBackend(page: Page, initial: Record<string, Setting | null>, 
               { part_id: "voice", part_index: 0, part_name: "voice", has_lyrics: true },
               { part_id: "second", part_index: 1, part_name: "second", has_lyrics: true },
             ],
-            performance_midi: null,
+            performance_midi: instruments.length ? {
+              version: 1, has_instrumental_parts: true,
+              original_midi_available: false, expanded_midi_available: false,
+              instrumental_parts: instruments.map(({ id, label, program }, index) => ({
+                part_index: index + 2, part_id: id, raw_part_id: id, label, eligible: true,
+                has_lyrics: false, midi_program: program, percussion: false,
+              })),
+            } : null,
           },
           solfege_settings: { system: "movable_do", mode: "major", revision: 1 },
         },
@@ -216,6 +234,8 @@ async function mockBackend(page: Page, initial: Record<string, Setting | null>, 
       saves.push({ song, reverb: mix.reverb });
       if (saveFails) return json({ detail: "Down." }, 500);
       if (mix.reverb) settings[song] = mix.reverb;
+      programs = instruments.map(({ id, program }) =>
+        mix.instruments.find((row: { raw_part_id: string }) => row.raw_part_id === id)?.gm_program ?? program);
       return json({ revision: saves.length + 1 });
     }
     if (at.endsWith("/zip")) {
@@ -227,6 +247,7 @@ async function mockBackend(page: Page, initial: Record<string, Setting | null>, 
         }
         return json({ ...quote(song), state: "building" });
       }
+      zipQuotes += 1;
       return json(quote(song));
     }
     if (at.endsWith("/chat")) {
@@ -248,6 +269,7 @@ async function mockBackend(page: Page, initial: Record<string, Setting | null>, 
     settings: () => settings,
     saves: () => saves,
     zipStarts: () => zipStarts,
+    zipQuotes: () => zipQuotes,
     chats: () => chats,
     jobRequests: () => jobRequests,
     answerChat: (reverb) => { chatReverb = reverb; },
@@ -588,6 +610,7 @@ test("the recorded WAV has the room and all of its tail, and Off records it dry"
     await page.getByRole("button", { name: "Download mix in real time" }).click();
     await expect(page.getByRole("button", { name: "Cancel real-time mix download" })).toBeVisible();
     await expect(page.getByText("Bouncing mix")).toBeVisible();
+    await expect(page.getByTestId("score-upload-input")).toBeDisabled();
     await expect(trigger(page)).toBeDisabled();
     return readWav(await readFile((await (await download).path())!));
   };
@@ -721,6 +744,45 @@ test("the zip is priced for the room, and never made with a room other than the 
   backend.failSaves(false);
   await choose(page, "Off");
   await expect(zip).toHaveText("Download Zip");
+});
+
+test("the zip is priced again when any one of the instruments changes, and not for its volume", async ({ page }, info) => {
+  const backend = await mockBackend(page, { one: { ...OFF } }, true, [
+    { id: "P2", label: "Piano", program: 0 },
+    { id: "P3", label: "Flute", program: 73 },
+    { id: "P4", label: "Violin", program: 40 },
+  ]);
+  await signInAsE2EUser(page, info.testId);
+  await openSong(page, "one");
+  // The third row is under the cookie banner.
+  await page.addStyleTag({ content: ".cookie-banner { display: none !important; }" });
+  const zip = page.locator(".score-zoom-group").getByTestId("sing-all-download");
+  const picker = (label: string) => page.getByRole("button", { name: `${label} instrument sound` });
+  const change = async (label: string, group: string, sound: string) => {
+    await picker(label).click();
+    const back = page.locator(".score-track-instrument-menu-back");
+    if (await back.isVisible()) await back.click();
+    await page.getByRole("menuitem", { name: group, exact: true }).click();
+    await page.getByRole("menuitemradio", { name: sound, exact: true }).click();
+  };
+  await expect(zip).toHaveText("Download Zip");
+
+  await change("Piano", "Organ", "Church Organ");
+  await expect(picker("Piano")).toContainText("Church Organ");
+  await expect(zip).toHaveText("Download Zip (2 cr)");
+  await page.screenshot({ path: info.outputPath("organ-chosen.png") });
+  await change("Piano", "Piano", "Acoustic Grand Piano");
+  await expect(zip).toHaveText("Download Zip");
+  // The last of three, which is not the first row.
+  await change("Violin", "Organ", "Church Organ");
+  await expect(zip).toHaveText("Download Zip (2 cr)");
+
+  const saves = backend.saves().length;
+  const quotes = backend.zipQuotes();
+  await page.getByRole("slider", { name: /Flute.*volume/i }).fill("0.2");
+  await expect.poll(() => backend.saves().length).toBeGreaterThan(saves);
+  await page.waitForTimeout(500);
+  expect(backend.zipQuotes()).toBe(quotes);
 });
 
 test("the Share page plays the owner's room, without a control, and dry when it can't be loaded", async ({ page }) => {

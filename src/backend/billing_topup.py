@@ -10,11 +10,7 @@ import uuid
 from google.cloud import firestore
 
 from src.backend.billing_config import BillingConfig, get_billing_config, get_stripe_v1_client
-from src.backend.billing_store import (
-    get_billing_state,
-    has_active_paid_entitlement,
-    upsert_stripe_customer_id,
-)
+from src.backend.billing_store import get_billing_state, upsert_stripe_customer_id
 from src.backend.billing_types import BillingHttpError
 from src.backend.firebase_app import get_firestore_client
 from src.mcp.logging_utils import get_logger
@@ -112,16 +108,12 @@ def _create_topup_checkout_session(
         raise BillingHttpError(400, "Invalid credit pack.")
     if not billing_config.stripe_price_topup_15:
         raise BillingHttpError(503, "Credit pack checkout is not configured.")
-    # Credit packs add to a paid plan's monthly credits; a free user upgrades instead.
-    billing = get_billing_state(uid)
-    if not has_active_paid_entitlement(billing):
-        raise BillingHttpError(403, "Credit packs are for active paid plans.")
 
     db = get_firestore_client()
     raw_client = stripe_client or get_stripe_v1_client()
     client = getattr(raw_client, "v1", None) or raw_client
 
-    stripe_customer_id = billing.get("stripeCustomerId")
+    stripe_customer_id = get_billing_state(uid).get("stripeCustomerId")
     if not stripe_customer_id:
         customer = client.customers.create(
             params={
@@ -356,7 +348,7 @@ def apply_topup_checkout_completed(
             expire_stale=True,
         )
         if pack_state.active_pack_count + quantity > billing_config.topup_max_active_packs:
-            raise BillingHttpError(409, "Maximum 3 active credit packs reached.")
+            raise _max_packs_error(billing_config)
 
         credits = user_data.get("credits") if isinstance(user_data.get("credits"), dict) else {}
         subscription_balance = int(credits.get("balance", 0) or 0)
@@ -770,6 +762,20 @@ def consume_topup_credits_in_transaction(
     return consumed, _sort_active_packs(active_after)
 
 
+def remove_expired_packs(uid: str) -> None:
+    """Expire the packs past their date now, instead of at the user's next reservation."""
+    db = get_firestore_client()
+
+    @firestore.transactional
+    def _remove(transaction):
+        state = refresh_topup_pack_state_in_transaction(
+            transaction, db, uid, datetime.now(timezone.utc), expire_stale=True)
+        transaction.update(
+            db.collection("users").document(uid), topup_aggregate_fields(state.active_packs))
+
+    _remove(db.transaction())
+
+
 def topup_aggregate_fields(active_packs: list[TopupPack]) -> dict[str, Any]:
     sorted_packs = _sort_active_packs(active_packs)
     total_remaining = sum(pack.credits_remaining for pack in sorted_packs)
@@ -793,6 +799,10 @@ def _allocation_amounts_by_pack(allocations: list[dict[str, Any]]) -> dict[str, 
     return amounts
 
 
+def _max_packs_error(config: BillingConfig) -> BillingHttpError:
+    return BillingHttpError(409, f"Maximum {config.topup_max_active_packs} active credit packs reached.")
+
+
 def _create_checkout_hold(db: Any, uid: str, config: BillingConfig) -> tuple[str, int, datetime]:
     hold_id = f"topup_hold_{uuid.uuid4().hex}"
     hold_ref = db.collection("topup_checkout_holds").document(hold_id)
@@ -811,7 +821,7 @@ def _create_checkout_hold(db: Any, uid: str, config: BillingConfig) -> tuple[str
         )
         remaining_slots = config.topup_max_active_packs - pack_state.active_pack_count - pending_slots
         if remaining_slots <= 0:
-            raise BillingHttpError(409, "Maximum 3 active credit packs reached.")
+            raise _max_packs_error(config)
         for expired_hold_ref in expired_hold_refs:
             transaction.update(
                 expired_hold_ref,

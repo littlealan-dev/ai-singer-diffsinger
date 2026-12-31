@@ -1,0 +1,7 @@
+# The PDF repair job's image. Build with scripts/build_pdf_import_job_prod.sh.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: [build, -f, Dockerfile.pdf-import-job, -t, "${_IMAGE}", .]
+images:
+  - ${_IMAGE}
+timeout: 1200s

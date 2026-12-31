@@ -82,6 +82,7 @@ class _JobReservationGuard:
         self._job = dict(job)
         self._job_ref = db.collection("singAllJobs").document(job["jobId"])
         self._user_ref = db.collection("users").document(job["uid"])
+        self._session_ref = db.collection("sessions").document(job["sessionId"])
         # A retry (step 6) marks the job it retries, so that job can't be retried twice.
         self._original_ref = (db.collection("singAllJobs").document(job["retryOf"])
                               if job.get("retryOf") else None)
@@ -100,6 +101,13 @@ class _JobReservationGuard:
             active_job = active_ref.get(transaction=transaction).to_dict() or {}
             if active_job.get("status") in ACTIVE_JOB_STATUSES:
                 return "sing_all_already_running"
+        # The Song may have changed since the quote was read: a PDF opened, or another score.
+        song = self._session_ref.get(transaction=transaction).to_dict() or {}
+        if song.get("activePdfImportId"):
+            return "pdf_import_open"
+        if (song.get("scoreId") != self._job["scoreId"]
+                or song.get("currentScoreVersion") != self._job["quote"]["scoreVersion"]):
+            return "score_changed" if self._original_ref is not None else "quote_changed"
         return None
 
     def write(self, transaction: Any) -> None:
@@ -114,8 +122,7 @@ class _JobReservationGuard:
         )
         entry = _new_history_entry("assistant", message,
                                    sing_all_job_id=self._job["jobId"])
-        session_ref = self._db.collection("sessions").document(self._job["sessionId"])
-        transaction.update(session_ref, {"history": firestore.ArrayUnion([entry])})
+        transaction.update(self._session_ref, {"history": firestore.ArrayUnion([entry])})
 
 
 def create_job_with_reservations(
@@ -190,6 +197,12 @@ def active_job_for_song(uid: str, session_id: str) -> dict[str, Any] | None:
     job = db.collection("singAllJobs").document(job_id).get().to_dict() or {}
     return (job if job.get("status") in ACTIVE_JOB_STATUSES
             and job.get("sessionId") == session_id else None)
+
+
+def pdf_import_open(session_id: str) -> bool:
+    """True while a PDF's pages are being chosen or converted in this Song: it has no score until that ends."""
+    song = get_firestore_client().collection("sessions").document(session_id).get().to_dict() or {}
+    return bool(song.get("activePdfImportId"))
 
 
 def child_allowed(parent_job_id: str, item_id: str, child_job_id: str) -> bool:

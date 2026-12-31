@@ -410,6 +410,8 @@ function SingAllQuoteView({
             activeSongId: String(err.detail.activeSongId ?? ""),
           },
         });
+      } else if (code === "pdf_import_open") {
+        setStartError("A PDF is open in this song. Finish converting it or cancel it, then try again.");
       } else if (code === "not_enough_credits" || code === "free_plan" || code === "nothing_to_sing" || code === "style_unavailable") {
         change({ styleNote: appliedNote || undefined });
       } else {
@@ -1049,7 +1051,9 @@ function retryErrorState(err: unknown): RetryState {
     case "not_enough_credits":
       return { kind: "error", message: "You don't have enough credits for the retry.", action: "top_up" };
     case "free_plan":
-      return { kind: "error", message: "Retrying needs a paid plan.", action: "upgrade" };
+      return { kind: "error", message: "You don't have enough credits for the retry.", action: "upgrade" };
+    case "pdf_import_open":
+      return { kind: "error", message: "A PDF is open in this song. Finish converting it or cancel it, then retry." };
     case "sing_all_already_running":
       return { kind: "error", message: "Another Sing All is running. Retry when it ends." };
     default:

@@ -2087,6 +2087,13 @@ def test_preprocess_stop_point_controls_score_publication(client, monkeypatch, a
     response = asyncio.run(scenario())
     after = asyncio.run(app.state.sessions.get_snapshot(session_id, "test-user"))
     job = app.state.job_store.get_job(job_id)
+    if action == "replace_before":
+        # A new score never stops the split: it is refused, and the split ends as it would have.
+        assert response.status_code == 409 and response.json()["code"] == "work_running"
+        assert after["score_id"] == first_score_id
+        assert job["status"] == "completed"
+        assert after["history"][-1]["content"] == "Split complete."
+        return
     assert response.status_code == 200
     if action == "stop_after":
         assert response.json()["result"] == "too_late"
@@ -2094,13 +2101,9 @@ def test_preprocess_stop_point_controls_score_publication(client, monkeypatch, a
         assert after["current_score"]["version"] == before["current_score"]["version"] + 1
         assert after["history"][-1]["content"] == "Split complete."
     else:
-        if action == "replace_before":
-            assert after["score_id"] != first_score_id
-            assert after["current_score"]["version"] == 1
-        else:
-            assert response.json()["result"] == "stopped"
-            assert after["score_id"] == first_score_id
-            assert after["current_score"]["version"] == before["current_score"]["version"]
+        assert response.json()["result"] == "stopped"
+        assert after["score_id"] == first_score_id
+        assert after["current_score"]["version"] == before["current_score"]["version"]
         assert job["status"] == "cancelled"
         assert after["history"][-1]["content"] == backend_message("job.stop_split_history")
         assert not any(entry.get("content") == "Split complete." for entry in after["history"])

@@ -9,6 +9,7 @@ venv/
 env/local.env
 env/dev.env
 env/prod.env
+env/prod.private.env
 
 # MacOS
 .DS_Store

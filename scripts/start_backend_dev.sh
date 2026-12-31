@@ -64,6 +64,10 @@ fi
 : "${BACKEND_STARTUP_TIMEOUT_SECONDS:=30}"
 # Local dev runs the decision-menu planner; set PREPROCESS_PLANNER=v1 to compare.
 : "${PREPROCESS_PLANNER:=v2}"
+# With PDF_IMPORT_REPAIR_MODE=agent, each PDF repair runs in its own container, which calls this backend at the end.
+: "${PDF_IMPORT_JOB_TRANSPORT:=docker}"
+: "${PDF_IMPORT_API_URL:=http://127.0.0.1:${BACKEND_PORT}}"
+: "${PDF_IMPORT_JOB_TOKEN:=local-pdf-import-job}"
 
 # Find python from .venv310 in current or parent/sibling project
 if [[ -f "${ROOT_DIR}/.venv310/bin/python" ]] && "${ROOT_DIR}/.venv310/bin/python" -c "import fastapi, uvicorn" >/dev/null 2>&1; then
@@ -121,6 +125,9 @@ export BACKEND_USE_STORAGE
 export BACKEND_BUILD_ID
 export STORAGE_EMULATOR_HOST
 export PREPROCESS_PLANNER
+export PDF_IMPORT_JOB_TRANSPORT
+export PDF_IMPORT_API_URL
+export PDF_IMPORT_JOB_TOKEN
 export PYTHONPATH="${ROOT_DIR}"
 
 cd "${ROOT_DIR}"

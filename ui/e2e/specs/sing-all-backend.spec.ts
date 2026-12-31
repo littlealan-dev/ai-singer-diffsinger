@@ -283,6 +283,7 @@ test("Sing All runs from the chat button to its receipt, with every response in 
   await barButton.click({ timeout: 15_000 });
   await expect(barButton).toBeDisabled();
   await expect(cardButton).toHaveText("Preparing…");
+  await expect(page.getByTestId("score-upload-input")).toBeDisabled();
   releaseStart();
   expect((await startedExport).status()).toBe(202);
   const link = await (await linkResponse).json();

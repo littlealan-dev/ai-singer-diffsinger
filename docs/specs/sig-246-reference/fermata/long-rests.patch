@@ -1,0 +1,266 @@
+--- a/crates/fm-vector/src/read.rs
++++ b/crates/fm-vector/src/read.rs
+@@ -453,20 +453,89 @@
+ pub(crate) fn on_staff_for_time(g: &Glyph, top: f64, bottom: f64, sp: f64, size: f64) -> bool {
+     let large = g.size > 1.15 * size;
+     top - 0.5 * sp < g.y && g.y < bottom + if large { 1.5 * sp } else { 0.5 * sp }
++}
++
++/// A digit, in whatever font it is set: a time signature's, a tuplet's, a symbol font's, a text's.
++fn any_digit(c: u32) -> Option<u32> {
++    match c {
++        0x30..=0x39 => Some(c - 0x30),
++        0xF030..=0xF039 => Some(c - 0xF030),
++        0xE880..=0xE889 => Some(c - 0xE880),
++        _ => smufl::time_digit(c),
++    }
++}
++
++/// A multi-bar rest's count: the number centred on its sign (from `x0` to `x1`), over one of the
++/// staves or else under one. Its place says what it is, not its font.
++fn rest_count(pg: &Page, staves: &[Staff], (x0, x1): (f64, f64), sp: f64) -> Option<i64> {
++    let glyphs = pg.glyphs.iter().map(|g| (g.x0, g.x1, g.y, g.code));
++    let letters = (pg.letters.iter()).map(|l| (l.x0, l.x1, l.base, l.ch as u32));
++    // each digit's left, right, height and value
++    let mut digits: Vec<(f64, f64, f64, u32)> = glyphs
++        .chain(letters)
++        .filter(|d| x0 < d.0 && d.1 < x1)
++        .filter_map(|d| any_digit(d.3).map(|n| (d.0, d.1, d.2, n)))
++        .collect();
++    digits.sort_by(|a, b| a.0.total_cmp(&b.0));
++    // the digits side by side are one number
++    let mut numbers: Vec<Vec<(f64, f64, f64, u32)>> = Vec::new();
++    for d in digits {
++        let level = |n: &[(f64, f64, f64, u32)]| (d.2 - n[0].2).abs() < 0.3 * sp;
++        let last = |n: &[(f64, f64, f64, u32)]| n[n.len() - 1];
++        match numbers.iter_mut().find(|n| level(n) && d.0 - last(n).1 < 0.7 * sp) {
++            // (a digit drawn twice, for weight)
++            Some(n) if d.0 - last(n).0 < 0.3 * sp => {}
++            Some(n) => n.push(d),
++            None => numbers.push(vec![d]),
++        }
++    }
++    let off = |n: &[(f64, f64, f64, u32)]| ((n[0].0 + n[n.len() - 1].1 - x0 - x1) / 2.0).abs();
++    let centred = |from: f64, to: f64| {
++        numbers
++            .iter()
++            .filter(|n| from < n[0].2 && n[0].2 < to && n.len() <= 3 && off(n) < sp)
++            .min_by(|a, b| off(a).total_cmp(&off(b)))
++            .map(|n| n.iter().fold(0, |v, d| v * 10 + d.3 as i64))
++    };
++    let over = |st: &Staff| centred(st.top() - 5.0 * sp, st.top() + 0.5 * sp);
++    let under = |st: &Staff| centred(st.bottom() - 0.5 * sp, st.bottom() + 5.0 * sp);
++    (staves.iter().find_map(over)).or_else(|| staves.iter().find_map(under))
+ }
+ 
++/// A multi-bar rest in the old style: rests of four, two and one bars side by side, alone in the
++/// bar (from `l` to `r`). Their left and right edges, and the bars they add up to.
++fn old_style_rest(gs: &[Glyph], (l, r): (f64, f64)) -> Option<((f64, f64), i64)> {
++    let mut span = (f64::MAX, f64::MIN);
++    let mut bars = 0;
++    for g in gs.iter().filter(|g| l < g.x0 && g.x1 < r) {
++        bars += match g.code {
++            0xE4E1 => 4,
++            0xE4E2 => 2,
++            0xE4E3 => 1,
++            c if any_digit(c).is_some() => continue,
++            _ => return None,
++        };
++        span = (span.0.min(g.x0), span.1.max(g.x1));
++    }
++    (bars > 1).then_some((span, bars))
++}
++
+ /// A multi-bar rest's bars on a staff: a thick bar along its middle line, more than four spaces
+-/// long (between short strokes at its ends). Their left and right edges.
++/// long (between short strokes at its ends), drawn as a filled shape or as one thick line. Their
++/// left and right edges.
+ fn multi_rests(pg: &Page, st: &Staff, sp: f64) -> Vec<(f64, f64)> {
+     let mid = (st.top() + st.bottom()) / 2.0;
+-    pg.polys
+-        .iter()
+-        .filter(|p| p.len() == 4)
+-        .filter_map(|p| {
+-            let x0 = p.iter().map(|q| q.0).fold(f64::MAX, f64::min);
+-            let x1 = p.iter().map(|q| q.0).fold(f64::MIN, f64::max);
+-            let y0 = p.iter().map(|q| q.1).fold(f64::MAX, f64::min);
+-            let y1 = p.iter().map(|q| q.1).fold(f64::MIN, f64::max);
++    let shapes = pg.polys.iter().filter(|p| p.len() == 4).map(|p| {
++        let x0 = p.iter().map(|q| q.0).fold(f64::MAX, f64::min);
++        let x1 = p.iter().map(|q| q.0).fold(f64::MIN, f64::max);
++        let y0 = p.iter().map(|q| q.1).fold(f64::MAX, f64::min);
++        let y1 = p.iter().map(|q| q.1).fold(f64::MIN, f64::max);
++        (x0, y0, x1, y1)
++    });
++    let lines = (pg.hlines.iter()).map(|h| (h.x0, h.y - h.w / 2.0, h.x1, h.y + h.w / 2.0));
++    shapes
++        .chain(lines)
++        .filter_map(|(x0, y0, x1, y1)| {
+             (x1 - x0 > 4.0 * sp
+                 && y1 - y0 > 0.5 * sp
+                 && y1 - y0 < 1.5 * sp
+@@ -2613,32 +2682,43 @@
+         }
+         .min(if b == 0 { opening_end } else { f64::MAX });
+         let r = edges[b + 1];
+-        // a multi-bar rest across every staff: that many bars' rests, its count in the
+-        // time signature's digits over or under it
+-        let multi: Vec<(f64, f64)> = multis
++        // a multi-bar rest across every staff: that many bars' rests, as the number over or
++        // under it says
++        let mut multi: Vec<(f64, f64)> = multis
+             .iter()
+             .filter_map(|ms| ms.iter().find(|m| l < m.0 && m.1 < r).copied())
+             .collect();
+-        if multi.len() == mine.len() {
+-            let (x0, x1) = multi[0];
+-            let mut digits: Vec<&Glyph> = staff_glyphs
++        if multi.is_empty() {
++            // (the old style's signs are other rests too: only where they add up to the number)
++            multi = staff_glyphs
+                 .iter()
+-                .flatten()
+-                .filter(|g| smufl::time_digit(g.code).is_some() && x0 < g.x0 && g.x1 < x1)
++                .filter_map(|gs| old_style_rest(gs, (l, r)))
++                .map(|((x0, x1), bars)| ((x0 - 2.0 * sp, x1 + 2.0 * sp), bars))
++                .filter(|&(span, bars)| rest_count(pg, mine, span, sp) == Some(bars))
++                .map(|(span, _)| span)
+                 .collect();
+-            digits.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+-            digits.dedup_by(|a, b| (a.x0 - b.x0).abs() < 0.3 * sp);
+-            let count: String = digits
+-                .iter()
+-                .filter_map(|g| smufl::time_digit(g.code))
+-                .filter_map(|d| char::from_digit(d, 10))
+-                .collect();
+-            let n: i64 = count.parse().map_err(|_| {
+-                Untaken(format!(
++        }
++        if multi.len() == mine.len() {
++            let (x0, x1) = multi[0];
++            let count = rest_count(pg, mine, (x0, x1), sp);
++            if count.is_none() {
++                let why = format!(
+                     "bar {}: a multi-bar rest without its count",
+                     first_number + b as i64
+-                ))
+-            })?;
++                );
++                if !carry.partial {
++                    return Err(Untaken(why));
++                }
++                // (that bar alone is unread: one bar's rest until someone reads its number)
++                carry.unread.extend(names.iter().map(|name| Unread {
++                    bar: first_number + b as i64,
++                    staff: name.clone(),
++                    why: why.clone(),
++                    place: None,
++                    beside: Vec::new(),
++                }));
++            }
++            let n = count.unwrap_or(1);
+             if n < 1 {
+                 return Err(Untaken(format!(
+                     "bar {}: a multi-bar rest of no bars",
+@@ -5318,6 +5398,7 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::page::{HLine, Letter};
+ 
+     fn staff(top: f64) -> Staff {
+         Staff {
+@@ -5874,6 +5955,18 @@
+                 rect(62.0, 11.6, 64.0, 12.4), // too short: a half or whole rest
+                 vec![(70.0, 11.5), (80.0, 12.0), (70.0, 12.5)], // no rectangle
+             ],
++            ..Page::default()
++        };
++        assert_eq!(multi_rests(&pg, &staff(10.0), 1.0), vec![(20.0, 40.0)]);
++        // or it is one thick line; a staff's own middle line is thin
++        let line = |w: f64| HLine {
++            x0: 20.0,
++            x1: 40.0,
++            y: 12.0,
++            w,
++        };
++        let pg = Page {
++            hlines: vec![line(0.2), line(1.0)],
+             ..Page::default()
+         };
+         assert_eq!(multi_rests(&pg, &staff(10.0), 1.0), vec![(20.0, 40.0)]);
+@@ -5883,9 +5976,74 @@
+             ..Page::default()
+         };
+         assert!(multi_rests(&pg, &staff(10.0), 1.0).is_empty());
++    }
++
++    #[test]
++    fn a_multi_bar_rest_s_count_is_the_number_centred_on_it_in_any_font() {
++        let glyph = |code: u32, x0: f64, y: f64| Glyph {
++            code,
++            x0,
++            x1: x0 + 1.5,
++            y,
++            size: 4.0,
++        };
++        let letter = |ch: char, x0: f64, base: f64| Letter {
++            ch,
++            x0,
++            x1: x0 + 1.5,
++            base,
++            size: 4.0,
++            run: 0,
++        };
++        // the staff from 10 to 14, its rest from 20 to 40
++        let count = |glyphs: Vec<Glyph>, letters: Vec<Letter>| {
++            let pg = Page {
++                glyphs,
++                letters,
++                ..Page::default()
++            };
++            rest_count(&pg, &[staff(10.0)], (20.0, 40.0), 1.0)
++        };
++        // a time signature's digit, a tuplet's, a symbol font's; and letters'
++        for code in [0xE083, 0xE883, 0xF033] {
++            assert_eq!(count(vec![glyph(code, 29.2, 8.0)], vec![]), Some(3));
++        }
++        let twelve = vec![letter('1', 28.5, 9.0), letter('2', 30.0, 9.0)];
++        assert_eq!(count(vec![], twelve.clone()), Some(12));
++        // under the staff, where none is over it
++        assert_eq!(count(vec![], vec![letter('7', 29.2, 17.0)]), Some(7));
++        let both = vec![letter('7', 29.2, 17.0), letter('4', 29.2, 9.0)];
++        assert_eq!(count(vec![], both), Some(4));
++        // not the bar's number at its left, a tempo's off its middle, one of the system above
++        let others = vec![
++            letter('5', 20.5, 8.5),
++            letter('9', 33.0, 7.0),
++            letter('0', 34.5, 7.0),
++            letter('8', 29.2, 2.0),
++        ];
++        assert_eq!(count(vec![], others.clone()), None);
++        assert_eq!(count(vec![], [others, twelve].concat()), Some(12));
+     }
+ 
+     #[test]
++    fn an_old_style_multi_bar_rest_is_rests_alone_in_their_bar() {
++        let g = |code: u32, x0: f64| Glyph {
++            code,
++            x0,
++            x1: x0 + 1.0,
++            y: 12.0,
++            size: 4.0,
++        };
++        let (four, two, one) = (0xE4E1, 0xE4E2, 0xE4E3);
++        let gs = [g(four, 20.0), g(two, 22.0), g(one, 24.0), g(0xE087, 22.0)];
++        assert_eq!(old_style_rest(&gs, (10.0, 40.0)), Some(((20.0, 25.0), 7)));
++        // a bar's rest is one bar; and rests among notes are the bar's own
++        assert_eq!(old_style_rest(&[g(one, 20.0)], (10.0, 40.0)), None);
++        assert_eq!(old_style_rest(&[g(two, 20.0), g(0xE0A4, 24.0)], (10.0, 40.0)), None);
++        assert_eq!(old_style_rest(&gs, (30.0, 40.0)), None);
++    }
++
++    #[test]
+     fn a_multi_bar_rest_writes_its_bars() {
+         let mut rest = Ev::spacer(Q::int(4), 20.0);
+         rest.rest = crate::staff::Rest::Bar;

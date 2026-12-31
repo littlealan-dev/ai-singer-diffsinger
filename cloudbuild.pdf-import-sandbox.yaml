@@ -1,0 +1,18 @@
+# The image of the sandbox that the PDF repair agent works in. Build with scripts/build_pdf_import_sandbox_prod.sh.
+steps:
+  # The Dockerfile takes the backend's engraver from a second folder, "engraver". Not every Docker can pass one, so
+  # here it is a build stage of that name.
+  - name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args:
+      - -ceu
+      - |
+        cd docker/pdf-import-sandbox
+        cp ../../src/backend/pdf_import/validate/engrave.py .
+        { printf 'FROM scratch AS engraver\nCOPY engrave.py /\n\n'; cat Dockerfile; } > Dockerfile.cloud
+  - name: gcr.io/cloud-builders/docker
+    dir: docker/pdf-import-sandbox
+    args: [build, -f, Dockerfile.cloud, -t, "${_IMAGE}", .]
+images:
+  - ${_IMAGE}
+timeout: 1200s

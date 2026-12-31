@@ -10,6 +10,7 @@ import {
     clearPendingMarketingOptIn,
     storePendingMarketingOptIn,
 } from "../marketingOptIn";
+import { marketingUrl } from "../constants";
 import { TurnstileChallenge } from "./TurnstileChallenge";
 import "./AuthModal.css";
 
@@ -314,9 +315,9 @@ export function AuthModal({ isOpen, onClose, onSuccess, redirectPath }: AuthModa
 
                     <p className="auth-modal-terms">
                         By continuing, you agree to our{" "}
-                        <a href="/legal/terms" target="_blank" rel="noopener noreferrer">Terms of Service</a>
+                        <a href={marketingUrl("/terms")} target="_blank" rel="noopener noreferrer">Terms of Service</a>
                         {" "}and{" "}
-                        <a href="/legal/privacy" target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+                        <a href={marketingUrl("/privacy")} target="_blank" rel="noopener noreferrer">Privacy Policy</a>
                     </p>
                 </div>
             </div>

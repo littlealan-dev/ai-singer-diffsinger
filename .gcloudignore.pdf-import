@@ -1,0 +1,9 @@
+# Upload filter for the PDF import's images: only what they are built from, so no settings file can go along.
+/*
+!/src/
+!/docker/
+!/Dockerfile.pdf-import-job
+!/requirements-pdf-import-job.txt
+__pycache__/
+*.py[cod]
+.DS_Store

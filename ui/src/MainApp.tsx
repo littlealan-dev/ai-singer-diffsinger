@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { OpenSheetMusicDisplay } from "opensheetmusicdisplay";
@@ -10,7 +10,7 @@ import {
   register as registerExtendableMediaRecorderEncoder,
 } from "extendable-media-recorder";
 import { connect as connectExtendableWavEncoder } from "extendable-media-recorder-wav-encoder";
-import { Upload, Send, Sparkles, Minus, Plus, Download, Printer, ChevronsUpDown, ListCollapse, PanelLeftClose, PanelLeftOpen, Check, X, Music2, Play, Pause, Repeat, Square, Mic, Volume2, VolumeX, GripVertical, Sliders, ListMusic, FilePlus, Pencil, Share2, Info } from "lucide-react";
+import { Upload, Send, Sparkles, Minus, Plus, Download, Printer, ChevronsUpDown, ListCollapse, PanelLeftClose, PanelLeftOpen, Check, X, Music2, Play, Pause, Repeat, Square, Mic, Volume2, VolumeX, GripVertical, Sliders, ListMusic, FilePlus, Pencil, Share2, Info, FileMusic } from "lucide-react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useMatch, useNavigate } from "react-router-dom";
 import clsx from "clsx";
@@ -105,13 +105,19 @@ import {
 import { ScorePlayerEngine, withoutKeysOutside, type ScorePlayerPlaybackControls } from "./player/ScorePlayerEngine";
 import { playThroughSilentSwitch, silentSwitchPlayerState } from "./player/silentSwitch";
 import CreditsHeader from "./components/CreditsHeader";
+import PdfImportCard from "./components/pdfImport/PdfImportCard";
+import PdfImportPanel from "./components/pdfImport/PdfImportPanel";
+import { errorCode } from "./components/pdfImport/copy";
+import { isPdf, usePdfImport } from "./components/pdfImport/usePdfImport";
 import SingAllCard, { SingAllDownloadButton, type SongZipButtonState } from "./components/SingAllCard";
 import { noticeInBackground } from "./tabNotice";
+import { jobMarkLabel, useJobMarks } from "./jobMarks";
 import {
   shareDialogOpen, singAllStop, singAllTabReturn, singAllZipDownload, singAllZipDownloadFailed, songInfoOpened,
 } from "./analytics";
 import { UserMenu } from "./components/UserMenu";
 import SongsDrawer from "./components/SongsDrawer";
+import { progressPollDelayMs } from "./progressPolling";
 import NewSongOrReplaceModal from "./components/NewSongOrReplaceModal";
 import ShareSongModal, { shareBlockedReason, type ShareState } from "./share/ShareSongModal";
 import SongInfoPanel from "./components/SongInfoPanel";
@@ -151,8 +157,8 @@ const SCORE_PREVIEW_RENDER_ERROR =
   "This score was uploaded, but its notation data looks malformed and cannot be rendered in the preview.";
 const BROWSER_MIX_BOUNCE_MAX_DURATION_SECONDS = 5 * 60;
 const BROWSER_MIX_RECORDING_MIME_TYPE = "audio/wav";
-const STOP_TOO_LATE_NOTICE =
-  "The current job is just finishing and can't be stopped. You can choose again when it ends.";
+const UPLOAD_BLOCKED_MESSAGE =
+  "Stop the current task or wait for it to finish before uploading a new score.";
 const REPEATS_UNAVAILABLE_MESSAGE =
   "Repeats: unavailable. This score's repeat marks can't be followed, so it sings in written order";
 
@@ -223,31 +229,12 @@ const PLAYBACK_TOKEN_REFRESH_MARGIN_MS = 5_000;
 const BILLABLE_SERVER_EXPORT_MIX_ENABLED = false;
 const SYNTHESIS_STREAM_LIVENESS_TIMEOUT_MS = 35_000;
 const SYNTHESIS_STREAM_ERROR_POLL_ATTEMPTS = 3;
-const PROGRESS_POLL_INTERVAL_MS = 1200;
 // A job that is still running is polled less and less often, up to this.
-const PROGRESS_POLL_MAX_INTERVAL_MS = 5_000;
 // How long failed progress polls are retried before polling gives up. The
 // instance running a job can be replaced mid-job; the replacement takes about
 // 25 s to start, and the job record it serves then holds the outcome.
 const PROGRESS_POLL_FAILURE_RETRY_MS = 60_000;
-const PROGRESS_POLL_MAX_BACKOFF_MS = 10_000;
 
-// Polls of a running job back off: 1.2 s, 2.4 s, 4.8 s, then every 5 s. A
-// failed poll restarts that and retries on its own schedule, so every client
-// polling a lost instance does not keep hitting a service that is short of
-// capacity: 1.2 s, 2.4 s, 4.8 s, 9.6 s, then 10 s.
-function progressPollDelayMs(successfulPolls: number, consecutiveFailures: number): number {
-  if (consecutiveFailures === 0) {
-    return Math.min(
-      PROGRESS_POLL_INTERVAL_MS * 2 ** Math.max(0, successfulPolls - 1),
-      PROGRESS_POLL_MAX_INTERVAL_MS
-    );
-  }
-  return Math.min(
-    PROGRESS_POLL_INTERVAL_MS * 2 ** (consecutiveFailures - 1),
-    PROGRESS_POLL_MAX_BACKOFF_MS
-  );
-}
 const SYNTHESIS_STREAM_RECONNECTING_MESSAGE =
   "Connection lost. Reconnecting to check your take";
 const SYNTHESIS_STATUS_UNCONFIRMED_MESSAGE =
@@ -272,6 +259,9 @@ type Message = {
   singAll?: SingAllOpen;
   // The Sing All job this bubble's card follows: set at "Sing it", or from the history.
   singAllJobId?: string;
+  // The PDF import this bubble stands for, and its round: its card is shown once per round.
+  pdfImportId?: string;
+  pdfImportRound?: number;
 };
 
 type AttemptMessage = {
@@ -1758,8 +1748,6 @@ type SongLoadState = "idle" | "loading" | "unavailable" | "failed";
 type PendingUpload = {
   file: File;
   demoSongId: string | null;
-  // Replace was refused because the job was already finishing; ask again when it ends.
-  waitForWorkToEnd: boolean;
 };
 
 type MixSaveState = {
@@ -1905,6 +1893,13 @@ function rebuildChat(messages: WorkspaceMessage[], jobs: WorkspaceJob[]): Rebuil
       rebuilt.push({ id: message.id, role: message.role, content: "", singAllJobId: message.singAllJobId });
       return;
     }
+    if (message.pdfImportId) {
+      rebuilt.push({
+        id: message.id, role: "assistant", content: "",
+        pdfImportId: message.pdfImportId, pdfImportRound: message.pdfImportRound ?? 1,
+      });
+      return;
+    }
     rebuilt.push({ id: message.id, role: message.role, content: message.content });
   });
   closeTurn(turnId, turnStart);
@@ -1915,6 +1910,13 @@ const SONG_ZIP_POLL_MS = 2000;
 const SONG_ZIP_FAILED = "Couldn't make the zip. Try again.";
 const SONG_ZIP_QUOTE_CHANGED = "The price changed. Click again to download.";
 
+/** The same text for mixes that give the same zip: volume, mute and solo don't change it. */
+const zipSoundKey = ({ reverb, instruments }: Pick<PlayerMixRequest, "reverb" | "instruments">): string =>
+  JSON.stringify([
+    reverbSoundKey(reverb ?? null),
+    ...instruments.map((row) => [row.raw_part_id, row.unassigned ? null : row.gm_program]),
+  ]);
+
 type ZipSource = "score_bar" | "card";
 type ZipScope = { songId: string; generation: number };
 
@@ -1923,7 +1925,7 @@ function useSongZip(
   generation: number,
   vocalSources: string,
   packageStates: string,
-  savedReverbKey: string,
+  savedZipSound: string,
   flushMix: () => Promise<boolean>,
   singAllRunning: boolean,
   workspaceGeneration: { current: number },
@@ -1962,7 +1964,7 @@ function useSongZip(
       } while (polling && canApply());
     })();
     return () => { cancelled = true; };
-  }, [songId, generation, vocalSources, packageStates, savedReverbKey, busy, workspaceGeneration]);
+  }, [songId, generation, vocalSources, packageStates, savedZipSound, busy, workspaceGeneration]);
 
   const download = async (source: ZipSource) => {
     if (!songId || clickRef.current || singAllRunning || !quote?.manifest_hash ||
@@ -1977,7 +1979,7 @@ function useSongZip(
     const confirmation = { manifest_hash: quote.manifest_hash, credits: quote.credits };
 
     try {
-      // The zip has the room as it is now. If that changes the price, the start refuses.
+      // The zip has the room and instruments as they are now. If that changes the price, the start refuses.
       const saved = await flushMix();
       if (!stillOpen()) return;
       if (!saved) {
@@ -2039,7 +2041,7 @@ function useSongZip(
     message: quote?.blocked === "no_takes" ? "No sung parts to download yet." :
       message ?? (quote?.state === "failed" ? SONG_ZIP_FAILED : null),
   };
-  return { state, download };
+  return { state, download, building: busy || quote?.state === "building" };
 }
 
 export default function MainApp() {
@@ -2239,14 +2241,6 @@ export default function MainApp() {
   const [songsDrawerOpen, setSongsDrawerOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const titleEditCancelledRef = useRef(false);
-  // With a Song open, a score can be added while work runs: the popup offers
-  // New song or Replace. Only the wait for the assistant's reply blocks it.
-  const uploadBlocked = currentSong ? awaitingReply : chatTurnInProgress;
-  const uploadBlockedTitle = !uploadBlocked
-    ? undefined
-    : currentSong
-      ? "Wait for the reply first"
-      : "Stop the running work first";
   // A reply can't be picked up again, so the Song can't be left while one is awaited.
   const canLeaveSong = !awaitingReply && !uploading;
   // Goes up whenever the mix on screen is, by definition, the saved one: a
@@ -2266,8 +2260,8 @@ export default function MainApp() {
     request: null,
     unsaved: null,
   });
-  // The mix the server has, as far as the room can be heard in it: the zip is priced on it.
-  const [savedReverbKey, setSavedReverbKey] = useState("dry");
+  // What the server's mix has that the zip is priced on: the room and each instrument.
+  const [savedZipSound, setSavedZipSound] = useState("");
 
   // Sends the waiting mix now. One request at a time and the latest wins: a
   // mix that is due while another is on its way goes out when that one returns.
@@ -2307,7 +2301,7 @@ export default function MainApp() {
         if (state.songId === pending.songId && state.epoch === pending.epoch) {
           state.saved = pending.signature;
           state.unsaved = null;
-          setSavedReverbKey(reverbSoundKey(pending.body.reverb ?? null));
+          setSavedZipSound(zipSoundKey(pending.body));
           sentEdits.forEach((revision, key) => {
             const edit = edits.get(key);
             if (edit?.revision === revision) edit.pending = false;
@@ -3811,7 +3805,7 @@ export default function MainApp() {
       state.songId = songId;
       state.structure = structure;
       state.saved = mixSignature;
-      setSavedReverbKey(reverbSoundKey(reverb));
+      setSavedZipSound(zipSoundKey(JSON.parse(mixSignature)));
       vocalVolumeEditsRef.current.clear();
       return;
     }
@@ -3865,7 +3859,6 @@ export default function MainApp() {
     mixBaselineEpoch,
     mixSignature,
     multiTrackAudioTracks,
-    reverb,
     sendPendingMix,
     songLoadState,
   ]);
@@ -3883,6 +3876,51 @@ export default function MainApp() {
       sendPendingMix();
     };
   }, [sendPendingMix]);
+
+  // What the Sing All and PDF import quotes depend on: when it changes, an open card asks for its quote again.
+  const billingKey = `${billing.activePlanKey}:${available}:${billing.topupCredits}`;
+  const pdfImport = usePdfImport({
+    signedIn: isAuthenticated,
+    billingKey,
+    // The import ended or started its next round: the Song's score, chat and title come from the server.
+    onSongChanged: (songId) => {
+      if (shownSongIdRef.current === songId) openSong(songId, { inPlace: true });
+    },
+  });
+  const pdfReading = pdfImport.reading !== null && pdfImport.reading.error === null;
+  // The Song has no score to sing or play from until the import ends.
+  const pdfImportOpen = pdfReading || pdfImport.open;
+  // Which bubble shows each round's card: the round's first entry, or its last after a crash, so
+  // that the chat model's explanation introduces it. "Added …" goes at the import's first entry.
+  const pdfImportEntries = useMemo(() => {
+    const first = new Map<string, string>();
+    const cards = new Map<string, string>();
+    for (const message of messages) {
+      if (!message.pdfImportId) continue;
+      if (!first.has(message.pdfImportId)) first.set(message.pdfImportId, message.id);
+      const round = `${message.pdfImportId}:${message.pdfImportRound}`;
+      const record = pdfImport.records[message.pdfImportId];
+      const crashed = record?.status === "choosing" && record.error && record.round === message.pdfImportRound;
+      if (crashed || !cards.has(round)) cards.set(round, message.id);
+    }
+    return { added: new Set(first.values()), cards: new Set(cards.values()) };
+  }, [messages, pdfImport.records]);
+  const scoreFromPdf = Object.values(pdfImport.records).some(
+    (record) => record.result && record.result.scoreId === activeScoreIdRef.current,
+  );
+  const loadPdfImport = pdfImport.load;
+  useEffect(() => {
+    messages.forEach((message) => message.pdfImportId && loadPdfImport(message.pdfImportId));
+  }, [messages, loadPdfImport]);
+  // The card grows when its price arrives; keep its Convert button in view.
+  const pdfQuoted = pdfImport.quote !== null;
+  useEffect(() => {
+    if (pdfQuoted) requestChatAutoScroll();
+  }, [pdfQuoted]);
+  const pdfPaywall = {
+    onTopUp: () => openPaywall("insufficient_credits"),
+    onUpgrade: () => openPaywall("pdf_import_upgrade"),
+  };
 
   // Empties the page of the Song it shows. Nothing is stopped on the server:
   // work that is running keeps running, and only this page stops following it.
@@ -3931,26 +3969,43 @@ export default function MainApp() {
     setCurrentSong(null);
   };
 
-  const openSong = (songId: string) => {
-    clearWorkspace();
+  // `inPlace` reloads the Song already on screen (its PDF import moved on): what is shown stays
+  // until the server's answer replaces it.
+  const openSong = (songId: string, { inPlace = false }: { inPlace?: boolean } = {}) => {
     shownSongIdRef.current = songId;
-    setSessionId(null);
-    setSongLoadState("loading");
-    const generation = workspaceGenerationRef.current;
+    if (!inPlace) {
+      clearWorkspace();
+      setSessionId(null);
+      setSongLoadState("loading");
+    }
+    let generation = workspaceGenerationRef.current;
     void (async () => {
       let workspace: SongWorkspace;
       try {
         workspace = await fetchWorkspace(songId);
       } catch (err) {
         if (workspaceGenerationRef.current !== generation) return;
+        if (inPlace) {
+          pdfImport.clearReading();
+          setError(err instanceof Error ? err.message : "Couldn't load this song.");
+          return;
+        }
         const missing =
           err instanceof ApiError && (err.status === 404 || err.code === "song_not_found");
         setSongLoadState(missing ? "unavailable" : "failed");
         return;
       }
       if (workspaceGenerationRef.current !== generation) return;
+      if (inPlace) {
+        clearWorkspace();
+        generation = workspaceGenerationRef.current;
+      }
 
-      const summary = workspace.score.score_summary ?? null;
+      // While a PDF import is open the Song has no score: after a Replace, the old one comes back
+      // only if the import ends without a new one.
+      const openImportId = workspace.song.activePdfImportId ?? null;
+      pdfImport.follow(openImportId);
+      const summary = openImportId ? null : workspace.score.score_summary ?? null;
       const rebuilt = rebuildChat(workspace.messages, workspace.jobs);
       // An older take's bubble keeps its audio, but must not push itself into
       // the player when its audio link is refreshed: the player holds the
@@ -3975,7 +4030,7 @@ export default function MainApp() {
       setScoreSummary(summary);
       setPerformanceMidi(summary?.performance_midi ?? null);
       setMessages(rebuilt.messages);
-      setMultiTrackAudioTracks(workspace.player.vocals.map(workspaceVocalTrack));
+      setMultiTrackAudioTracks(openImportId ? [] : workspace.player.vocals.map(workspaceVocalTrack));
       setExpandRepeats(workspace.player.repeats && summary?.repeat_expansion_available !== false);
       setInstrumentalBus({
         muted: workspace.player.bus.muted,
@@ -4001,6 +4056,8 @@ export default function MainApp() {
       }
       setSongLoadState("idle");
       requestChatAutoScroll();
+      // A Song whose only score was a refused or cancelled PDF has nothing to fetch.
+      if (openImportId || (!workspace.score.score_id && !summary)) return;
 
       try {
         const data = await fetchScoreXml(workspace.session_id);
@@ -4026,6 +4083,7 @@ export default function MainApp() {
     // Back on the start screen: the session effect makes a fresh session.
     shownSongIdRef.current = null;
     clearWorkspace();
+    pdfImport.follow(null);
     setSongLoadState("idle");
     setSessionId(null);
   }, [isAuthenticated, routeSongId, user?.uid]);
@@ -4503,10 +4561,22 @@ export default function MainApp() {
     [rememberSingAllJob]
   );
 
+  const shownJobSongId = routeSongId ?? sessionId;
+  const { marks: jobMarks, forget: forgetJobMarks } = useJobMarks({
+    uid: isAuthenticated ? user?.uid ?? null : null,
+    shownSongId: shownJobSongId,
+    imports: pdfImport.records,
+    singAlls: singAllJobs,
+    loadImport: pdfImport.load,
+    loadSingAll: loadSingAllJob,
+  });
+  const otherSongsPdfs = jobMarks.filter((mark) => mark.kind === "pdf" && mark.songId !== shownJobSongId);
+
   // The caller's running Sing All, from any Song: asked once on sign-in...
   useEffect(() => {
     if (!isAuthenticated || !user) {
       setActiveSingAll(null);
+      setSingAllJobs({});
       return;
     }
     let cancelled = false;
@@ -4644,10 +4714,27 @@ export default function MainApp() {
   const songSingAllRunning = songSingAllJobs.some((job) =>
     job.status === "running" || job.status === "needs_decision" ||
     job.package?.state === "mixing" || job.package?.state === "zipping");
-  const { state: songZipDownloadState, download: downloadSongZip } = useSongZip(
+  const { state: songZipDownloadState, download: downloadSongZip, building: songZipBuilding } = useSongZip(
     currentSong?.id ?? null, workspaceGenerationRef.current, vocalSources, songPackageStates,
-    savedReverbKey, flushMix, songSingAllRunning, workspaceGenerationRef, () => openPaywall("sing_all_topup"),
+    savedZipSound, flushMix, songSingAllRunning, workspaceGenerationRef, () => openPaywall("sing_all_topup"),
   );
+
+  // No new score goes into this Song while anything works in it: the user stops the work or waits
+  // for it. Every way of adding a score asks this. The server has the same rule for other tabs.
+  const uploadBlocked =
+    uploading || pdfReading || solfegeSettingsSaving || stopRequestInFlight || // reading, saving, stopping
+    awaitingReply || chatTurnInProgress || // a reply, a take, a split or a mix
+    singAllRunningHere || songSingAllRunning ||
+    pdfImport.active?.status === "repairing" ||
+    browserMixBounceActive || multiTrackExportProgress !== null || songZipBuilding;
+  // Read when a file arrives: work may have started since the picker or the popup opened.
+  const uploadBlockedRef = useRef(uploadBlocked);
+  uploadBlockedRef.current = uploadBlocked;
+  const uploadBlockedTitle = uploadBlocked ? UPLOAD_BLOCKED_MESSAGE : undefined;
+  const refuseWhileBusy = () => {
+    if (uploadBlockedRef.current) setNotice(UPLOAD_BLOCKED_MESSAGE);
+    return uploadBlockedRef.current;
+  };
 
   const handleSingAllRetryStarted = (job: SingAllProgress) => {
     setMessages((current) => [
@@ -5399,18 +5486,13 @@ export default function MainApp() {
   };
 
   // Puts a score into the session on screen: the first score of a new Song,
-  // or, with `replace`, a new score for the open Song. Replace stops the
-  // running work itself; any other upload waits for the work to end.
+  // or, with `replace`, a new score for the open Song.
   const handleUpload = async (
     file: File,
     demoSongId: string | null = null,
     options: { replace?: boolean } = {}
   ) => {
-    if (chatTurnInProgressRef.current && !options.replace) return;
-    if (browserMixBounceActive) {
-      setBrowserMixBounceError("Cancel the real-time mix download before replacing the score.");
-      return;
-    }
+    if (refuseWhileBusy()) return;
     if (creditsLocked) {
       openPaywall("upload_blocked");
       return;
@@ -5446,7 +5528,6 @@ export default function MainApp() {
           navigate(`/app/song/${uploadedSong.id}`, { replace: true });
         }
       }
-      if (options.replace) settleInterruptedBubbles(messages);
       const priorStream = activeSynthesisStreamRef.current;
       activeSynthesisStreamRef.current = null;
       if (priorStream) void priorStream.cancel();
@@ -5467,6 +5548,9 @@ export default function MainApp() {
       setActiveProgress(null);
       setStatus(null);
       setChatTurnBusy(false);
+      const replacedImport = pdfImport.active?.id;
+      pdfImport.follow(null);
+      if (replacedImport) pdfImport.load(replacedImport);
       const summary = uploadResponse.score_summary ?? null;
       if (uploadResponse.solfege_settings) {
         setSolfegeSystem(uploadResponse.solfege_settings.system);
@@ -5491,12 +5575,6 @@ export default function MainApp() {
       setActiveDemoSongId(demoSongId);
     } catch (err: any) {
       if (sessionEpochRef.current !== sessionEpoch) return;
-      if (options.replace && err instanceof ApiError && err.code === "stop_too_late") {
-        // Keep the file; the choice is offered again when the job has ended.
-        setNotice(STOP_TOO_LATE_NOTICE);
-        setPendingUpload({ file, demoSongId, waitForWorkToEnd: true });
-        return;
-      }
       const message = err?.message || "Upload failed.";
       if (isInsufficientCreditError(message)) {
         openPaywall("insufficient_credits", message);
@@ -5507,67 +5585,68 @@ export default function MainApp() {
     }
   };
 
-  // Replace stopped the open Song's work on the server, and this page stopped
-  // following it. Its bubbles are closed here, each with its job's last word.
-  const settleInterruptedBubbles = (shown: Message[]) => {
-    const interrupted = shown.filter((message) => message.isProgress);
-    if (!interrupted.length) return;
-    const interruptedIds = new Set(interrupted.map((message) => message.id));
-    setMessages((prev) =>
-      prev.map((message) =>
-        interruptedIds.has(message.id)
-          ? {
-              ...message,
-              isProgress: false,
-              // An export mix has no progress link to ask; say so here.
-              content: message.progressUrl
-                ? message.content
-                : appendProgressMessage(message.content, "Stopped."),
-            }
-          : message
-      )
-    );
-    interrupted.forEach((bubble) => {
-      if (!bubble.progressUrl) return;
-      void fetchProgress(progressUrlForJob(bubble.progressUrl, bubble.jobId))
-        .then((payload) => {
-          if (!isTerminalProgressStatus(payload.status)) return;
-          setMessages((prev) =>
-            prev.map((message) =>
-              message.id === bubble.id ? applyProgressToMessage(message, payload) : message
-            )
-          );
-        })
-        .catch(() => {
-          // The bubble is already closed; its last line is simply missing.
-        });
-    });
+  // Reads a PDF into the session on screen, then shows the Song as the server has it: the import
+  // is in its history, and it is open for choosing pages unless the PDF was refused.
+  const startPdfImport = async (file: File, options: { replace?: boolean } = {}) => {
+    if (refuseWhileBusy()) return;
+    if (creditsLocked) {
+      openPaywall("upload_blocked");
+      return;
+    }
+    setUploading(true);
+    setError(null);
+    handleMultiTrackStop();
+    requestChatAutoScroll();
+    const sessionEpoch = sessionEpochRef.current;
+    try {
+      const activeSessionId = sessionId ?? await ensureSession();
+      const record = await pdfImport.read(activeSessionId, file, Boolean(options.replace));
+      if (!record || sessionEpochRef.current !== sessionEpoch) return;
+      openSong(record.sessionId, { inPlace: true });
+      navigate(`/app/song/${record.sessionId}`, { replace: true });
+    } catch (err) {
+      if (sessionEpochRef.current !== sessionEpoch) return;
+      if (errorCode(err) === "credits_locked") openPaywall("upload_blocked");
+      // The chat shows every other reason, under "Added …".
+    } finally {
+      setUploading(false);
+    }
   };
+
+  // "New song" for a PDF: it is read on the start screen, once that has its fresh session.
+  const [pdfForNewSong, setPdfForNewSong] = useState<File | null>(null);
+  useEffect(() => {
+    if (!pdfForNewSong || routeSongId || currentSong || songLoadState !== "idle" || !sessionId) return;
+    setPdfForNewSong(null);
+    void startPdfImport(pdfForNewSong);
+  }, [pdfForNewSong, routeSongId, currentSong, songLoadState, sessionId]);
 
   // Every way of adding a score comes through here. With no Song open the
   // score starts one. With a Song open the user chooses: new Song, or replace.
   const requestUpload = (file: File, demoSongId: string | null = null) => {
-    if (songLoadState !== "idle") return;
+    if (songLoadState !== "idle" || refuseWhileBusy()) return;
+    const asPdf = pdfImport.limits.enabled && isPdf(file);
     if (!currentSong) {
-      void handleUpload(file, demoSongId);
-      return;
-    }
-    if (awaitingReply || uploading) return;
-    if (browserMixBounceActive) {
-      setBrowserMixBounceError("Cancel the real-time mix download before replacing the score.");
+      if (asPdf) void startPdfImport(file);
+      else void handleUpload(file, demoSongId);
       return;
     }
     if (creditsLocked) {
       openPaywall("upload_blocked");
       return;
     }
-    setPendingUpload({ file, demoSongId, waitForWorkToEnd: false });
+    setPendingUpload({ file, demoSongId });
   };
 
   // "New song" from the popup: the open Song stays as it is, with its work
   // still running, and the score goes into a Song of its own.
   const startNewSongWith = async (file: File, demoSongId: string | null) => {
     setPendingUpload(null);
+    if (pdfImport.limits.enabled && isPdf(file)) {
+      setPdfForNewSong(file);
+      navigate("/app");
+      return;
+    }
     setUploading(true);
     setError(null);
     const sessionEpoch = sessionEpochRef.current;
@@ -5592,15 +5671,9 @@ export default function MainApp() {
 
   const replaceScoreWith = (file: File, demoSongId: string | null) => {
     setPendingUpload(null);
-    void handleUpload(file, demoSongId, { replace: true });
+    if (pdfImport.limits.enabled && isPdf(file)) void startPdfImport(file, { replace: true });
+    else void handleUpload(file, demoSongId, { replace: true });
   };
-
-  // Replace was refused because the job was already finishing. Offer the
-  // choice again once that job has ended.
-  useEffect(() => {
-    if (!pendingUpload?.waitForWorkToEnd || chatTurnInProgress || singAllRunningHere) return;
-    setPendingUpload({ ...pendingUpload, waitForWorkToEnd: false });
-  }, [chatTurnInProgress, pendingUpload, singAllRunningHere]);
 
   // Enter and leaving the field both end up here; Escape marks the edit cancelled first.
   const commitTitleEdit = async () => {
@@ -5684,6 +5757,8 @@ export default function MainApp() {
     setJobKindPending(false);
     setStatus("Thinking...");
     setError(null);
+    // The chat moves on: "I couldn't read this PDF" must not stay below the new messages.
+    if (pdfImport.reading?.error) pdfImport.clearReading();
     appendMessage({
       id: crypto.randomUUID(),
       role: "user",
@@ -5862,10 +5937,13 @@ export default function MainApp() {
   };
 
   const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    if (creditsLocked || browserMixBounceActive || uploadBlocked) return;
+    event.preventDefault(); // the browser would open the file
+    if (uploadBlocked) event.dataTransfer.dropEffect = "none";
+    if (creditsLocked || uploadBlocked) return;
     if (!isDragging) setIsDragging(true);
   };
+
+  const dropOffered = isDragging && !uploadBlocked; // work may start while a file is held over the page
 
   const handleDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
     if (event.currentTarget.contains(event.relatedTarget as Node)) return;
@@ -5874,16 +5952,12 @@ export default function MainApp() {
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
-    if (uploadBlocked) return;
-    if (browserMixBounceActive) {
-      setBrowserMixBounceError("Cancel the real-time mix download before replacing the score.");
-      return;
-    }
+    setIsDragging(false);
+    if (uploadBlockedRef.current) return;
     if (creditsLocked) {
       openPaywall("drag_blocked");
       return;
     }
-    setIsDragging(false);
     const file = event.dataTransfer.files?.[0];
     if (file) requestUpload(file);
   };
@@ -6007,6 +6081,7 @@ export default function MainApp() {
               type="button"
               className="btn-secondary-inline sing-all-pill"
               data-testid="sing-all-pill"
+              aria-label={`Sing All · ${singAllPillStage(activeSingAll)}`}
               title={activeSingAll.songId === sessionId ? activeSingAll.title : `Open ${activeSingAll.title}`}
               disabled={activeSingAll.songId !== sessionId && !canLeaveSong}
               onClick={() => {
@@ -6017,6 +6092,21 @@ export default function MainApp() {
               <span>Sing All · {singAllPillStage(activeSingAll)}</span>
             </button>
           ) : null}
+          {otherSongsPdfs.map((mark) => (
+            <button
+              key={mark.id}
+              type="button"
+              className={clsx("btn-secondary-inline sing-all-pill", mark.state)}
+              data-testid="pdf-pill"
+              title={`Open ${mark.title}`}
+              aria-label={jobMarkLabel(mark)}
+              disabled={!canLeaveSong}
+              onClick={() => navigate(`/app/song/${mark.songId}`)}
+            >
+              <FileMusic size={14} aria-hidden="true" />
+              <span>{jobMarkLabel(mark)}</span>
+            </button>
+          ))}
           {currentSong ? (
             <button
               type="button"
@@ -6155,7 +6245,7 @@ export default function MainApp() {
         style={splitStyle}
       >
         <section
-          className={clsx("chat-panel", isDragging && "drag-active", { collapsed: chatCollapsed })}
+          className={clsx("chat-panel", dropOffered && "drag-active", { collapsed: chatCollapsed })}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -6183,9 +6273,9 @@ export default function MainApp() {
             </button>
           </div>
           <div className="chat-stream" ref={chatStreamRef} onScroll={handleChatScroll} data-testid="chat-stream">
-            {messages.length === 0 && (
+            {messages.length === 0 && !pdfImport.reading && (
               <div className="empty-state">
-                <p>Drop a MusicXML file here to begin.</p>
+                <p>{pdfImport.limits.enabled ? "Drop a PDF or MusicXML file here to begin." : "Drop a MusicXML file here to begin."}</p>
                 <p className="demo-song-links">
                   or try a demo song:{" "}
                   {DEMO_SONGS.map((song, index) => (
@@ -6194,7 +6284,7 @@ export default function MainApp() {
                       <button
                         type="button"
                         className="demo-song-link"
-                        disabled={uploading || browserMixBounceActive || uploadBlocked}
+                        disabled={uploadBlocked}
                         title={uploadBlockedTitle}
                         onClick={() => void loadDemoSong(song)}
                       >
@@ -6205,7 +6295,30 @@ export default function MainApp() {
                 </p>
               </div>
             )}
-            {messages.map((msg, index) => (
+            {messages.map((msg, index) => msg.pdfImportId ? (
+              <Fragment key={msg.id}>
+                {pdfImportEntries.added.has(msg.id) && pdfImport.records[msg.pdfImportId] ? (
+                  <div className="chat-message-group">
+                    <div className="chat-bubble user reveal">
+                      <p>Added {pdfImport.records[msg.pdfImportId].file.name}</p>
+                    </div>
+                  </div>
+                ) : null}
+                {pdfImportEntries.cards.has(msg.id) && pdfImport.records[msg.pdfImportId] ? (
+                  <div className="chat-message-group">
+                    <div className="chat-bubble assistant sing-all-inline-bubble reveal">
+                      <PdfImportCard
+                        record={pdfImport.records[msg.pdfImportId]}
+                        round={msg.pdfImportRound ?? 1}
+                        controls={pdfImport}
+                        {...pdfPaywall}
+                        onAddScore={() => scoreFileInputRef.current?.click()}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+              </Fragment>
+            ) : (
               <div className="chat-message-group" key={msg.id}>
               <div
                 className={clsx(
@@ -6330,7 +6443,7 @@ export default function MainApp() {
                     onZipDownload={() => void downloadSongZip("card")}
                     onTopUp={() => openPaywall("sing_all_topup")}
                     onUpgrade={() => openPaywall("sing_all_upgrade")}
-                    billingKey={`${billing.activePlanKey}:${available}`}
+                    billingKey={billingKey}
                     planKey={billing.activePlanKey}
                     demoSong={activeDemoSongId !== null}
                     onStop={handleSingAllStop}
@@ -6388,6 +6501,27 @@ export default function MainApp() {
               )}
               </div>
             ))}
+            {pdfImport.reading ? (
+              <>
+                <div className="chat-message-group">
+                  <div className="chat-bubble user reveal"><p>Added {pdfImport.reading.fileName}</p></div>
+                </div>
+                <div className="chat-message-group">
+                  <div className="chat-bubble assistant reveal">
+                    {pdfImport.reading.error ? (
+                      <>
+                        <p>{pdfImport.reading.error}</p>
+                        <button type="button" className="sing-all-link" onClick={() => scoreFileInputRef.current?.click()}>
+                          Upload a MusicXML file instead
+                        </button>
+                      </>
+                    ) : (
+                      <p role="status">Opening your PDF in the score panel…</p>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : null}
             {status && (
               <div className={clsx("chat-bubble", "assistant", "thinking-bubble")}>
                 <div className="thinking-dots" aria-label="Processing">
@@ -6397,9 +6531,9 @@ export default function MainApp() {
                 </div>
               </div>
             )}
-            {isDragging && (
+            {dropOffered && (
               <div className="drop-overlay">
-                <p>Release to upload your MusicXML file.</p>
+                <p>{pdfImport.limits.enabled ? "Release to add your PDF or MusicXML file." : "Release to upload your MusicXML file."}</p>
               </div>
             )}
           </div>
@@ -6410,7 +6544,7 @@ export default function MainApp() {
                 className="starting-conversation-button sing-all-trigger"
                 data-testid="sing-all-button"
                 data-tour="sing-all"
-                disabled={creditsLocked || browserMixBounceActive || chatTurnInProgress || singAllRunningHere}
+                disabled={creditsLocked || browserMixBounceActive || chatTurnInProgress || singAllRunningHere || pdfImportOpen}
                 title={singAllRunningHere ? "A Sing All is running" : undefined}
                 onClick={() => void sendMessage(SING_ALL_PROMPT)}
               >
@@ -6422,7 +6556,7 @@ export default function MainApp() {
                   key={suggestion}
                   type="button"
                   className="starting-conversation-button"
-                  disabled={creditsLocked || browserMixBounceActive || singAllRunningHere}
+                  disabled={creditsLocked || browserMixBounceActive || singAllRunningHere || pdfImportOpen}
                   title={singAllRunningHere ? "A Sing All is running" : undefined}
                   onClick={() => {
                     setInput(suggestion);
@@ -6512,8 +6646,8 @@ export default function MainApp() {
                         <Upload size={14} />
                       </span>
                       <span className="voice-picker-option-copy">
-                        <span className="voice-picker-option-name">Upload MusicXML…</span>
-                        <span className="voice-picker-option-meta">.musicxml, .xml or .mxl</span>
+                        <span className="voice-picker-option-name">{pdfImport.limits.enabled ? "Add a score…" : "Upload MusicXML…"}</span>
+                        <span className="voice-picker-option-meta">{pdfImport.limits.enabled ? "PDF, " : ""}.musicxml, .xml or .mxl</span>
                       </span>
                     </button>
                     <div className="score-picker-heading">Demo songs</div>
@@ -6544,9 +6678,9 @@ export default function MainApp() {
                   aria-haspopup="menu"
                   aria-expanded={scoreMenuOpen}
                   aria-label={uploading ? "Uploading score" : "Add a score"}
-                  data-tooltip={uploadBlockedTitle ?? (uploading ? "Uploading score…" : "Upload a score or load a demo song")}
+                  data-tooltip={uploading ? "Uploading score…" : uploadBlockedTitle ?? "Upload a score or load a demo song"}
                   title={uploadBlockedTitle}
-                  disabled={uploading || browserMixBounceActive || uploadBlocked}
+                  disabled={uploadBlocked}
                   onClick={() => {
                     setScoreMenuOpen((open) => !open);
                     setVoiceMenuOpen(false);
@@ -6560,8 +6694,8 @@ export default function MainApp() {
                   type="file"
                   hidden
                   data-testid="score-upload-input"
-                  accept=".musicxml,.xml,.mxl"
-                  disabled={uploading || creditsLocked || browserMixBounceActive || uploadBlocked}
+                  accept={pdfImport.limits.enabled ? ".musicxml,.xml,.mxl,.pdf" : ".musicxml,.xml,.mxl"}
+                  disabled={creditsLocked || uploadBlocked}
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     // Cleared so that choosing the same file again is still a change.
@@ -6800,18 +6934,19 @@ export default function MainApp() {
           />
 
           <section
-            className={clsx("score-panel", isDragging && "drag-active")}
+            className={clsx("score-panel", dropOffered && "drag-active", pdfImportOpen && "pdf-import-open")}
             aria-label="Score preview"
             data-testid="score-preview"
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
             onDrop={handleDrop}
           >
+          {pdfImportOpen ? <PdfImportPanel controls={pdfImport} {...pdfPaywall} /> : null}
           <div className="score-header">
               <div className="score-controls">
                 <div className="score-subtitles">
                   <span className="chat-subtitle">
-                    Latest upload only {audioUrl ? "· Audio ready" : ""}
+                    {scoreFromPdf ? "Converted from PDF" : "Latest upload only"} {audioUrl ? "· Audio ready" : ""}
                 </span>
                 {estimatedDurationLabel && (
                   <span className="score-estimate" title={estimatedDurationTitle}>
@@ -7146,7 +7281,7 @@ export default function MainApp() {
               ) : !score ? (
                 <div className="score-placeholder">
                   <div className="score-placeholder-content">
-                    <p>Upload a MusicXML file to render the score here.</p>
+                    <p>{pdfImport.limits.enabled ? "Add a PDF or a MusicXML file to see the score here." : "Upload a MusicXML file to render the score here."}</p>
                     <p className="demo-song-offer-label">No score handy? Try a demo song:</p>
                     <div className="demo-song-cards">
                       {DEMO_SONGS.map((song) => (
@@ -7154,7 +7289,7 @@ export default function MainApp() {
                           key={song.id}
                           type="button"
                           className="demo-song-card"
-                          disabled={uploading || browserMixBounceActive || uploadBlocked}
+                          disabled={uploadBlocked}
                           title={uploadBlockedTitle}
                           onClick={() => void loadDemoSong(song)}
                         >
@@ -7176,9 +7311,9 @@ export default function MainApp() {
               ) : null}
             </div>
           </div>
-          {isDragging && (
+          {dropOffered && (
             <div className="drop-overlay">
-              <p>Release to upload your MusicXML file.</p>
+              <p>{pdfImport.limits.enabled ? "Release to add your PDF or MusicXML file." : "Release to upload your MusicXML file."}</p>
             </div>
           )}
         </section>
@@ -7225,7 +7360,10 @@ export default function MainApp() {
           setSongsDrawerOpen(false);
           navigate(`/app/song/${songId}`);
         }}
+        jobMarks={jobMarks}
         onDeleted={(songId) => {
+          forgetJobMarks(songId);
+          pdfImport.forget(songId);
           if (songId !== shownSongIdRef.current) return;
           setSongsDrawerOpen(false);
           navigate("/app");
@@ -7271,11 +7409,10 @@ export default function MainApp() {
           }
         />
       ) : null}
-      {pendingUpload && !pendingUpload.waitForWorkToEnd ? (
+      {pendingUpload ? (
         <NewSongOrReplaceModal
           scoreName={pendingUpload.file.name}
-          working={chatTurnInProgress || singAllRunningHere}
-          singAllRunning={singAllRunningHere}
+          replaceBlocked={uploadBlockedTitle}
           onNewSong={() => void startNewSongWith(pendingUpload.file, pendingUpload.demoSongId)}
           onReplace={() => replaceScoreWith(pendingUpload.file, pendingUpload.demoSongId)}
           onCancel={() => setPendingUpload(null)}

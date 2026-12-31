@@ -79,7 +79,7 @@ export function singAllStart(quote: QuoteCounts, voiceChanged: boolean) {
 }
 
 export function singAllStartRefused(code?: string) {
-  const reason = code === "sing_all_already_running" ? "song_busy" : code;
+  const reason = code === "sing_all_already_running" || code === "pdf_import_open" ? "song_busy" : code;
   logAnalyticsEvent("sing_all_start_refused", {
     code: reason === "quote_changed" || reason === "not_enough_credits" || reason === "song_busy" ? reason : "other",
   });
@@ -206,4 +206,77 @@ export function shareControlUse(control: ShareControl) {
 
 export function shareCtaClick(target: "marketing_home" | "open_in_app" | "credits_page" | "license" | "brand") {
   logAnalyticsEvent("share_cta_click", { target });
+}
+
+// ---- PDF import (docs/specs/sig-246-pdf-import-ui-spec.md §7). No file names and no titles.
+
+export function pdfImportDropped(bytes: number, pages: number) {
+  logAnalyticsEvent("pdf_import_dropped", { bytes, pages });
+}
+
+export function pdfImportPagesShown(
+  views: { circled: number }[],
+  record: { file: { pageCount: number }; questions: unknown[] },
+) {
+  logAnalyticsEvent("pdf_import_pages_shown", {
+    pages: record.file.pageCount,
+    music_pages: views.length,
+    questions: record.questions.length,
+    circled_bars: views.reduce((n, view) => n + view.circled, 0),
+  });
+}
+
+export function pdfImportViewerOpened(page: number) {
+  logAnalyticsEvent("pdf_import_viewer_opened", { page });
+}
+
+export function pdfImportNoteOpened(kind: string) {
+  logAnalyticsEvent("pdf_import_note_opened", { kind });
+}
+
+export function pdfImportConvertClicked(fix: {
+  round: number; pages: number; circledBars: number; credits: number; titleEdited: boolean;
+}) {
+  logAnalyticsEvent("pdf_import_convert_clicked", {
+    round: fix.round,
+    pages: fix.pages,
+    circled_bars: fix.circledBars,
+    credits: fix.credits,
+    title_edited: fix.titleEdited,
+  });
+}
+
+/** An error the user was shown: `code` is ours, never the original message. */
+export function pdfImportErrorShown(step: "upload" | "quote" | "action" | "convert", code: string | null | undefined) {
+  logAnalyticsEvent("pdf_import_error_shown", { step, code: code || "unknown" });
+}
+
+export function pdfImportTopupOpened(needed: number) {
+  logAnalyticsEvent("pdf_import_topup_opened", { needed });
+}
+
+export function pdfImportUpgradeOpened(needed: number) {
+  logAnalyticsEvent("pdf_import_upgrade_opened", { needed });
+}
+
+export function pdfImportCancelled(round: number, downloaded: boolean) {
+  logAnalyticsEvent("pdf_import_cancelled", { round, downloaded });
+}
+
+export function pdfImportStopped(fraction: number) {
+  logAnalyticsEvent("pdf_import_stopped", { fraction });
+}
+
+export function pdfImportDoneSeen(charged: number) {
+  logAnalyticsEvent("pdf_import_done_seen", { charged });
+}
+
+export function pdfImportRoundSeen(round: { round: number; fixed: boolean; charged: number; itemsLeft: number }) {
+  logAnalyticsEvent("pdf_import_round_seen", {
+    round: round.round, fixed: round.fixed, charged: round.charged, items_left: round.itemsLeft,
+  });
+}
+
+export function pdfImportDownloaded(round: number) {
+  logAnalyticsEvent("pdf_import_downloaded", { round });
 }

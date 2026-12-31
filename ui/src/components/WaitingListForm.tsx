@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "../hooks/useAuth.tsx";
 import { requestMarketingOptIn, subscribeToWaitlist, verifyTurnstileToken } from "../api";
+import { marketingUrl } from "../constants";
 import { TurnstileChallenge } from "./TurnstileChallenge";
 import "./WaitingListForm.css";
 
@@ -160,7 +161,7 @@ export function WaitingListForm({ source }: WaitingListFormProps) {
       )}
       <p className="waitlist-legal">
         By joining, you agree to our{" "}
-        <a href="/legal/privacy" target="_blank" rel="noreferrer">
+        <a href={marketingUrl("/privacy")} target="_blank" rel="noreferrer">
           Privacy Policy
         </a>
         .

@@ -46,10 +46,6 @@ body.landing-active {
   overflow: hidden;
 }
 
-body.legal-active {
-  overflow: auto;
-}
-
 /* Global scroll fix */
 html,
 body {
@@ -78,13 +74,6 @@ body::before {
 }
 
 body.landing-active #root {
-  padding: 0;
-  height: auto;
-  min-height: 100vh;
-  align-items: stretch;
-}
-
-body.legal-active #root {
   padding: 0;
   height: auto;
   min-height: 100vh;
@@ -3273,6 +3262,16 @@ img.voice-picker-option-avatar {
     margin-left: auto;
   }
 
+  /* No room for a job's words: its icon and colour, and its name for screen readers. */
+  .header-actions .sing-all-pill {
+    flex: none;
+    padding: 4px 9px;
+  }
+
+  .header-actions .sing-all-pill span {
+    display: none;
+  }
+
   .app-shell .header-actions {
     width: 100%;
     justify-content: space-between;
@@ -4253,6 +4252,16 @@ img.voice-picker-option-avatar {
   white-space: nowrap;
   border-color: rgba(155, 134, 255, 0.55);
   color: var(--accent-strong);
+}
+
+.sing-all-pill.done {
+  border-color: rgba(127, 224, 166, 0.55);
+  color: #7fe0a6;
+}
+
+.sing-all-pill.failed {
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
 }
 
 .sing-all-pill span {

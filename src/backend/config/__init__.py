@@ -281,6 +281,11 @@ class Settings:
     sing_all_reconcile_worker_token: str = ""
     sing_all_reconcile_invoker_service_account: str = ""
     sing_all_reconcile_audience: str = ""
+    # Who may call /internal/pdf-imports: the repair job and the scheduled clean-up.
+    # The URL is this API's own, as they reach it. The token is for local dev.
+    pdf_import_api_url: str = ""
+    pdf_import_job_token: str = ""
+    pdf_import_job_service_account: str = ""
     sing_all_singing_transport: str = "dispatch"
     max_render_slots: int = 1
     sing_all_render_concurrency: int = 4
@@ -796,6 +801,9 @@ class Settings:
             ).strip().lower(),
             sing_all_reconcile_audience=(os.getenv("SING_ALL_RECONCILE_AUDIENCE", "").strip()
                                          or sing_all_reconcile_url),
+            pdf_import_api_url=os.getenv("PDF_IMPORT_API_URL", "").strip().rstrip("/"),
+            pdf_import_job_token=os.getenv("PDF_IMPORT_JOB_TOKEN", "").strip(),
+            pdf_import_job_service_account=os.getenv("PDF_IMPORT_JOB_SERVICE_ACCOUNT", "").strip().lower(),
             synthesis_premium_routing=synthesis_premium_routing,
             synthesis_premium_worker_url=synthesis_premium_worker_url,
             synthesis_premium_worker_audience=synthesis_premium_worker_audience,

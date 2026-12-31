@@ -97,7 +97,8 @@ def test_parent_reserves_only_chargeable_items_in_one_call(monkeypatch):
 def test_parent_guard_refuses_running_job_and_replaces_finished_pointer():
     job = _job()
     records = {"users/fake-user": {"activeSingAllJobId": "old-parent"},
-               "singAllJobs/old-parent": {"status": "running"}}
+               "singAllJobs/old-parent": {"status": "running"},
+               "sessions/fake-song": {"scoreId": "fake-score", "currentScoreVersion": 2}}
     guard = sing_all_store._JobReservationGuard(_Db(records), job)
     transaction = _Transaction()
     assert guard.read(transaction) == "sing_all_already_running"
@@ -112,6 +113,19 @@ def test_parent_guard_refuses_running_job_and_replaces_finished_pointer():
     ]
     assert transaction.writes[2][1] == "sessions/fake-song"
     assert transaction.writes[2][2]["history"]._values[0]["singAllJobId"] == "fake-parent"
+
+
+@pytest.mark.parametrize("song, start, retry", [
+    ({"activePdfImportId": "fake-import"}, "pdf_import_open", "pdf_import_open"),
+    ({"scoreId": "newer-score"}, "quote_changed", "score_changed"),
+    ({"currentScoreVersion": 3}, "quote_changed", "score_changed"),
+])
+def test_parent_guard_refuses_a_song_that_moved_on(monkeypatch, song, start, retry):
+    records = {"sessions/fake-song": {"scoreId": "fake-score", "currentScoreVersion": 2} | song,
+               "singAllJobs/fake-original": {"uid": "fake-user"}}
+    monkeypatch.setattr(sing_all_store, "retryable", lambda _job: True)
+    for job, reason in ((_job(), start), (_job() | {"retryOf": "fake-original"}, retry)):
+        assert sing_all_store._JobReservationGuard(_Db(records), job).read(_Transaction()) == reason
 
 
 def test_sing_all_history_has_link_and_factual_counts():
@@ -237,7 +251,7 @@ def test_finish_updates_parent_guard_and_receipt_together(monkeypatch):
 
 
 def _start_route(monkeypatch, *, changed=False, reserve_status="reserved",
-                 reserve_reason="not_enough_credits", billing=None):
+                 reserve_reason="not_enough_credits", billing=None, account=None):
     row = {"rowId": "a", "sourcePartId": "P1", "partId": "P1",
            "partName": "Made-up lead", "name": "Made-up lead", "split": False,
            "hasWords": True, "include": True, "voice": "voice_a",
@@ -277,6 +291,8 @@ def _start_route(monkeypatch, *, changed=False, reserve_status="reserved",
                          "stripeSubscriptionStatus": "active"} if billing is None else billing)}
     if billing == {}:
         user = {}
+    if account is not None:
+        user = dict(account)
     if reserve_reason == "sing_all_already_running":
         user["activeSingAllJobId"] = "other-parent"
     monkeypatch.setattr(main, "get_firestore_client", lambda: _Db({"users/owner": user}))
@@ -331,7 +347,7 @@ def test_sing_it_rejects_changed_score_before_reservation(monkeypatch):
     # A subscription whose first payment never went through was never paid for.
     {"activePlanKey": "solo_monthly", "billingInterval": "month", "stripeSubscriptionStatus": "incomplete"},
 ])
-def test_sing_it_refuses_a_user_without_a_paid_plan_before_reserving(monkeypatch, billing):
+def test_sing_it_refuses_a_user_without_a_paid_plan_or_a_pack_before_reserving(monkeypatch, billing):
     # The API refuses on its own: a client that skips the disabled button gets no job.
     endpoint, request, events = _start_route(monkeypatch, billing=billing)
     with pytest.raises(main.HTTPException) as caught:

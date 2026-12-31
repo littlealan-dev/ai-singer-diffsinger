@@ -25,7 +25,12 @@ def _number(value: float) -> str:
 
 
 def _rates() -> Dict[str, str]:
+    pdf = synthesis_pricing.pdf_import_rule()
+    doubts = pdf["circledBarsPerCredit"]
     return {
+        "pdf_base_credits": str(pdf["baseCredits"]),
+        "pdf_bars_per_credit": str(pdf["barsPerCredit"]),
+        "pdf_doubts_per_credit": "each bar in doubt" if doubts == 1 else f"every {doubts} bars in doubt",
         "vocal_credit_seconds": _number(synthesis_pricing.VOCAL_CREDIT_DURATION_SECONDS),
         "instrumental_credit_minutes": _number(synthesis_pricing.INSTRUMENTAL_CREDIT_DURATION_SECONDS / 60),
         "mix_credits_per_file": _number(synthesis_pricing.MIX_CREDITS_PER_FILE),

@@ -150,9 +150,22 @@
     font-size: 0.8rem;
 }
 
-.songs-drawer-working {
+.songs-drawer-working,
+.songs-drawer-job {
     color: var(--accent-strong);
     font-weight: 600;
+}
+
+.songs-drawer-job {
+    flex-basis: 100%;
+}
+
+.songs-drawer-job.done {
+    color: #7fe0a6;
+}
+
+.songs-drawer-job.failed {
+    color: #fca5a5;
 }
 
 .songs-drawer-row-actions {

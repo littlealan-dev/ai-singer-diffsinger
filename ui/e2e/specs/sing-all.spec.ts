@@ -2,7 +2,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { signInForRun } from "../accounts";
 import { ALL_TIPS_SEEN, firebaseIdToken, signInAsE2EUser } from "../auth";
+import { expectUploadBlocked } from "../support";
 
 // The Sing All card, on a mocked backend that answers as the API contracts in
 // docs/specs/sing-all-core-step3-spec.md and sing-all-mixes-step4-spec.md say: the chat
@@ -544,18 +546,13 @@ test("Stop next to Send asks first while this Song's Sing All runs", async ({ pa
   await expect(stop).toBeDisabled();
 });
 
-test("Replace on the Song of a running Sing All says it stops it", async ({ page }) => {
+test("no score can be added to the Song of a running Sing All", async ({ page }) => {
   const backend = await openSong(page, "sing-all-replace");
   backend.setJob(progress({ stage: "singing" }));
   await page.reload();
   await goToSong(page);
   await expect(page.getByTestId("stop-work")).toBeVisible();
-  await page.getByTestId("score-upload-input").setInputFiles(path.resolve("e2e/fixtures/basic-one-part.xml"));
-  const popup = page.getByRole("dialog", { name: "New song or replace?" });
-  await expect(popup).toContainText(
-    "Sing All is stopped. Parts already sung are kept and charged. The rest is refunded.",
-  );
-  await popup.getByRole("button", { name: "Cancel" }).click();
+  await expectUploadBlocked(page);
 });
 
 test("with takes in both modes, the player shows one mode's takes at a time", async ({ page }) => {
@@ -714,6 +711,19 @@ test("packaging shows Mixing, then Packing the zip; the ended card downloads the
   await barButton.click();
   expect((await again).suggestedFilename()).toBe("Test Hymn - Sing All.zip");
   expect(backend.downloads).toBe(2);
+});
+
+test("My songs says a Sing All is in progress, and its Song can't be deleted", async ({ page }) => {
+  await openSong(page, "sing-all-my-songs");
+  await page.route("**/songs?limit=*", (route) => route.fulfill({ json: { songs: [{ id: SONG, title: "Song", shared: false,
+    last_active_at: "2026-01-01T00:00:00Z", created_at: "2026-01-01T00:00:00Z", track_count: 0, status: "idle" }] } }));
+  await goToSong(page);
+  await openCard(page);
+  await page.getByTestId("sing-all-sing-it").click();
+  await expect(card(page)).toContainText("Packing the zip");
+  await page.getByTestId("my-songs").click();
+  await expect(page.getByTestId("song-job")).toHaveText("Sing All · In progress");
+  await expect(page.getByTestId("song-row").getByRole("button", { name: "Delete" })).toBeDisabled();
 });
 
 test("a job that ends while the tab is in the background chimes once and marks the title", async ({ page }) => {
@@ -875,10 +885,7 @@ test("signed out, the job link signs in first and then opens the Song", async ({
   }, ALL_TIPS_SEEN);
   await page.goto("/jobs/job-1");
   await expect(page.getByText("Sign in to open this song.")).toBeVisible();
-  await page.evaluate(async () => {
-    const firebase = await import("/src/firebase.ts");
-    await firebase.signInForE2E("e2e-sing-all-job-link-signed-out", "e2e-sing-all-job-link-signed-out@example.test");
-  });
+  await signInForRun(page, "e2e-sing-all-job-link-signed-out");
   await expect(page).toHaveURL(new RegExp(`/app/song/${SONG}$`));
   await expect(page.locator('[data-sing-all-job="job-1"]').getByTestId("sing-all-card")).toBeInViewport();
 });
@@ -1076,6 +1083,22 @@ test("a retry after the score changed says so", async ({ page }) => {
   await card(page).getByTestId("sing-all-retry").click();
   await expect(card(page).getByTestId("sing-all-retry-panel")).toContainText(
     "The score has changed since this job ended, so these takes can't be retried.");
+});
+
+test("a retry with too few credits offers Top up, or Upgrade without a plan or a pack", async ({ page }) => {
+  const backend = await openSong(page, "sing-all-retry-short");
+  startedEntry(backend);
+  backend.setJob(partialJob(), { active: false });
+  await goToSong(page);
+  for (const [code, button] of [["not_enough_credits", "Top up"], ["free_plan", "Upgrade to sing"]]) {
+    await page.reload();
+    await card(page).getByTestId("sing-all-retry").click();
+    const panel = card(page).getByTestId("sing-all-retry-panel");
+    backend.nextRetryStart({ status: 409, body: { detail: { code } } });
+    await panel.getByTestId("sing-all-retry-start").click();
+    await expect(panel).toContainText("You don't have enough credits for the retry.");
+    await expect(panel.getByRole("button", { name: button })).toBeVisible();
+  }
 });
 
 test("a retry job's earlier takes show as sung earlier on the receipt", async ({ page }) => {

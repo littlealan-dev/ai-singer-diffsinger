@@ -54,7 +54,7 @@
     transition: border-color 0.2s ease, background 0.2s ease;
 }
 
-.song-choice-option:hover {
+.song-choice-option:hover:not(:disabled) {
     background: rgba(255, 255, 255, 0.09);
 }
 
@@ -65,6 +65,11 @@
 
 .song-choice-option.primary:hover {
     background: rgba(155, 134, 255, 0.24);
+}
+
+.song-choice-option:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .song-choice-option:focus-visible {

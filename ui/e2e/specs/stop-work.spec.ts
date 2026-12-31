@@ -180,7 +180,7 @@ test("upload and demo controls stay disabled during work, and 409 appears in cha
   await sendSyntheticRequest(page);
   await expect(page.getByRole("button", { name: "Add a score" })).toBeDisabled();
   await expect(page.locator(".demo-song-card").first()).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Add a score" })).toHaveAttribute("title", "Stop the running work first");
+  await expect(page.getByRole("button", { name: "Add a score" })).toHaveAttribute("title", "Stop the current task or wait for it to finish before uploading a new score.");
   await expect(page.getByTestId("score-upload-input")).toBeDisabled();
   await page.getByTestId("stop-work").click();
   await expect.poll(backend.stopRequests).toBe(1);

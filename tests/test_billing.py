@@ -182,7 +182,7 @@ def billing_env(monkeypatch, firestore_emulator):
     monkeypatch.setenv("STRIPE_TOPUP_CANCEL_URL", "https://app.test/topup-cancel")
     monkeypatch.setenv("TOPUP_PACK_EXPIRY_DAYS", "180")
     monkeypatch.setenv("TOPUP_PACK_CREDIT_AMOUNT", "15")
-    monkeypatch.setenv("TOPUP_MAX_ACTIVE_PACKS", "3")
+    monkeypatch.setenv("TOPUP_MAX_ACTIVE_PACKS", "5")
     monkeypatch.setenv("TOPUP_CHECKOUT_HOLD_TTL_MINUTES", "30")
     monkeypatch.setenv("CHOIR_EARLY_SUPPORTER_ENABLED", "true")
     monkeypatch.setenv("MAX_EARLY_SUPPORTER_ENABLED", "true")
@@ -322,20 +322,6 @@ def test_who_counts_as_an_active_paid_user(billing, expected):
     assert has_active_paid_entitlement(billing) is expected
 
 
-def _make_active_paid(uid: str) -> None:
-    """Credit packs are sold to active paid users only."""
-    get_firestore_client().collection("users").document(uid).set(
-        {
-            "billing": {
-                "activePlanKey": "solo_monthly",
-                "billingInterval": "month",
-                "stripeSubscriptionStatus": "active",
-            }
-        },
-        merge=True,
-    )
-
-
 @pytest.mark.parametrize("embedded", [False, True])
 @pytest.mark.parametrize(
     "billing",
@@ -345,7 +331,7 @@ def _make_active_paid(uid: str) -> None:
         {"activePlanKey": "solo_monthly", "billingInterval": "month", "stripeSubscriptionStatus": "incomplete"},
     ],
 )
-def test_topup_checkout_is_refused_without_an_active_paid_plan(billing, embedded):
+def test_topup_checkout_is_open_without_a_paid_plan(billing, embedded):
     status = (billing or {}).get("stripeSubscriptionStatus", "none")
     uid = f"user-topup-not-paid-{embedded}-{status}"
     ensure_billing_state_for_login(uid, "not-paid@example.com")
@@ -354,17 +340,39 @@ def test_topup_checkout_is_refused_without_an_active_paid_plan(billing, embedded
     fake_stripe = _FakeStripeClient()
     create = create_embedded_topup_checkout_session if embedded else create_topup_checkout_session
 
-    with pytest.raises(BillingHttpError) as exc:
-        create(uid, "not-paid@example.com", config=get_billing_config(), stripe_client=fake_stripe)
+    result = create(uid, "not-paid@example.com", config=get_billing_config(), stripe_client=fake_stripe)
 
-    assert exc.value.status_code == 403
-    assert fake_stripe.created_checkout_sessions == []
+    assert result["maxQuantity"] == 5
+    assert fake_stripe.created_checkout_sessions[0]["metadata"]["purchaseType"] == "topup"
+
+
+@pytest.mark.parametrize(("active", "left"), [(3, 2), (4, 1), (5, 0)])
+def test_an_account_can_have_five_active_packs(active, left):
+    uid = f"user-topup-five-{active}"
+    ensure_billing_state_for_login(uid, "five@example.com")
+    db = get_firestore_client()
+    for index in range(active):
+        db.collection("topup_packs").document(f"{uid}-{index}").set({
+            "userId": uid, "packId": f"{uid}-{index}", "status": "active", "creditsRemaining": 30,
+            "creditsReserved": 0, "expiresAt": datetime.now(timezone.utc) + timedelta(days=90),
+        })
+    fake_stripe = _FakeStripeClient()
+
+    if left:
+        result = create_topup_checkout_session(
+            uid, "five@example.com", config=get_billing_config(), stripe_client=fake_stripe)
+        assert result["maxQuantity"] == left
+    else:
+        with pytest.raises(BillingHttpError, match="Maximum 5 active credit packs reached") as exc:
+            create_topup_checkout_session(
+                uid, "five@example.com", config=get_billing_config(), stripe_client=fake_stripe)
+        assert exc.value.status_code == 409
+        assert fake_stripe.created_checkout_sessions == []
 
 
 def test_create_topup_checkout_session_sets_adjustable_quantity_limit():
     uid = "user-topup-checkout"
     ensure_billing_state_for_login(uid, "topup@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
 
     result = create_topup_checkout_session(
@@ -375,13 +383,13 @@ def test_create_topup_checkout_session_sets_adjustable_quantity_limit():
     )
 
     assert result["url"] == "https://checkout.stripe.test/session"
-    assert result["maxQuantity"] == 3
+    assert result["maxQuantity"] == 5
     params = fake_stripe.created_checkout_sessions[0]
     assert params["mode"] == "payment"
     assert "expires_at" in params
     line_item = params["line_items"][0]
     assert line_item["price"] == "price_topup_15"
-    assert line_item["adjustable_quantity"]["maximum"] == 3
+    assert line_item["adjustable_quantity"]["maximum"] == 5
     assert params["metadata"]["purchaseType"] == "topup"
     hold = (
         get_firestore_client()
@@ -397,7 +405,6 @@ def test_create_topup_checkout_session_sets_adjustable_quantity_limit():
 def test_create_embedded_topup_checkout_session_uses_fixed_quantity_for_one_slot(monkeypatch):
     uid = "user-embedded-topup-one-slot"
     ensure_billing_state_for_login(uid, "embedded-one-slot@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
     monkeypatch.setattr(
@@ -422,7 +429,6 @@ def test_create_embedded_topup_checkout_session_uses_fixed_quantity_for_one_slot
 def test_create_embedded_topup_checkout_session_disables_redirects():
     uid = "user-embedded-topup"
     ensure_billing_state_for_login(uid, "embedded-topup@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
 
     result = create_embedded_topup_checkout_session(
@@ -435,7 +441,7 @@ def test_create_embedded_topup_checkout_session_disables_redirects():
     assert result["checkoutSessionId"] == "cs_test_123"
     assert result["clientSecret"] == "cs_secret_test_123"
     assert result["checkoutType"] == "topup"
-    assert result["maxQuantity"] == 3
+    assert result["maxQuantity"] == 5
     params = fake_stripe.created_checkout_sessions[0]
     assert params["ui_mode"] == "embedded_page"
     assert params["redirect_on_completion"] == "never"
@@ -459,7 +465,6 @@ def test_create_embedded_topup_checkout_session_disables_redirects():
 def test_topup_checkout_completed_grants_quantity_and_ledger():
     uid = "user-topup-webhook"
     get_or_create_credits(uid, "topup-webhook@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     create_topup_checkout_session(
         uid,
@@ -520,7 +525,6 @@ def test_topup_checkout_completed_grants_quantity_and_ledger():
 def test_sync_topup_checkout_session_applies_completed_payment_idempotently():
     uid = "user-topup-sync"
     get_or_create_credits(uid, "topup-sync@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     create_embedded_topup_checkout_session(
         uid,
@@ -583,7 +587,6 @@ def test_sync_topup_checkout_session_rejects_wrong_user():
     other_uid = "user-topup-sync-other"
     get_or_create_credits(uid, "topup-sync-owner@example.com")
     get_or_create_credits(other_uid, "topup-sync-other@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     create_embedded_topup_checkout_session(
         uid,
@@ -621,7 +624,6 @@ def test_sync_topup_checkout_session_rejects_wrong_user():
 def test_cancel_topup_checkout_session_releases_hold_and_expires_stripe_session():
     uid = "user-topup-cancel"
     get_or_create_credits(uid, "topup-cancel@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     create_embedded_topup_checkout_session(
         uid,
@@ -664,13 +666,12 @@ def test_cancel_topup_checkout_session_releases_hold_and_expires_stripe_session(
     hold = db.collection("topup_checkout_holds").document(hold_id).get().to_dict() or {}
     assert hold["status"] == "cancelled"
     assert hold["cancelReason"] == "client_abandoned_checkout"
-    assert second_checkout["maxQuantity"] == 3
+    assert second_checkout["maxQuantity"] == 5
 
 
 def test_cancel_topup_checkout_session_does_not_cancel_completed_payment():
     uid = "user-topup-cancel-complete"
     get_or_create_credits(uid, "topup-cancel-complete@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     create_embedded_topup_checkout_session(
         uid,
@@ -709,7 +710,6 @@ def test_cancel_topup_checkout_session_does_not_cancel_completed_payment():
 def test_expired_pending_topup_hold_is_marked_expired_and_does_not_block_checkout():
     uid = "user-topup-expired-hold"
     get_or_create_credits(uid, "topup-expired-hold@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     create_embedded_topup_checkout_session(
         uid,
@@ -734,7 +734,7 @@ def test_expired_pending_topup_hold_is_marked_expired_and_does_not_block_checkou
         stripe_client=fake_stripe,
     )
 
-    assert result["maxQuantity"] == 3
+    assert result["maxQuantity"] == 5
     old_hold = db.collection("topup_checkout_holds").document(hold_id).get().to_dict() or {}
     assert old_hold["status"] == "expired"
     assert old_hold["expiredAt"] >= expired_at
@@ -745,7 +745,6 @@ def test_topup_checkout_completed_fetches_sdk_line_item_objects(monkeypatch):
 
     uid = "user-topup-sdk-line-items"
     get_or_create_credits(uid, "topup-sdk-line-items@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     create_topup_checkout_session(
         uid,
@@ -3023,7 +3022,6 @@ def test_without_a_sale_a_credit_pack_holds_the_usual_amount():
 def test_a_checkout_started_in_the_sale_grants_the_sale_amount_even_after_it_ends():
     uid = "user-topup-sale"
     get_or_create_credits(uid, "topup-sale@example.com")
-    _make_active_paid(uid)
     fake_stripe = _FakeStripeClient()
     sale = dataclasses.replace(
         get_billing_config(),

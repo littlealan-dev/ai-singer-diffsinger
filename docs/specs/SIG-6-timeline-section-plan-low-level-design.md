@@ -53,7 +53,9 @@ Timeline sections remove global precedence: each measure range has one explicit 
   - `lyric_policy`: `fill_missing_only | replace_all | preserve_existing`
 
 ### 3.3 Hard rules
-- Sections per target must be sorted, non-overlapping, and contiguous from `1..max_measure`.
+- Sections per target must be sorted and cover each bar number of the source part exactly once, and no other bar (Alan, 2026-12-28).
+  Before, they ran from `1..max_measure`. An excerpt of bars 23–33 and 57–67 has sections for those bars only, and a
+  pickup numbered 0 is a bar like any other.
 - `rest` section must not contain source fields.
 - `derive` section must contain at least one of `melody_source` or `lyric_source`.
 

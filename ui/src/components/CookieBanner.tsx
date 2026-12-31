@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { marketingUrl } from "../constants";
 import { initAnalytics, logPageView } from "../firebase";
 
 type ConsentState = "unknown" | "granted" | "denied";
@@ -53,7 +54,7 @@ export default function CookieBanner() {
         <div className="cookie-banner__text">
           We use analytics cookies to understand how the site is used. You can accept or decline.
           See our{" "}
-          <a className="cookie-banner__link" href="/legal/privacy">
+          <a className="cookie-banner__link" href={marketingUrl("/privacy")}>
             Privacy Policy
           </a>
           .
