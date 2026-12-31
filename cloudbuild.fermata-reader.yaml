@@ -1,0 +1,7 @@
+# The PDF reader's image. Build with scripts/build_fermata_reader_prod.sh.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: [build, -t, "${_IMAGE}", .]
+images:
+  - ${_IMAGE}
+timeout: 1800s

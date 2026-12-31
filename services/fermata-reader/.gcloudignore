@@ -1,0 +1,8 @@
+# Upload filter for scripts/build_fermata_reader_prod.sh: only what the image is built from.
+/*
+!/Dockerfile
+!/Cargo.toml
+!/Cargo.lock
+!/src/
+!/vendor/
+.DS_Store

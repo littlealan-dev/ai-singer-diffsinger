@@ -213,9 +213,9 @@ Every line has `kind`, `t` (seconds) and `spent_usd`.
 
 - A cancelled or expired import's files are out of the user's reach at once.
 - A file that is too large or isn't a PDF is not kept, only logged.
-- The clean-up (`POST /internal/pdf-imports/sweep`) does the deleting. **LATER:** nothing calls it on a schedule yet. It needs a
-  Cloud Scheduler job every 10 minutes, and
-  it must be there before launch.
+- The clean-up (`POST /internal/pdf-imports/sweep`) does the deleting. Alan, 2026-12-31: by hand for now
+  (`scripts/clean_up_pdf_imports_prod.sh`). **LATER:** a Cloud Scheduler job every 10 minutes. Until then, files are kept
+  longer than 30 days unless someone runs it.
 
 ## 8. Deleting a Song
 
