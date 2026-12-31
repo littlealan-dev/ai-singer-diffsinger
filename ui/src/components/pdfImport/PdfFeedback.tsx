@@ -113,12 +113,12 @@ export default function PdfFeedback({ record, rate }: { record: PdfImport; rate:
           <X size={18} aria-hidden="true" />
         </button>
         <header className="feedback-prototype-header">
-          <h3 id={titleId}>How accurate is your score?</h3>
+          <h3 id={titleId}>How do you rate the conversion?</h3>
           <p>
-            Compare it with your PDF and tell us.{" "}
+            Tell us your score and feedback.{" "}
             {credits > 0
               ? `Any rating gives you ${credits} ${credits === 1 ? "credit" : "credits"} back${until ? `, until ${day(until)}` : ""}.`
-              : "Your rating helps us improve."}
+              : "It helps us improve."}
           </p>
         </header>
 

@@ -584,7 +584,8 @@ const later = (days: number) => new Date(Date.now() + days * 86_400_000).toISOSt
 test("a converted score can be rated: the form after the message, the claim, and what is sent", async ({ page }) => {
   const backend = await converted(page, "rate", { credits: 15, until: later(30), rating: null });
   const form = page.getByTestId("pdf-feedback");
-  await expect(form).toContainText(/Any rating gives you 15 credits back, until .+\./);
+  await expect(form.getByRole("heading")).toHaveText("How do you rate the conversion?");
+  await expect(form).toContainText(/Tell us your score and feedback\. Any rating gives you 15 credits back, until .+\./);
   const [message, box] = [await chat(page).getByText("Your score is ready.").boundingBox(), await form.boundingBox()];
   expect(box!.y).toBeGreaterThan(message!.y);
   const submit = form.getByRole("button", { name: "Submit to claim 15 cr" });
@@ -649,6 +650,7 @@ test("a claim that reaches the server too late says so, and is sent without cred
   await expect(form.getByRole("alert")).toHaveText("The time to claim credits is over. You can still send your rating.");
   await expect(form.getByRole("slider")).toHaveValue("70");
   await expect(form.getByRole("textbox")).toHaveValue("Two slurs missing");
+  await expect(form).toContainText("Tell us your score and feedback. It helps us improve.");
   backend.ratingAnswer = 0;
   backend.record = { ...backend.record, feedback: { credits: 0, until: null, rating: null } };
   await form.getByRole("button", { name: "Submit", exact: true }).click();

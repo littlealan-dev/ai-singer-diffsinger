@@ -12,7 +12,7 @@ It adds to the [backend spec](sig-246-pdf-import-backend-spec.md), the [UI spec]
 
 Right after a PDF is converted, a form appears in the chat under the "Your score is ready" message:
 
-1. **How accurate is your score?** A slider from 0 ("Unusable") to 100 ("100% accurate"), in steps of 1.
+1. **How do you rate the conversion?** A slider from 0 ("Unusable") to 100 ("100% accurate"), in steps of 1.
 2. **Any feedback or suggestions?** Free text, optional, up to 1,000 characters.
 
 The button says **Submit to claim 7 cr**. Any rating earns the same credits, so nobody gains by rating high.
@@ -92,7 +92,7 @@ A pack can't take its credits back when
 
 | State | What shows |
 |---|---|
-| Offer | "Compare it with your PDF and tell us. Any rating gives you 7 credits back, until 30 Jan 2027." Without credits: "… Your rating helps us improve." |
+| Offer | "Tell us your score and feedback. Any rating gives you 7 credits back, until 30 Jan 2027." Without credits: "… It helps us improve." |
 | Not rated yet | The slider's knob is grey, "Drag to rate", Submit off. No number is chosen for the user |
 | Rated | The number, large, "/ 100"; Submit on |
 | Sending | Submit off, so a double click sends once |
