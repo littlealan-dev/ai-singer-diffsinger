@@ -63,7 +63,7 @@ from src.backend.firebase_app import get_firestore_client
 from src.backend.app_help import APP_HELP
 from src.backend.reverb import ReverbChange, ReverbSpace
 from src.backend.sing_all import open_sing_all_result
-from src.backend.sing_all_store import active_job_for_song, child_allowed
+from src.backend.sing_all_store import active_job_for_song, child_allowed, pdf_import_open
 from src.backend.sing_all_prompts import quote_prompt, style_prompt
 from src.backend.preprocess_dispatch import PreprocessDispatcher, PreprocessDispatchError
 from src.backend.job_dispatch import (
@@ -718,7 +718,7 @@ class Orchestrator:
                     await self._append_chat_reply(session_id, response_message)
                     return {"type": "chat_text", "message": response_message}
                 if (self._should_start_preprocess_workflow(llm_response.tool_calls)
-                        and await self._sing_all_preprocess_handoff_refusal(user_id, session_id) is None):
+                        and await self._preprocess_handoff_refusal(user_id, session_id) is None):
                     explicit_verse_number = self._normalize_verse_number(
                         (snapshot.get("files") or {}).get(EXPLICIT_VERSE_METADATA_KEY)
                         if isinstance(snapshot.get("files"), dict)
@@ -3926,7 +3926,7 @@ class Orchestrator:
                     raise RuntimeError(
                         "Preprocess workflow handoff cannot start from inside a preprocess job."
                     )
-                refusal = await self._sing_all_preprocess_handoff_refusal(user_id, session_id)
+                refusal = await self._preprocess_handoff_refusal(user_id, session_id)
                 if refusal is not None:
                     pending_calls = list(followup_response.tool_calls)
                     pending_thought_summary = followup_response.thought_summary or ""
@@ -5900,24 +5900,24 @@ class Orchestrator:
         """Return True when default role requested a preprocess-model handoff."""
         return any(call.name == TOOL_START_PREPROCESS_WORKFLOW for call in tool_calls)
 
-    async def _sing_all_blocks_song(self, user_id: str, session_id: str) -> bool:
-        """A Sing All running in this Song blocks edits, except its own split children."""
+    async def _song_block_reason(self, user_id: str, session_id: str) -> Optional[str]:
+        """Why this Song takes no edits now: a Sing All (its own split children pass) or an open PDF import."""
         job = await asyncio.to_thread(active_job_for_song, user_id, session_id)
         if not job:
-            return False
+            return "pdf_import_open" if await asyncio.to_thread(pdf_import_open, session_id) else None
         context = _preprocess_job_context.get()
-        return not (context is not None and any(
-            item.get("childJobId") == context[0] for item in job.get("items") or []))
+        own_child = context is not None and any(
+            item.get("childJobId") == context[0] for item in job.get("items") or [])
+        return None if own_child else "sing_all_already_running"
 
-    async def _sing_all_preprocess_handoff_refusal(
+    async def _preprocess_handoff_refusal(
         self, user_id: str, session_id: str,
     ) -> Optional[Dict[str, str]]:
         """Guard workflow handoffs before they bypass the generic tool executor."""
         if self._settings.session_store != "firestore":
             return None
-        if await self._sing_all_blocks_song(user_id, session_id):
-            return {"status": "action_required", "reason": "sing_all_already_running"}
-        return None
+        reason = await self._song_block_reason(user_id, session_id)
+        return {"status": "action_required", "reason": reason} if reason else None
 
     def _build_preprocess_workflow_planning_context(
         self,
@@ -9047,7 +9047,7 @@ class Orchestrator:
                 summarize_payload(call.arguments),
             )
             if call.name == TOOL_START_PREPROCESS_WORKFLOW:
-                refusal = await self._sing_all_preprocess_handoff_refusal(user_id, session_id)
+                refusal = await self._preprocess_handoff_refusal(user_id, session_id)
                 if refusal is not None:
                     return ToolExecutionResult(
                         score=current_score,
@@ -9099,9 +9099,9 @@ class Orchestrator:
                 TOOL_REPARSE, TOOL_PREPROCESS_VOICE_PARTS, TOOL_PREPARE_SYNTHESIS_QUOTE,
                 TOOL_SYNTHESIZE, TOOL_ADD_SOLFEGE_VERSE, TOOL_MODIFY_SOLFEGE_SETTINGS,
                 TOOL_REPLACE_BIRTHDAY_NAME,
-            } and self._settings.session_store == "firestore" and await self._sing_all_blocks_song(
-                user_id, session_id):
-                refusal = {"status": "action_required", "reason": "sing_all_already_running"}
+            } and self._settings.session_store == "firestore" and (
+                reason := await self._song_block_reason(user_id, session_id)):
+                refusal = {"status": "action_required", "reason": reason}
                 return ToolExecutionResult(
                     score=current_score,
                     audio_response={"type": "chat_text", "message": ""},

@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { signInForRun } from "../accounts";
 import { ALL_TIPS_SEEN, firebaseIdToken, signInAsE2EUser } from "../auth";
+import { expectUploadBlocked } from "../support";
 
 // The Sing All card, on a mocked backend that answers as the API contracts in
 // docs/specs/sing-all-core-step3-spec.md and sing-all-mixes-step4-spec.md say: the chat
@@ -545,18 +546,13 @@ test("Stop next to Send asks first while this Song's Sing All runs", async ({ pa
   await expect(stop).toBeDisabled();
 });
 
-test("Replace on the Song of a running Sing All says it stops it", async ({ page }) => {
+test("no score can be added to the Song of a running Sing All", async ({ page }) => {
   const backend = await openSong(page, "sing-all-replace");
   backend.setJob(progress({ stage: "singing" }));
   await page.reload();
   await goToSong(page);
   await expect(page.getByTestId("stop-work")).toBeVisible();
-  await page.getByTestId("score-upload-input").setInputFiles(path.resolve("e2e/fixtures/basic-one-part.xml"));
-  const popup = page.getByRole("dialog", { name: "New song or replace?" });
-  await expect(popup).toContainText(
-    "Sing All is stopped. Parts already sung are kept and charged. The rest is refunded.",
-  );
-  await popup.getByRole("button", { name: "Cancel" }).click();
+  await expectUploadBlocked(page);
 });
 
 test("with takes in both modes, the player shows one mode's takes at a time", async ({ page }) => {

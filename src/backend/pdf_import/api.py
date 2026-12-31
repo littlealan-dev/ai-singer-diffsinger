@@ -24,7 +24,6 @@ from pydantic import BaseModel, model_serializer
 
 from src.backend import credits
 from src.backend.sing_all import available_balance_from_user
-from src.backend.sing_all_store import active_job_for_song
 from src.mcp.logging_utils import set_log_context
 from src.musicxml.full_score import full_score_from_musicxml
 
@@ -350,15 +349,17 @@ def song_is_converting(settings, uid, session_id):
     return job.refresh(store, record)["status"] == "repairing"  # ends a repair whose server died
 
 
-async def replace_import(settings, identifier, uid):
+async def replace_choice(settings, identifier, uid):
+    """Another score takes the place of the PDF whose pages are being chosen. A conversion is never stopped."""
     store = Store(settings)
     record = await asyncio.to_thread(_get, store, identifier, uid)
     if record["status"] == "choosing":
-        await asyncio.to_thread(store.end_choice, record, "cancelled", "replace")
-    elif record["status"] == "repairing":
-        stopped = await asyncio.to_thread(partial(finish, store, record, "stopped", by="replace"))
-        if stopped["status"] == "repairing":
-            raise ImportErrorCode(409, "song_busy")
+        try:
+            record = await asyncio.to_thread(store.end_choice, record, "cancelled", "replace")
+        except ImportErrorCode:  # Convert was pressed in another tab just now
+            record = await asyncio.to_thread(store.get, identifier, uid)
+    if record["status"] == "repairing":
+        raise ImportErrorCode(409, "song_busy")
 
 
 async def _body(request, code):
@@ -371,7 +372,7 @@ async def _body(request, code):
     return data
 
 
-def register(app, authenticate, require_credits, get_session, stop_work, commit, explain, require_job):
+def register(app, authenticate, require_credits, get_session, work_running, commit, explain, require_job):
     router = APIRouter()
 
     @app.exception_handler(ImportErrorCode)
@@ -418,26 +419,25 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
             await require_credits(uid, email)
         except HTTPException as exc:
             raise ImportErrorCode(402, "credits_locked") from exc
-        jobs = request.app.state.job_store
-        running = bool(
-            await asyncio.to_thread(jobs.list_active_jobs, user_id=uid, session_id=session_id)
-        ) or bool(await asyncio.to_thread(active_job_for_song, uid, session_id))
+
+        async def refuse_if_busy():
+            """The user stops the work, or waits for it. Replacing the score never stops it."""
+            if await asyncio.to_thread(
+                work_running, request.app.state.settings, request.app.state.job_store, uid, session_id
+            ):
+                raise ImportErrorCode(409, "song_busy")
+
+        await refuse_if_busy()
         replacing = replace.strip().lower() == "true"
-        if running and not replacing:
-            raise ImportErrorCode(409, "song_busy")
         prior = None
         if state.active_pdf_import_id:
             prior = await asyncio.to_thread(_get, store, state.active_pdf_import_id, uid)
-            if prior["status"] not in ("choosing", "repairing"):
+            if prior["status"] != "choosing":
                 prior = None
         with TemporaryDirectory(dir=store.root.parent) as directory:
             path = Path(directory) / "source.pdf"
             size, digest = await asyncio.to_thread(stage_pdf, file.file, path, limits.maxBytes)
-            if (
-                prior
-                and not replacing
-                and (prior["status"] != "choosing" or prior["file"]["sha256"] != digest)
-            ):
+            if prior and not replacing and prior["file"]["sha256"] != digest:
                 raise ImportErrorCode(409, "song_busy")
             stamp = now()
             record = dict(
@@ -479,22 +479,15 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
                 raise
         if (
             prior
-            and prior["status"] == "choosing"
             and prior["file"]["sha256"] == digest
             and prior["fermata"]["copyistRev"] == record["fermata"]["copyistRev"]
         ):
             return PdfImport.model_validate(prior)
-        if prior:
-            if not replacing or record["status"] == "refused":
+        await refuse_if_busy()  # work may have started while the PDF was read
+        if prior and record["status"] != "refused":
+            if not replacing:
                 raise ImportErrorCode(409, "song_busy")
-            await replace_import(request.app.state.settings, prior["id"], uid)
-        if running:
-            stopped = await stop_work(request, session_id=session_id, user_id=uid, state=state)
-            if (
-                any(j["result"] != "stopped" for j in stopped["jobs"])
-                or (stopped["singAll"] or {}).get("result") == "too_late"
-            ):
-                raise ImportErrorCode(409, "song_busy")
+            await replace_choice(request.app.state.settings, prior["id"], uid)
         return PdfImport.model_validate(await asyncio.to_thread(_persist, store, record, assets))
 
     @router.get("/pdf-imports/{identifier}")

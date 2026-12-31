@@ -46,6 +46,7 @@ def history(record, action, message=None):
 
 
 def busy(db, tx, record, user):
+    """True while a Sing All, or a take, split or mix, runs in the record's Song."""
     parent = user.get("activeSingAllJobId")
     if parent:
         job = read(db.collection("singAllJobs").document(parent), tx)
@@ -91,7 +92,8 @@ class Store(Records):
             if state.get("userId") != record["uid"]:
                 raise ImportErrorCode(404, "import_not_found")
             active = state.get("activePdfImportId")
-            if active:
+            # A PDF that was refused only says so in the chat; the one that is open stays open.
+            if active and record["status"] != "refused":
                 prior = read(self.ref(active), tx)
                 if (
                     prior.get("status") == "choosing"

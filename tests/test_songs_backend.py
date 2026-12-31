@@ -464,122 +464,47 @@ def _replace_upload(test_client, session_id, content=None):
     )
 
 
-def test_replace_stops_a_running_take_and_uploads(client, monkeypatch):
+@pytest.mark.parametrize("kind", ["synthesis", "preprocess", "export_mix"])
+@pytest.mark.parametrize("name", ["second.xml", "notes.txt"])
+def test_replace_is_refused_while_work_runs_and_changes_nothing(client, monkeypatch, kind, name):
     test_client, app = client
     session_id = _create_session(test_client)
     first = _upload_score(test_client, session_id).json()["score_id"]
-    take = _start_take(app, session_id, "done-take")
-    asyncio.run(app.state.sessions.record_take(session_id, "done-take", take))
-    _start_take(app, session_id, "running-take", status="running", kind="synthesis")
-    stopped = []
-
-    def stop_job(job_id):
-        stopped.append(job_id)
-        app.state.job_store.update_job(job_id, status="cancelled", cancelledBy="user")
-        return "stopped"
-
-    monkeypatch.setattr(app.state.job_store, "stop_job", stop_job)
-    monkeypatch.setattr("src.backend.main._release_stopped_reservation",
-                        lambda **_: asyncio.sleep(0, result=3))
-
-    # Without replace, work running still refuses before the file is read.
-    refused = _upload_score(test_client, session_id)
-    assert refused.status_code == 409 and refused.json()["code"] == "work_running"
-    assert stopped == []
-
-    response = _replace_upload(test_client, session_id)
-    assert response.status_code == 200
-    assert stopped == ["running-take"]
-    assert response.json()["score_id"] != first
-    workspace = test_client.get(f"/songs/{session_id}/workspace").json()
-    assert workspace["player"]["vocals"] == [] and workspace["player"]["score_id"] == response.json()["score_id"]
-    assert "3 credits" in workspace["messages"][-1]["content"]
-
-
-def test_replace_stops_a_running_split_and_uploads(client, monkeypatch):
-    test_client, app = client
-    session_id = _create_session(test_client)
-    first = _upload_score(test_client, session_id).json()["score_id"]
-    _start_take(app, session_id, "running-split", status="running", kind="preprocess")
-
-    def stop_job(job_id):
-        app.state.job_store.update_job(job_id, status="cancelled", cancelledBy="user")
-        return "stopped"
-
-    monkeypatch.setattr(app.state.job_store, "stop_job", stop_job)
-    monkeypatch.setattr(
-        "src.backend.main._release_stopped_reservation",
-        lambda **_: pytest.fail("a split has no take reservation to release"),
-    )
-
-    response = _replace_upload(test_client, session_id)
-    assert response.status_code == 200
-    assert response.json()["score_id"] != first
-    assert app.state.job_store.get_job("running-split")["status"] == "cancelled"
-    messages = test_client.get(f"/songs/{session_id}/workspace").json()["messages"]
-    assert any(message["content"] == backend_message("job.stop_split_history") for message in messages)
-
-
-@pytest.mark.parametrize("too_late", [False, True])
-def test_replace_stops_a_sing_all_before_replacing_the_score(client, monkeypatch, too_late):
-    test_client, _app = client
-    session_id = _create_session(test_client)
-    first = _upload_score(test_client, session_id).json()["score_id"]
-    parent = {
-        "jobId": "made-up-parent", "status": "running", "stage": "singing",
-        "revision": 0, "items": [{"type": "take", "childJobId": "made-up-child",
-                                  "status": "running" if too_late else "queued"}],
-    }
-    monkeypatch.setattr("src.backend.main.active_job_for_song", lambda *_: parent)
-    monkeypatch.setattr("src.backend.main.load_sing_all_job", lambda *_: parent)
-    def request_cancel(_job_id, fields, **_kwargs):
-        parent.update(fields)
-        return True
-    monkeypatch.setattr("src.backend.main.apply_sing_all_job", request_cancel)
-    async def reconcile(_self, _job_id):
-        parent["status"] = "completed" if too_late else "cancelled"
-    monkeypatch.setattr("src.backend.main.SingAllRunner.reconcile", reconcile)
-
-    response = _replace_upload(test_client, session_id)
-    if too_late:
-        assert response.status_code == 409 and response.json()["code"] == "stop_too_late"
-        assert _app.state.sessions._sessions[session_id].score_id == first
-    else:
-        assert response.status_code == 200
-        assert response.json()["score_id"] != first
-        assert parent["cancelRequested"] is True
-
-
-@pytest.mark.parametrize("result,kind", [("too_late", "synthesis"), ("too_late", "preprocess")])
-def test_replace_too_late_or_during_a_split_keeps_the_score(client, monkeypatch, result, kind):
-    test_client, app = client
-    session_id = _create_session(test_client)
-    first = _upload_score(test_client, session_id).json()["score_id"]
-    _start_take(app, session_id, "busy-job", status="running", kind=kind)
-    monkeypatch.setattr(app.state.job_store, "stop_job", lambda job_id: result)
-
-    response = _replace_upload(test_client, session_id)
-    assert response.status_code == 409
-    assert response.json() == {"code": "stop_too_late", "message": backend_message("upload.stop_too_late")}
-    assert app.state.sessions._sessions[session_id].score_id == first
-    assert app.state.job_store.get_job("busy-job")["status"] == "running"
-
-
-def test_replace_with_a_bad_file_stops_nothing(client, monkeypatch):
-    test_client, app = client
-    session_id = _create_session(test_client)
-    _upload_score(test_client, session_id)
-    _start_take(app, session_id, "running-take", status="running", kind="synthesis")
-    monkeypatch.setattr(app.state.job_store, "stop_job",
-                        lambda job_id: pytest.fail("a bad file must stop nothing"))
+    other = _create_session(test_client)
+    _start_take(app, session_id, "running-job", status="running", kind=kind)
+    monkeypatch.setattr(app.state.job_store, "stop_job", lambda _: pytest.fail("a new score must stop nothing"))
 
     response = test_client.post(
         f"/sessions/{session_id}/upload",
-        files={"file": ("bad.txt", b"not a score", "text/plain")},
+        files={"file": (name, b"<score-partwise version='3.1'></score-partwise>", "application/xml")},
         data={"replace": "true"},
     )
-    assert response.status_code == 400
-    assert app.state.job_store.get_job("running-take")["status"] == "running"
+    assert response.status_code == 409
+    assert response.json() == {"code": "work_running", "message": backend_message("upload.work_running")}
+    assert app.state.sessions._sessions[session_id].score_id == first
+    assert app.state.job_store.get_job("running-job")["status"] == "running"
+    assert _upload_score(test_client, other).status_code == 200  # another Song stays usable
+
+    app.state.job_store.update_job("running-job", status="cancelled")
+    assert _replace_upload(test_client, session_id).status_code == 200
+    assert app.state.sessions._sessions[session_id].score_id != first
+
+
+def test_work_that_starts_while_the_new_score_is_read_keeps_the_old_one(client, monkeypatch):
+    test_client, app = client
+    session_id = _create_session(test_client)
+    first = _upload_score(test_client, session_id).json()["score_id"]
+    parse = app.state.router.call_tool
+
+    def start_then_parse(name, args):
+        _start_take(app, session_id, "late-take", status="running", kind="synthesis")
+        return parse(name, args)
+
+    monkeypatch.setattr(app.state.router, "call_tool", start_then_parse)
+    response = _replace_upload(test_client, session_id)
+    assert response.status_code == 409 and response.json()["code"] == "work_running"
+    assert app.state.sessions._sessions[session_id].score_id == first
+    assert app.state.job_store.get_job("late-take")["status"] == "running"
 
 
 # ---- The take hook ----------------------------------------------------------

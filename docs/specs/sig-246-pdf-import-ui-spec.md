@@ -177,6 +177,10 @@ score.
   - the existing `creditsLocked` → paywall check;
   - the existing "this replaces the current score" confirmation, when the Song already has a score;
   - the size: over `maxBytes` → the `pdf_too_large` copy (§6.4).
+- **Not while the Song is busy** (Alan, 2026-12-31): while anything is read, sung, split, mixed, converted, zipped,
+  stopped or saved in the Song, no score can be added to it, of any kind. The menu, the file input, the demo songs, Replace and
+  both drop areas share one rule and one tooltip: "Stop the current task or wait for it to finish before uploading a new
+  score." New Song stays open.
 - **Song without a session yet.** As with upload, `ensureSession()` runs first.
 - **One way to change state: reload the Song.** Whenever an import starts, ends or changes round, the studio opens the
   Song again from the server, in place (`openSong(songId, { inPlace: true })`). The score, the chat, the follow-up
@@ -584,7 +588,7 @@ export type PdfImportQuote = {
 | `pdf_import_disabled` | 403 | the flag is off for this user | (the PDF option isn't offered) |
 | `not_pdf` | 400 | not a PDF by its bytes | "That file isn't a PDF. Add a PDF, or a .musicxml, .xml or .mxl file." |
 | `pdf_too_large` | 413 | over `maxBytes` | "This PDF is over {maxBytes/1 MB} MB. Try the pages you need as a smaller PDF." |
-| `song_busy` | 409 | the Song is singing or has another import, and `replace` wasn't set | the existing "busy" copy for uploads |
+| `song_busy` | 409 | anything runs in the Song, or it has another import and `replace` wasn't set | the existing "busy" copy for uploads |
 | `credits_locked` | 402 | the existing upload rule | the existing paywall |
 | `reader_unavailable` | 503 | the PDF reader service can't be reached (no record is made) | "I couldn't open PDFs just now. Try again in a minute." |
 | refused `pdf_scanned` | 201 | no printed staff lines (not a score, a scan or a photo) | "I couldn't find sheet music in this PDF. I can't read scans or photos. Try another PDF, or upload a MusicXML file instead." |

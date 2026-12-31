@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from functools import partial
 
 import pytest
 
@@ -828,7 +829,52 @@ def test_stale_quote_and_invalid_requests_do_not_reserve(reading):
     assert client.get(path).json()["status"] == "choosing"
 
 
-def test_replacing_running_import_releases_before_new_choice(reading, monkeypatch):
+PDF, MUSICXML = ("other.pdf", b"%PDF-replacement"), ("other.xml", b"<score-partwise/>")
+
+
+def _replace(client, record, file):
+    """The user chose Replace: a PDF or a MusicXML file for the same Song."""
+    route = "pdf-imports" if file is PDF else "upload"
+    return client.post(
+        f"/sessions/{record['sessionId']}/{route}", files={"file": file}, data={"replace": "true"}
+    )
+
+
+def _refused_as_busy(client, record):
+    pdf, xml = _replace(client, record, PDF), _replace(client, record, MUSICXML)
+    return (pdf.status_code, pdf.json()) == (409, {"code": "song_busy"}) and (
+        xml.status_code, xml.json()["code"]) == (409, "work_running")
+
+
+def _sing_all(record, name, *, score="example-score", retry_of=None):
+    """Sing it pressed in this Song, or Retry: a job of one take for 2 credits."""
+    job_id = f"{record['id']}-{name}"
+    return {
+        "jobId": job_id, "uid": record["uid"], "sessionId": record["sessionId"], "scoreId": score,
+        "status": "running", "stage": "singing", "revision": 0, "quote": {"total": 2, "scoreVersion": 1},
+        "items": [{
+            "itemId": "take:P1:lyrics", "type": "take", "rowId": "P1", "mode": "lyrics",
+            "childJobId": f"{job_id}-take", "creditsReserved": 2, "creditsCharged": 0,
+            "estimatedSeconds": 59, "unitSeconds": 30, "status": "queued",
+        }],
+    } | ({"retryOf": retry_of} if retry_of else {})
+
+
+def _scored_song(client, store, uid):
+    """A Song with a score, and no import."""
+    sid = client.post("/sessions").json()["session_id"]
+    record = {"id": sid, "uid": uid, "sessionId": sid}
+    store.session(record).update({"scoreId": "example-score", "currentScoreVersion": 1})
+    return record
+
+
+def _held(store, uid):
+    docs = store.db.collection("credit_reservations").where("userId", "==", uid).stream()
+    return sorted(doc.id for doc in docs if doc.get("status") == "pending")
+
+
+def test_replace_is_refused_while_anything_runs_and_stops_nothing(reading, monkeypatch):
+    from src.backend import song_zip
     from src.backend.pdf_import import job
 
     monkeypatch.setattr(job, "FAKE_SECONDS", 20)
@@ -836,11 +882,186 @@ def test_replacing_running_import_releases_before_new_choice(reading, monkeypatc
     record = _create(client, b"%PDF-original")
     path, body = _quote(client, record)
     assert client.post(path + "/repair", json=body).json()["status"] == "repairing"
+    assert _refused_as_busy(client, record)
+    assert client.get(path).json()["status"] == "repairing"
+    assert user.get().get("credits.reserved") == body["credits"]
+    assert store.session(record).get().get("activePdfImportId") == record["id"]
+    _create(client, b"%PDF-another-song")  # other Songs stay usable
+    assert client.post(path + "/stop").json()["status"] == "stopped"
+
+    take = store.db.collection("jobs").document()
+    for kind in ("synthesis", "preprocess", "export_mix"):
+        take.set({"userId": user.id, "sessionId": record["sessionId"], "jobKind": kind, "status": "running"})
+        assert _refused_as_busy(client, record), kind
+        assert take.get().get("status") == "running"
+    take.delete()
+
+    parent = store.db.collection("singAllJobs").document(f"{record['id']}-parent")
+    parent.set({"uid": user.id, "sessionId": record["sessionId"], "status": "running"})
+    user.update({"activeSingAllJobId": parent.id})
+    assert _refused_as_busy(client, record)
+    assert parent.get().to_dict() == {"uid": user.id, "sessionId": record["sessionId"], "status": "running"}
+    parent.update({"status": "completed"})
+
+    build = store.db.collection("songZipExports").document()
+    build.set({"uid": user.id, "sessionId": record["sessionId"], "state": "building", "updatedAt": song_zip._now()})
+    assert _refused_as_busy(client, record)
+    build.delete()
+    assert _replace(client, record, PDF).json()["status"] == "choosing"
+
+
+def test_another_pdf_takes_the_place_of_one_whose_pages_are_being_chosen(reading):
+    client, store, _user = reading
+    record = _create(client, b"%PDF-original")
     create = f"/sessions/{record['sessionId']}/pdf-imports"
-    files = {"file": ("other.pdf", b"%PDF-replacement")}
-    assert client.post(create, files=files).json() == {"code": "song_busy"}
-    other = client.post(create, files=files, data={"replace": "true"}).json()
+    assert client.post(create, files={"file": PDF}).json() == {"code": "song_busy"}  # not confirmed
+    other = _replace(client, record, PDF).json()
     assert other["status"] == "choosing"
     assert store.session(record).get().get("activePdfImportId") == other["id"]
-    assert client.get(path).json()["status"] == "stopped"
-    assert user.get().get("credits.reserved") == 0
+    assert client.get(f"/pdf-imports/{record['id']}").json()["status"] == "cancelled"
+
+
+def test_a_refused_pdf_says_why_and_keeps_the_chosen_pages(reading, monkeypatch):
+    from src.backend.pdf_import import api
+
+    client, store, _user = reading
+    record = _create(client, b"%PDF-original")
+    monkeypatch.setattr(api, "_inspect", lambda *_: (90, "other", "pdf_too_many_pages", None))
+    refused = _replace(client, record, PDF)
+    assert refused.status_code == 201
+    assert (refused.json()["status"], refused.json()["error"]["code"]) == ("refused", "pdf_too_many_pages")
+    song = store.session(record).get().to_dict()
+    assert song["activePdfImportId"] == record["id"]
+    assert [entry["pdfImportId"] for entry in song["history"]] == [record["id"], refused.json()["id"]]
+    assert client.get(f"/pdf-imports/{record['id']}").json()["status"] == "choosing"
+
+
+def test_convert_pressed_while_another_pdf_is_read_is_not_stopped(reading, monkeypatch):
+    from src.backend.pdf_import import api, job
+
+    monkeypatch.setattr(job, "FAKE_SECONDS", 20)
+    client, store, user = reading
+    record = _create(client, b"%PDF-original")
+    _, body = _quote(client, record)
+    read = api._read
+
+    def convert_then_read(*args):
+        job.reserve(store, store.get(record["id"], user.id), body)
+        return read(*args)
+
+    monkeypatch.setattr(api, "_read", convert_then_read)
+    assert _replace(client, record, PDF).json() == {"code": "song_busy"}
+    assert store.get(record["id"], user.id)["status"] == "repairing"
+    assert user.get().get("credits.reserved") == body["credits"]
+
+
+def test_the_score_write_itself_refuses_a_song_where_work_started(service, tmp_path):
+    import asyncio
+
+    from src.backend import main
+    from src.backend.session import SongBusyError
+
+    client, store, user = service
+    song = _scored_song(client, store, user.id)
+    parent = _sing_all(song, "running")
+    store.db.collection("singAllJobs").document(parent["jobId"]).set(parent)
+    user.update({"activeSingAllJobId": parent["jobId"]})
+    sessions = client.app.state.sessions
+    source = sessions.session_dir(song["sessionId"]) / "new.xml"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("<score-partwise/>")
+    with pytest.raises(SongBusyError):
+        asyncio.run(sessions.commit_uploaded_score(
+            song["sessionId"], score_id="new-score", score={"source_musicxml_path": str(source)},
+            summary={"parts": []}, files={},
+            busy=partial(main._work_running_in, user.id, song["sessionId"]),
+        ))
+    assert store.session(song).get().get("scoreId") == "example-score"
+
+
+@pytest.mark.parametrize("retry", [False, True], ids=["Sing it", "Retry"])
+def test_sing_all_cannot_start_while_a_pdf_is_converted_in_its_song(reading, monkeypatch, retry):
+    from src.backend import sing_all_store
+    from src.backend.pdf_import import job
+
+    monkeypatch.setattr(job, "FAKE_SECONDS", 20)
+    client, store, user = reading
+    record = _create(client, b"%PDF-original")
+    store.session(record).update({"scoreId": "example-score", "currentScoreVersion": 1})
+    path, body = _quote(client, record)
+    assert client.post(path + "/repair", json=body).json()["status"] == "repairing"
+    held = _held(store, user.id)
+    original = store.db.collection("singAllJobs").document(f"{record['id']}-original")
+    if retry:
+        monkeypatch.setattr(sing_all_store, "retryable", lambda _job: True)
+        original.set({"uid": user.id})
+    job_wanted = _sing_all(store.get(record["id"], user.id), "late", retry_of=original.id if retry else None)
+    result = sing_all_store.create_job_with_reservations(job_wanted)
+    assert (result.status, result.reason) == ("refused", "pdf_import_open")
+    assert _held(store, user.id) == held and user.get().get("credits.reserved") == body["credits"]
+    assert not store.db.collection("singAllJobs").document(job_wanted["jobId"]).get().exists
+    assert not retry or original.get().to_dict() == {"uid": user.id}
+
+    # Another Song can Sing All meanwhile.
+    other = _scored_song(client, store, user.id)
+    assert sing_all_store.create_job_with_reservations(_sing_all(other, "other")).status == "reserved"
+    assert user.get().get("credits.reserved") == body["credits"] + 2
+
+
+def test_a_pdf_cannot_be_opened_or_converted_while_its_song_sings_all(reading):
+    from src.backend import sing_all_store
+
+    client, store, user = reading
+    song = _scored_song(client, store, user.id)
+    assert sing_all_store.create_job_with_reservations(_sing_all(song, "first")).status == "reserved"
+    assert _replace(client, song, PDF).json() == {"code": "song_busy"}
+
+    # Even with its pages already chosen, Convert holds no credits.
+    record = _create(client, b"%PDF-original")
+    path, body = _quote(client, record)
+    parent = store.db.collection("singAllJobs").document(_sing_all(song, "first")["jobId"])
+    parent.update({"sessionId": record["sessionId"]})
+    assert client.post(path + "/repair", json=body).json() == {"code": "song_busy"}
+    assert user.get().get("credits.reserved") == 2
+
+
+def test_a_pdf_and_a_sing_all_at_the_same_moment_only_one_starts(reading):
+    """Two tabs. Whichever writes first wins; the other leaves nothing behind."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from src.backend import sing_all_store
+
+    client, store, user = reading
+    template = store.get(_create(client, b"%PDF-original")["id"], user.id)
+    for turn in range(4):
+        song = _scored_song(client, store, user.id)
+        parent = _sing_all(song, f"turn-{turn}")
+        record = template | {"id": f"{song['id']}-pdf", "sessionId": song["sessionId"]}
+        together = Barrier(2)
+
+        def sing(parent=parent, together=together):
+            together.wait()
+            return sing_all_store.create_job_with_reservations(parent).status == "reserved"
+
+        def open_pdf(record=record, together=together):
+            together.wait()
+            try:
+                store.create(record)
+            except ImportErrorCode as exc:
+                assert exc.code == "song_busy"
+                return False
+            return True
+
+        with ThreadPoolExecutor(2) as pool:
+            sang, opened = pool.submit(sing), pool.submit(open_pdf)
+            sang, opened = sang.result(), opened.result()
+        assert sang != opened
+        assert user.get().get("credits.reserved") == (2 if sang else 0)
+        assert bool(store.session(song).get().to_dict().get("activePdfImportId")) == opened
+        assert store.ref(record["id"]).get().exists == opened
+        if sang:
+            from src.backend.credits import release_credits
+
+            release_credits(user.id, parent["items"][0]["childJobId"])
+            user.update({"activeSingAllJobId": None})

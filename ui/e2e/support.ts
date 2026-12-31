@@ -1,4 +1,4 @@
-import type { APIRequestContext, Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { firebaseIdToken } from "./auth";
 
 const API_BASE = "http://127.0.0.1:8000";
@@ -77,4 +77,34 @@ export async function clearLocalArtifacts(page: Page, request: APIRequestContext
     "POST",
   );
   if (!response.ok()) throw new Error(`Unable to clear local artifacts: ${response.status()}`);
+}
+
+export const UPLOAD_BLOCKED = "Stop the current task or wait for it to finish before uploading a new score.";
+
+/** Drags a file over a panel and drops it. Says whether the overlay offered it, and that the browser didn't open it. */
+export async function dropFile(page: Page, panel: string, name: string, type = "application/xml") {
+  const drag = (event: string) => page.locator(panel).evaluate((element, [event, name, type]) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(["dropped"], name, { type }));
+    // dispatchEvent answers false when the page took the event over.
+    return !element.dispatchEvent(new DragEvent(event, { bubbles: true, cancelable: true, dataTransfer }));
+  }, [event, name, type]);
+  const over = await drag("dragover");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  const offered = await page.locator(".drop-overlay").count() > 0;
+  return { offered, handled: over && await drag("drop") };
+}
+
+/** Every way of adding a score to the open Song is off, and says why. */
+export async function expectUploadBlocked(page: Page) {
+  await expect(page.getByTestId("score-upload-input")).toBeDisabled();
+  const add = page.getByRole("button", { name: "Add a score" });
+  await expect(add).toBeDisabled();
+  await expect(add).toHaveAttribute("title", UPLOAD_BLOCKED);
+  for (const panel of [".chat-panel", ".score-panel"]) {
+    for (const [name, type] of [["dropped.xml", "application/xml"], ["dropped.pdf", "application/pdf"]]) {
+      expect(await dropFile(page, panel, name, type)).toEqual({ offered: false, handled: true });
+    }
+  }
+  await expect(page.getByRole("dialog", { name: "New song or replace?" })).toHaveCount(0);
 }

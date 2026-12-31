@@ -29,7 +29,8 @@ def mixes_environment(firestore_emulator, monkeypatch):
     suffix = uuid.uuid4().hex
     uid, session_id, job_id = f"example-user-{suffix}", f"example-song-{suffix}", f"example-job-{suffix}"
     get_or_create_credits(uid, "")
-    db.collection("sessions").document(session_id).set({"userId": uid, "history": []})
+    db.collection("sessions").document(session_id).set(
+        {"userId": uid, "history": [], "scoreId": "example-score", "currentScoreVersion": 1})
     yield db, uid, session_id, job_id
     db.collection("singAllJobs").document(job_id).delete()
     db.collection("sessions").document(session_id).delete()

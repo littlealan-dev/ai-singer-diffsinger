@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, AsyncIterator, Iterator, Literal, Optional
 import asyncio
 from contextlib import asynccontextmanager
+from functools import partial
 import hmac
 import json
 import time
@@ -101,7 +102,7 @@ from src.backend.sing_all_store import (
     active_job_for_song, answer_decision as answer_sing_all_decision_record,
     apply as apply_sing_all_job, count_zip_download, create_job_with_reservations,
     latest_judgment, running_jobs as running_sing_all_jobs,
-    load as load_sing_all_job,
+    load as load_sing_all_job, pdf_import_open,
     read_judgment, read_quote, read_style,
     save_judgment, save_quote, save_style,
 )
@@ -111,6 +112,7 @@ from src.backend.session import (
     FirestoreSessionStore,
     SessionMusicXmlUnavailableError,
     SessionStore,
+    SongBusyError,
     stored_musicxml_local_path,
 )
 from src.backend.firebase_app import (
@@ -1207,8 +1209,9 @@ def create_app() -> FastAPI:
     ) -> Dict[str, Any]:
         """Upload a MusicXML file, parse it, and attach to a session.
 
-        With replace="true" (the user chose Replace), running work is stopped
-        once the file has parsed, so a bad file stops nothing.
+        Refused while anything runs in the Song: the user stops the work, or waits for it.
+        With replace="true" (the user chose Replace), the score takes the place of a PDF
+        whose pages are being chosen, once the file has parsed.
         """
         sessions: SessionStore = request.app.state.sessions
         settings: Settings = request.app.state.settings
@@ -1217,15 +1220,11 @@ def create_app() -> FastAPI:
         await _require_active_credits(user_id, user_email)
         state = await _get_session_or_404(sessions, session_id, user_id)
         replace_requested = (replace or "").strip().lower() == "true"
-        work_running = bool(
-            await asyncio.to_thread(job_store.list_active_jobs, user_id=user_id, session_id=session_id)
-        ) or bool(await asyncio.to_thread(active_job_for_song, user_id, session_id))
         active_import = getattr(state, "active_pdf_import_id", None)
-        if (work_running or active_import) and not replace_requested:
-            return JSONResponse(
-                status_code=409,
-                content={"code": "work_running", "message": backend_message("upload.work_running")},
-            )
+        if (active_import and not replace_requested) or await asyncio.to_thread(
+            _song_work_running, settings, job_store, user_id, session_id
+        ):
+            return _song_error(409, "work_running", "upload.work_running")
 
         original_name = Path(file.filename or "").name
         suffix = Path(original_name).suffix.lower()
@@ -1263,7 +1262,7 @@ def create_app() -> FastAPI:
 
             return await commit_score_file(
                 session_id, user_id, temp_canonical_path, original_name, {},
-                request=request, state=state, work_running=work_running, active_import=active_import,
+                user_upload=True, active_import=active_import,
                 uploaded_path=temp_upload_path, suffix=suffix, content_type=file.content_type,
                 producer=getattr(request.state, "user_display_name", ""),
                 uploaded_bytes=uploaded_bytes, upload_write_ms=upload_write_ms,
@@ -1274,7 +1273,7 @@ def create_app() -> FastAPI:
 
     async def commit_score_file(
         session_id, user_id, path, display_name, extra_files, *,
-        request=None, state=None, work_running=False, active_import=None,
+        user_upload=False, active_import=None, replaces=None,
         uploaded_path=None, suffix=".xml", content_type="application/vnd.recordare.musicxml+xml",
         producer="", uploaded_bytes=None, upload_write_ms=0.0, normalize_mxl_ms=0.0,
     ):
@@ -1363,30 +1362,20 @@ def create_app() -> FastAPI:
             parse_score_ms,
             uploaded_bytes,
         )
-        if work_running:
-            # Replace: the file is good, so stop the work. Anything that
-            # could not be stopped finishes as normal, and the score stays.
-            stop = await _stop_song_work(
-                request, session_id=session_id, user_id=user_id, state=state
-            )
-            if (any(job["result"] != "stopped" for job in stop["jobs"])
-                    or (stop["singAll"] or {}).get("result") == "too_late"):
-                logger.info(
-                    "upload_replace_stop_too_late session_id=%s results=%s",
-                    session_id,
-                    [job["result"] for job in stop["jobs"]],
-                )
-                return JSONResponse(
-                    status_code=409,
-                    content={
-                        "code": "stop_too_late",
-                        "message": backend_message("upload.stop_too_late"),
-                    },
-                )
+        busy = None
+        if user_upload:
+            # Work may have started while the file was read. The score's own write asks again.
+            from src.backend.pdf_import.api import ImportErrorCode, replace_choice
 
-        if active_import:
-            from src.backend.pdf_import.api import replace_import
-            await replace_import(settings, active_import, user_id)
+            if await asyncio.to_thread(_song_work_running, settings, job_store, user_id, session_id):
+                return _song_error(409, "work_running", "upload.work_running")
+            if active_import:
+                try:
+                    await replace_choice(settings, active_import, user_id)
+                except ImportErrorCode:
+                    return _song_error(409, "work_running", "upload.work_running")
+            if settings.session_store == "firestore":
+                busy = partial(_work_running_in, user_id, session_id)
 
         score_id = uuid.uuid4().hex
         session_dir = sessions.session_dir(session_id) / "scores" / score_id / "upload"
@@ -1451,8 +1440,10 @@ def create_app() -> FastAPI:
             version = await sessions.commit_uploaded_score(
                 session_id, score_id=score_id, score=score, summary=score_summary, files=files,
                 file_name=original_name, score_info=score_info,
-                producer=producer,
+                producer=producer, replaces=replaces, busy=busy,
             )
+        except SongBusyError:
+            return _song_error(409, "work_running", "upload.work_running")
         except InvalidArgument as exc:
             # Firestore rejected the parsed score. Its error does not say which
             # field, and retrying the same file fails the same way.
@@ -2134,6 +2125,9 @@ def create_app() -> FastAPI:
         if (request.app.state.settings.session_store == "firestore"
                 and await asyncio.to_thread(active_job_for_song, user_id, session_id)):
             raise HTTPException(status_code=409, detail={"code": "sing_all_already_running"})
+        if (request.app.state.settings.session_store == "firestore"
+                and await asyncio.to_thread(pdf_import_open, session_id)):
+            raise HTTPException(status_code=409, detail={"code": "pdf_import_open"})
         try:
             result = await orchestrator.update_solfege_settings(
                 session_id,
@@ -2828,7 +2822,7 @@ def create_app() -> FastAPI:
 
     from src.backend.pdf_import.api import register
     register(app, _get_user_context_or_401, _require_active_credits, _get_session_or_404,
-             _stop_song_work, commit_score_file, app.state.orchestrator.explain_pdf_import,
+             _song_work_running, commit_score_file, app.state.orchestrator.explain_pdf_import,
              lambda request: _require_worker_caller(request, job_route(settings, PDF_IMPORT_KIND)))
     return app
 
@@ -3423,6 +3417,15 @@ def _song_work_running(settings: Settings, job_store: JobStore, user_id: str, se
     return (bool(active_job_for_song(user_id, session_id))
             or song_is_converting(settings, user_id, session_id)
             or song_zip.is_building(session_id, user_id))
+
+
+def _work_running_in(user_id: str, session_id: str, transaction: Any) -> bool:
+    """The jobs and Sing All part of `_song_work_running`, read inside a transaction."""
+    from src.backend.pdf_import.store import busy
+
+    db = get_firestore_client()
+    user = db.collection("users").document(user_id).get(transaction=transaction).to_dict() or {}
+    return busy(db, transaction, {"sessionId": session_id}, user)
 
 
 async def _with_song_status(job_store: JobStore, rows: list[Dict[str, Any]]) -> list[Dict[str, Any]]:

@@ -4,10 +4,8 @@ import "./NewSongOrReplaceModal.css";
 interface NewSongOrReplaceModalProps {
   /** The score waiting for the choice. */
   scoreName: string;
-  /** The open Song has work running, which Replace would stop. */
-  working: boolean;
-  /** The running work includes a Sing All, which Replace stops the same way as its Stop. */
-  singAllRunning?: boolean;
+  /** Why this Song takes no new score now: work started in it since the popup opened. */
+  replaceBlocked?: string;
   onNewSong: () => void;
   onReplace: () => void;
   onCancel: () => void;
@@ -16,8 +14,7 @@ interface NewSongOrReplaceModalProps {
 /** Asked when a score is added to a Song that already has one. */
 export default function NewSongOrReplaceModal({
   scoreName,
-  working,
-  singAllRunning = false,
+  replaceBlocked,
   onNewSong,
   onReplace,
   onCancel,
@@ -56,19 +53,15 @@ export default function NewSongOrReplaceModal({
           >
             <span className="song-choice-option-name">New song</span>
             <span className="song-choice-option-detail">
-              {working
+              {replaceBlocked
                 ? "Open this score as a new song. This song stays as it is, and its work keeps running."
                 : "Open this score as a new song. This song stays as it is."}
             </span>
           </button>
-          <button type="button" className="song-choice-option" onClick={onReplace}>
+          <button type="button" className="song-choice-option" disabled={Boolean(replaceBlocked)} title={replaceBlocked} onClick={onReplace}>
             <span className="song-choice-option-name">Replace</span>
             <span className="song-choice-option-detail">
-              {singAllRunning
-                ? "Put this score in this song. The chat stays, the player's tracks are cleared, and Sing All is stopped. Parts already sung are kept and charged. The rest is refunded."
-                : working
-                  ? "Put this score in this song. The chat stays, the player's tracks are cleared, and the running work is stopped."
-                  : "Put this score in this song. The chat stays and the player's tracks are cleared."}
+              {replaceBlocked ?? "Put this score in this song. The chat stays and the player's tracks are cleared."}
             </span>
           </button>
         </div>

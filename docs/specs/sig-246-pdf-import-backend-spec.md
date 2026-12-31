@@ -525,7 +525,9 @@ again. A round that runs out of budget doesn't end the import: it goes back to `
 ```
 create_import(session, file, replace):
     feature flag + allowlist, existing auth, owner check, _require_active_credits
-    if the Song has running work and not replace: 409 song_busy           # same rule as upload
+    if anything runs in the Song, also with replace: 409 song_busy        # same rule as upload; asked again
+                                                                          # after the reading, and in the write
+    a PDF whose pages are being chosen, and not replace: 409 song_busy
     stream to temp; > PDF_MAX_BYTES → 413 pdf_too_large
     not %PDF → 400 not_pdf
     encrypted, > PDF_MAX_PAGES → record status refused with code pdf_encrypted / pdf_too_many_pages
@@ -734,8 +736,16 @@ submit(path, changes, doubts, remaining):
 
     Changing the "Song title" box counts as an edit: Convert then renames the Song at once, as the header does.
   - `extra_files` adds `pdf_import_id`.
-- **Commit check:** before committing, the job re-reads `session.activePdfImportId`. If it is no longer this import
-  (the user replaced the score meanwhile), the job releases the credits and sets status `stopped`.
+- **A new score never stops running work** (Alan, 2026-12-31): the user stops it, or waits for it. PDF, MusicXML and
+  demo scores are refused while a take, split, mix, Sing All, conversion or ZIP runs in the Song.
+- **A Sing All and an import never share a Song.** Each one's start checks for the other inside its own reservation
+  transaction, a retry too, so the one that loses holds no credits. Chat tools that sing or change the score, and the
+  solfège settings, are refused with `pdf_import_open` while an import is open.
+- **Commit check:** Convert writes down the Song's score id and version (`repair.replaces`). The commit's transaction
+  refuses when they have changed, or when the import is no longer the Song's open one. The import then fails, and its
+  credits go back.
+- **A score that was added is never reported as failed:** a retry first asks the Song whether it took this import's
+  score (`files.pdf_import_id`), and then only finishes the rest.
 - **`FullScore`:** after the commit, the job writes `full_score.json` beside the score (§12).
 - **The chat message.** Per the rule that code never writes chat text, the job hands a payload
   (`pdf_import_result` or `pdf_import_failed`) to the chat model through the existing message-only follow-up
@@ -902,7 +912,7 @@ This is the fixed-amount pattern from the Song ZIP export, unchanged from the SI
 - **Settle** with `settle_fixed_reservation`, a thin public wrapper over `_settle_reservation_credits`
   (`at_most_estimate=True`), like `settle_mixes_reservation`. Wrap it; don't copy it.
 - **Each round** is its own reservation, `pdf-import-{importId}-{round}`.
-- **Release** on failure, stop or replace, and when a round fixed nothing.
+- **Release** on failure or stop, and when a round fixed nothing.
 - **Settle** a round that fixed something, as for `done`, though its file isn't committed yet (D4).
 - **Reservation TTL:** 3 h, which outlasts the 2 h task timeout plus start-up and one retry.
 - **Billing history label:** "Score import (PDF)".

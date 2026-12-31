@@ -46,7 +46,7 @@ The repair job's image has JSON logs on (`LOG_JSON=1`), so production needs no s
 | `done` | The score is in the Song, and charged | `charged`, `budget_usd`, `wall_s`, `p0`–`p2`, the fields of `agent_ended` |
 | `round_ended` | Out of budget or time, or the agent gave up | `fixed`, `reason`, `charged`, `itemsLeft`, the same |
 | `failed` | An error; the credits go back | `reason`, `step` (`start`, `load`, `sandbox`, `ai`, `save`, `lost`), `message`, the same |
-| `stopped` | Stopped | `by`: `user`, `replace`, or `job` when the import had moved on |
+| `stopped` | Stopped | `by`: `user`, or `job` when the import had moved on |
 | `cancelled`, `expired` | Never converted | `by` |
 
 - `gemini_usage`, with role `pdf_import`: one line per AI call, so the daily cost section counts them.

@@ -610,6 +610,7 @@ test("the recorded WAV has the room and all of its tail, and Off records it dry"
     await page.getByRole("button", { name: "Download mix in real time" }).click();
     await expect(page.getByRole("button", { name: "Cancel real-time mix download" })).toBeVisible();
     await expect(page.getByText("Bouncing mix")).toBeVisible();
+    await expect(page.getByTestId("score-upload-input")).toBeDisabled();
     await expect(trigger(page)).toBeDisabled();
     return readWav(await readFile((await (await download).path())!));
   };

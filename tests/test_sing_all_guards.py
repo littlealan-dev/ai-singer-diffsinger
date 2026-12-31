@@ -38,6 +38,7 @@ def _guarded_orchestrator(monkeypatch):
         orchestrator_module, "active_job_for_song",
         lambda _uid, session_id: {"status": "running"} if session_id == "active-song" else None,
     )
+    monkeypatch.setattr(orchestrator_module, "pdf_import_open", lambda session_id: session_id == "pdf-song")
     orchestrator = object.__new__(orchestrator_module.Orchestrator)
     orchestrator._logger = logging.getLogger(__name__)
     orchestrator._settings = SimpleNamespace(session_store="firestore")
@@ -64,6 +65,9 @@ def test_chat_edit_tools_refuse_active_song_and_reach_handler_in_other_song(monk
     refused = _run_tool(orchestrator, "active-song", name)
     assert refused.action_required_payload == {
         "status": "action_required", "reason": "sing_all_already_running"}
+    # A PDF's pages are being chosen or converted: the Song has no score to sing or change.
+    refused = _run_tool(orchestrator, "pdf-song", name)
+    assert refused.action_required_payload == {"status": "action_required", "reason": "pdf_import_open"}
     with pytest.raises(_ReachedTool):
         _run_tool(orchestrator, "other-song", name)
 
@@ -111,6 +115,7 @@ def test_solfege_settings_refuse_active_song_and_apply_in_other_song(monkeypatch
     monkeypatch.setattr(main, "_get_session_or_404", owned)
     monkeypatch.setattr(main, "active_job_for_song",
                         lambda _uid, song: {"status": "running"} if song == "active-song" else None)
+    monkeypatch.setattr(main, "pdf_import_open", lambda song: song == "pdf-song")
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         settings=SimpleNamespace(session_store="firestore"), sessions=object(),
         orchestrator=SimpleNamespace(update_solfege_settings=update))))
@@ -120,6 +125,9 @@ def test_solfege_settings_refuse_active_song_and_apply_in_other_song(monkeypatch
         asyncio.run(endpoint("active-song", request, payload))
     assert (caught.value.status_code, caught.value.detail) == (
         409, {"code": "sing_all_already_running"})
+    with pytest.raises(main.HTTPException) as caught:
+        asyncio.run(endpoint("pdf-song", request, payload))
+    assert (caught.value.status_code, caught.value.detail) == (409, {"code": "pdf_import_open"})
     assert asyncio.run(endpoint("other-song", request, payload))["settings"]["system"] == "fixed_do"
 
 

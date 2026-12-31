@@ -97,7 +97,8 @@ def test_parent_reserves_only_chargeable_items_in_one_call(monkeypatch):
 def test_parent_guard_refuses_running_job_and_replaces_finished_pointer():
     job = _job()
     records = {"users/fake-user": {"activeSingAllJobId": "old-parent"},
-               "singAllJobs/old-parent": {"status": "running"}}
+               "singAllJobs/old-parent": {"status": "running"},
+               "sessions/fake-song": {"scoreId": "fake-score", "currentScoreVersion": 2}}
     guard = sing_all_store._JobReservationGuard(_Db(records), job)
     transaction = _Transaction()
     assert guard.read(transaction) == "sing_all_already_running"
@@ -112,6 +113,19 @@ def test_parent_guard_refuses_running_job_and_replaces_finished_pointer():
     ]
     assert transaction.writes[2][1] == "sessions/fake-song"
     assert transaction.writes[2][2]["history"]._values[0]["singAllJobId"] == "fake-parent"
+
+
+@pytest.mark.parametrize("song, start, retry", [
+    ({"activePdfImportId": "fake-import"}, "pdf_import_open", "pdf_import_open"),
+    ({"scoreId": "newer-score"}, "quote_changed", "score_changed"),
+    ({"currentScoreVersion": 3}, "quote_changed", "score_changed"),
+])
+def test_parent_guard_refuses_a_song_that_moved_on(monkeypatch, song, start, retry):
+    records = {"sessions/fake-song": {"scoreId": "fake-score", "currentScoreVersion": 2} | song,
+               "singAllJobs/fake-original": {"uid": "fake-user"}}
+    monkeypatch.setattr(sing_all_store, "retryable", lambda _job: True)
+    for job, reason in ((_job(), start), (_job() | {"retryOf": "fake-original"}, retry)):
+        assert sing_all_store._JobReservationGuard(_Db(records), job).read(_Transaction()) == reason
 
 
 def test_sing_all_history_has_link_and_factual_counts():

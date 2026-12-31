@@ -79,7 +79,7 @@ export function singAllStart(quote: QuoteCounts, voiceChanged: boolean) {
 }
 
 export function singAllStartRefused(code?: string) {
-  const reason = code === "sing_all_already_running" ? "song_busy" : code;
+  const reason = code === "sing_all_already_running" || code === "pdf_import_open" ? "song_busy" : code;
   logAnalyticsEvent("sing_all_start_refused", {
     code: reason === "quote_changed" || reason === "not_enough_credits" || reason === "song_busy" ? reason : "other",
   });

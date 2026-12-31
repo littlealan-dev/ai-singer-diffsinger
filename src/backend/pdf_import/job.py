@@ -73,7 +73,7 @@ class ImportStartGuard:
             return "import_not_choosing"
         if datetime.fromisoformat(q["expiresAt"]) <= now():
             return "quote_expired"
-        state = read(self.song, transaction)
+        self.state = state = read(self.song, transaction)
         user = read(self.user, transaction)
         if (
             state.get("userId") != q["uid"]
@@ -109,6 +109,8 @@ class ImportStartGuard:
             notes=[],
             liveScore=None,
             versions=_versions(),
+            # The result may only take the place of this score.
+            replaces=dict(scoreId=self.state.get("scoreId"), version=self.state.get("currentScoreVersion")),
         )
         patch = dict(
             status="repairing",
@@ -204,6 +206,7 @@ async def _commit(commit, record, path, result):
         f"{Path(record['file']['name']).stem}.musicxml",
         {"pdf_import_id": record["id"], "full_score_path": result["fullScorePath"]},
         producer=record["repair"].get("producer", ""),
+        replaces=record["repair"].get("replaces"),
     )
     result["scoreId"] = response["score_id"]
 

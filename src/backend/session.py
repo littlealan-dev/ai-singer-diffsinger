@@ -28,6 +28,10 @@ _T = TypeVar("_T")
 _UNCHANGED = object()
 
 
+class SongBusyError(RuntimeError):
+    """Work started in the Song while its new score was being read."""
+
+
 class SessionMusicXmlUnavailableError(RuntimeError):
     """Raised when a session's active MusicXML cannot be recovered."""
 
@@ -192,7 +196,13 @@ class WorkspacePersistence:
         return storage_path
 
     async def commit_uploaded_score(self, session_id, *, score_id, score, summary, files,
-                                    file_name=None, score_info=None, producer=None):
+                                    file_name=None, score_info=None, producer=None,
+                                    replaces=None, busy=None):
+        """Make a file the Song's score.
+
+        `replaces` is the score a PDF import was started on: {"scoreId", "version"}.
+        `busy(transaction)` says whether work runs in the Song; it is asked in the write itself.
+        """
         snapshot = await self.get_snapshot(session_id, None)
         path = await asyncio.to_thread(
             self._stage_score, session_id, snapshot["user_id"], score_id, 1, score
@@ -203,6 +213,11 @@ class WorkspacePersistence:
             imported = files.get("pdf_import_id")
             if imported and data.get("activePdfImportId") != imported:
                 raise ValueError("PDF import was replaced before commit")
+            if replaces and (data.get("scoreId"), data.get("currentScoreVersion")) != (
+                    replaces["scoreId"], replaces["version"]):
+                raise ValueError("The Song's score changed before commit")
+            if not imported and data.get("activePdfImportId"):
+                raise SongBusyError(session_id)
             player = {**songs.empty_player(snapshot["user_id"], score_id),
                       "reverb": reverb.DEFAULT_REVERB.stored()}
             return {
@@ -217,7 +232,7 @@ class WorkspacePersistence:
                 "lastPreprocessPlan": None, "lastSuccessfulPreprocessPlan": None,
                 "solfegeSettings": _default_solfege_settings(),
             }, ("player", player)
-        await self._change_workspace(session_id, commit)
+        await self._change_workspace(session_id, commit, busy=busy)
         return 1
 
     async def _save_score(self, session_id, score, *, summary=_UNCHANGED,
@@ -300,7 +315,7 @@ class SessionStore(WorkspacePersistence):
         self._lock = asyncio.Lock()
         self._shares: Dict[str, Dict[str, Any]] = {}
 
-    async def _change_workspace(self, session_id, change):
+    async def _change_workspace(self, session_id, change, busy=None):
         async with self._lock:
             state = self._sessions[session_id]
             data = {key: copy.deepcopy(getattr(state, attr)) for key, attr in _WORKSPACE_FIELDS.items()}
@@ -841,7 +856,7 @@ class FirestoreSessionStore(WorkspacePersistence):
         """Return the Firestore document reference for a session."""
         return self._client.collection(self._collection).document(session_id)
 
-    async def _change_workspace(self, session_id, change):
+    async def _change_workspace(self, session_id, change, busy=None):
         def run():
             doc_ref = self._doc_ref(session_id)
             @firestore.transactional
@@ -849,6 +864,8 @@ class FirestoreSessionStore(WorkspacePersistence):
                 snapshot = doc_ref.get(transaction=txn)
                 if not snapshot.exists:
                     raise KeyError(session_id)
+                if busy and busy(txn):
+                    raise SongBusyError(session_id)
                 updates, job = change(snapshot.to_dict() or {})
                 job_ref = None
                 if job and job[0] == "create":

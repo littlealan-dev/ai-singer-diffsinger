@@ -621,7 +621,7 @@ const API_REQUEST_TIMEOUT_SECONDS = parsePositiveNumber(
 
 /**
  * A failed request whose body named a code, e.g. `song_not_found` or
- * `stop_too_late`. Callers branch on `code`, never on the message text.
+ * `work_running`. Callers branch on `code`, never on the message text.
  */
 export class ApiError extends Error {
   readonly status: number;
@@ -1012,7 +1012,7 @@ export async function requestMarketingOptIn(
 }
 
 export type UploadScoreOptions = {
-  /** The user chose Replace: stop the Song's running work, then upload. */
+  /** The user chose Replace: the score may take the place of a PDF whose pages are being chosen. */
   replace?: boolean;
 };
 

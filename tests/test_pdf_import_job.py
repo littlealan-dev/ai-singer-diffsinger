@@ -280,6 +280,18 @@ def test_a_score_that_cannot_be_added_charges_nothing(finishing, monkeypatch):
     assert user.get().get("credits.balance") == 500 and told[0]["type"] == "pdf_import_failed"
 
 
+@pytest.mark.parametrize("changed", [{"scoreId": "newer-score"}, {"currentScoreVersion": 7}])
+def test_a_converted_score_never_takes_the_place_of_another_one(finishing, changed):
+    client, store, user, record, _path, told = finishing
+    _save(store, record, "done")
+    store.session(record).update(changed)
+    assert client.post(f"/internal/pdf-imports/{record['id']}/finish").status_code == 200
+    kept = store.session(record).get().to_dict()
+    assert {key: kept[key] for key in changed} == changed
+    assert store.get(record["id"], user.id)["status"] == "failed" and told[0]["type"] == "pdf_import_failed"
+    assert user.get().get("credits.balance") == 500 and user.get().get("credits.reserved") == 0
+
+
 @pytest.mark.parametrize("saved", [True, False], ids=["with its outcome", "without"])
 def test_the_clean_up_ends_a_job_that_went_silent(finishing, caplog, saved):
     client, store, user, record, path, _ = finishing

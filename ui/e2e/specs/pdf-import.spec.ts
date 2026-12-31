@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { signInAsE2EUser } from "../auth";
-import { chooseReplace } from "../support";
+import { chooseReplace, expectUploadBlocked } from "../support";
 
 // PDF import (docs/specs/sig-246-pdf-import-ui-spec.md §8) on a mocked backend that answers as §6 says. The
 // PDF is a real one, drawn here and by PDF.js in the app: its bars are where the page map says.
@@ -909,6 +909,20 @@ test("Replace: the old score is out of play while the import is open, and back a
   await expect(page.locator(".score-header")).toBeVisible();
   await expect(page.getByTestId("score-preview").locator("svg").first()).toBeVisible();
   await expect(page.getByTestId("sing-all-button")).toBeEnabled();
+});
+
+test("no score can be added while a PDF is converted, but one can while its pages are chosen", async ({ page }) => {
+  const backend = await start(page, "busy", { existingScore: true });
+  await page.goto(`/app/song/${SONG}`);
+  await expect(page.getByTestId("sing-all-button")).toBeEnabled();
+  await addPdf(page);
+  await chooseReplace(page);
+  await expect(convertIt(page)).toBeEnabled();
+  await expect(page.getByTestId("score-upload-input")).toBeEnabled();
+  await convertIt(page).click();
+  await expect(card(page)).toContainText("Converting your PDF");
+  await expectUploadBlocked(page);
+  expect(backend.creates).toHaveLength(1);
 });
 
 test("New song from an open Song reads the PDF into a Song of its own", async ({ page }) => {

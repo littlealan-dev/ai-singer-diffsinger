@@ -157,8 +157,8 @@ const SCORE_PREVIEW_RENDER_ERROR =
   "This score was uploaded, but its notation data looks malformed and cannot be rendered in the preview.";
 const BROWSER_MIX_BOUNCE_MAX_DURATION_SECONDS = 5 * 60;
 const BROWSER_MIX_RECORDING_MIME_TYPE = "audio/wav";
-const STOP_TOO_LATE_NOTICE =
-  "The current job is just finishing and can't be stopped. You can choose again when it ends.";
+const UPLOAD_BLOCKED_MESSAGE =
+  "Stop the current task or wait for it to finish before uploading a new score.";
 const REPEATS_UNAVAILABLE_MESSAGE =
   "Repeats: unavailable. This score's repeat marks can't be followed, so it sings in written order";
 
@@ -1748,8 +1748,6 @@ type SongLoadState = "idle" | "loading" | "unavailable" | "failed";
 type PendingUpload = {
   file: File;
   demoSongId: string | null;
-  // Replace was refused because the job was already finishing; ask again when it ends.
-  waitForWorkToEnd: boolean;
 };
 
 type MixSaveState = {
@@ -2043,7 +2041,7 @@ function useSongZip(
     message: quote?.blocked === "no_takes" ? "No sung parts to download yet." :
       message ?? (quote?.state === "failed" ? SONG_ZIP_FAILED : null),
   };
-  return { state, download };
+  return { state, download, building: busy || quote?.state === "building" };
 }
 
 export default function MainApp() {
@@ -2243,14 +2241,6 @@ export default function MainApp() {
   const [songsDrawerOpen, setSongsDrawerOpen] = useState(false);
   const [titleDraft, setTitleDraft] = useState<string | null>(null);
   const titleEditCancelledRef = useRef(false);
-  // With a Song open, a score can be added while work runs: the popup offers
-  // New song or Replace. Only the wait for the assistant's reply blocks it.
-  const uploadBlocked = currentSong ? awaitingReply : chatTurnInProgress;
-  const uploadBlockedTitle = !uploadBlocked
-    ? undefined
-    : currentSong
-      ? "Wait for the reply first"
-      : "Stop the running work first";
   // A reply can't be picked up again, so the Song can't be left while one is awaited.
   const canLeaveSong = !awaitingReply && !uploading;
   // Goes up whenever the mix on screen is, by definition, the saved one: a
@@ -4724,10 +4714,27 @@ export default function MainApp() {
   const songSingAllRunning = songSingAllJobs.some((job) =>
     job.status === "running" || job.status === "needs_decision" ||
     job.package?.state === "mixing" || job.package?.state === "zipping");
-  const { state: songZipDownloadState, download: downloadSongZip } = useSongZip(
+  const { state: songZipDownloadState, download: downloadSongZip, building: songZipBuilding } = useSongZip(
     currentSong?.id ?? null, workspaceGenerationRef.current, vocalSources, songPackageStates,
     savedZipSound, flushMix, songSingAllRunning, workspaceGenerationRef, () => openPaywall("sing_all_topup"),
   );
+
+  // No new score goes into this Song while anything works in it: the user stops the work or waits
+  // for it. Every way of adding a score asks this. The server has the same rule for other tabs.
+  const uploadBlocked =
+    uploading || pdfReading || solfegeSettingsSaving || stopRequestInFlight || // reading, saving, stopping
+    awaitingReply || chatTurnInProgress || // a reply, a take, a split or a mix
+    singAllRunningHere || songSingAllRunning ||
+    pdfImport.active?.status === "repairing" ||
+    browserMixBounceActive || multiTrackExportProgress !== null || songZipBuilding;
+  // Read when a file arrives: work may have started since the picker or the popup opened.
+  const uploadBlockedRef = useRef(uploadBlocked);
+  uploadBlockedRef.current = uploadBlocked;
+  const uploadBlockedTitle = uploadBlocked ? UPLOAD_BLOCKED_MESSAGE : undefined;
+  const refuseWhileBusy = () => {
+    if (uploadBlockedRef.current) setNotice(UPLOAD_BLOCKED_MESSAGE);
+    return uploadBlockedRef.current;
+  };
 
   const handleSingAllRetryStarted = (job: SingAllProgress) => {
     setMessages((current) => [
@@ -5479,18 +5486,13 @@ export default function MainApp() {
   };
 
   // Puts a score into the session on screen: the first score of a new Song,
-  // or, with `replace`, a new score for the open Song. Replace stops the
-  // running work itself; any other upload waits for the work to end.
+  // or, with `replace`, a new score for the open Song.
   const handleUpload = async (
     file: File,
     demoSongId: string | null = null,
     options: { replace?: boolean } = {}
   ) => {
-    if (chatTurnInProgressRef.current && !options.replace) return;
-    if (browserMixBounceActive) {
-      setBrowserMixBounceError("Cancel the real-time mix download before replacing the score.");
-      return;
-    }
+    if (refuseWhileBusy()) return;
     if (creditsLocked) {
       openPaywall("upload_blocked");
       return;
@@ -5526,7 +5528,6 @@ export default function MainApp() {
           navigate(`/app/song/${uploadedSong.id}`, { replace: true });
         }
       }
-      if (options.replace) settleInterruptedBubbles(messages);
       const priorStream = activeSynthesisStreamRef.current;
       activeSynthesisStreamRef.current = null;
       if (priorStream) void priorStream.cancel();
@@ -5574,12 +5575,6 @@ export default function MainApp() {
       setActiveDemoSongId(demoSongId);
     } catch (err: any) {
       if (sessionEpochRef.current !== sessionEpoch) return;
-      if (options.replace && err instanceof ApiError && err.code === "stop_too_late") {
-        // Keep the file; the choice is offered again when the job has ended.
-        setNotice(STOP_TOO_LATE_NOTICE);
-        setPendingUpload({ file, demoSongId, waitForWorkToEnd: true });
-        return;
-      }
       const message = err?.message || "Upload failed.";
       if (isInsufficientCreditError(message)) {
         openPaywall("insufficient_credits", message);
@@ -5590,46 +5585,10 @@ export default function MainApp() {
     }
   };
 
-  // Replace stopped the open Song's work on the server, and this page stopped
-  // following it. Its bubbles are closed here, each with its job's last word.
-  const settleInterruptedBubbles = (shown: Message[]) => {
-    const interrupted = shown.filter((message) => message.isProgress);
-    if (!interrupted.length) return;
-    const interruptedIds = new Set(interrupted.map((message) => message.id));
-    setMessages((prev) =>
-      prev.map((message) =>
-        interruptedIds.has(message.id)
-          ? {
-              ...message,
-              isProgress: false,
-              // An export mix has no progress link to ask; say so here.
-              content: message.progressUrl
-                ? message.content
-                : appendProgressMessage(message.content, "Stopped."),
-            }
-          : message
-      )
-    );
-    interrupted.forEach((bubble) => {
-      if (!bubble.progressUrl) return;
-      void fetchProgress(progressUrlForJob(bubble.progressUrl, bubble.jobId))
-        .then((payload) => {
-          if (!isTerminalProgressStatus(payload.status)) return;
-          setMessages((prev) =>
-            prev.map((message) =>
-              message.id === bubble.id ? applyProgressToMessage(message, payload) : message
-            )
-          );
-        })
-        .catch(() => {
-          // The bubble is already closed; its last line is simply missing.
-        });
-    });
-  };
-
   // Reads a PDF into the session on screen, then shows the Song as the server has it: the import
   // is in its history, and it is open for choosing pages unless the PDF was refused.
   const startPdfImport = async (file: File, options: { replace?: boolean } = {}) => {
+    if (refuseWhileBusy()) return;
     if (creditsLocked) {
       openPaywall("upload_blocked");
       return;
@@ -5665,23 +5624,18 @@ export default function MainApp() {
   // Every way of adding a score comes through here. With no Song open the
   // score starts one. With a Song open the user chooses: new Song, or replace.
   const requestUpload = (file: File, demoSongId: string | null = null) => {
-    if (songLoadState !== "idle" || pdfReading) return;
+    if (songLoadState !== "idle" || refuseWhileBusy()) return;
     const asPdf = pdfImport.limits.enabled && isPdf(file);
     if (!currentSong) {
       if (asPdf) void startPdfImport(file);
       else void handleUpload(file, demoSongId);
       return;
     }
-    if (awaitingReply || uploading) return;
-    if (browserMixBounceActive) {
-      setBrowserMixBounceError("Cancel the real-time mix download before replacing the score.");
-      return;
-    }
     if (creditsLocked) {
       openPaywall("upload_blocked");
       return;
     }
-    setPendingUpload({ file, demoSongId, waitForWorkToEnd: false });
+    setPendingUpload({ file, demoSongId });
   };
 
   // "New song" from the popup: the open Song stays as it is, with its work
@@ -5720,13 +5674,6 @@ export default function MainApp() {
     if (pdfImport.limits.enabled && isPdf(file)) void startPdfImport(file, { replace: true });
     else void handleUpload(file, demoSongId, { replace: true });
   };
-
-  // Replace was refused because the job was already finishing. Offer the
-  // choice again once that job has ended.
-  useEffect(() => {
-    if (!pendingUpload?.waitForWorkToEnd || chatTurnInProgress || singAllRunningHere) return;
-    setPendingUpload({ ...pendingUpload, waitForWorkToEnd: false });
-  }, [chatTurnInProgress, pendingUpload, singAllRunningHere]);
 
   // Enter and leaving the field both end up here; Escape marks the edit cancelled first.
   const commitTitleEdit = async () => {
@@ -5990,10 +5937,13 @@ export default function MainApp() {
   };
 
   const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    if (creditsLocked || browserMixBounceActive || uploadBlocked) return;
+    event.preventDefault(); // the browser would open the file
+    if (uploadBlocked) event.dataTransfer.dropEffect = "none";
+    if (creditsLocked || uploadBlocked) return;
     if (!isDragging) setIsDragging(true);
   };
+
+  const dropOffered = isDragging && !uploadBlocked; // work may start while a file is held over the page
 
   const handleDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
     if (event.currentTarget.contains(event.relatedTarget as Node)) return;
@@ -6002,16 +5952,12 @@ export default function MainApp() {
 
   const handleDrop = (event: React.DragEvent<HTMLDivElement>) => {
     event.preventDefault();
-    if (uploadBlocked) return;
-    if (browserMixBounceActive) {
-      setBrowserMixBounceError("Cancel the real-time mix download before replacing the score.");
-      return;
-    }
+    setIsDragging(false);
+    if (uploadBlockedRef.current) return;
     if (creditsLocked) {
       openPaywall("drag_blocked");
       return;
     }
-    setIsDragging(false);
     const file = event.dataTransfer.files?.[0];
     if (file) requestUpload(file);
   };
@@ -6299,7 +6245,7 @@ export default function MainApp() {
         style={splitStyle}
       >
         <section
-          className={clsx("chat-panel", isDragging && "drag-active", { collapsed: chatCollapsed })}
+          className={clsx("chat-panel", dropOffered && "drag-active", { collapsed: chatCollapsed })}
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
@@ -6338,7 +6284,7 @@ export default function MainApp() {
                       <button
                         type="button"
                         className="demo-song-link"
-                        disabled={uploading || browserMixBounceActive || uploadBlocked}
+                        disabled={uploadBlocked}
                         title={uploadBlockedTitle}
                         onClick={() => void loadDemoSong(song)}
                       >
@@ -6585,7 +6531,7 @@ export default function MainApp() {
                 </div>
               </div>
             )}
-            {isDragging && (
+            {dropOffered && (
               <div className="drop-overlay">
                 <p>{pdfImport.limits.enabled ? "Release to add your PDF or MusicXML file." : "Release to upload your MusicXML file."}</p>
               </div>
@@ -6732,9 +6678,9 @@ export default function MainApp() {
                   aria-haspopup="menu"
                   aria-expanded={scoreMenuOpen}
                   aria-label={uploading ? "Uploading score" : "Add a score"}
-                  data-tooltip={uploadBlockedTitle ?? (uploading ? "Uploading score…" : "Upload a score or load a demo song")}
+                  data-tooltip={uploading ? "Uploading score…" : uploadBlockedTitle ?? "Upload a score or load a demo song"}
                   title={uploadBlockedTitle}
-                  disabled={uploading || browserMixBounceActive || uploadBlocked}
+                  disabled={uploadBlocked}
                   onClick={() => {
                     setScoreMenuOpen((open) => !open);
                     setVoiceMenuOpen(false);
@@ -6749,7 +6695,7 @@ export default function MainApp() {
                   hidden
                   data-testid="score-upload-input"
                   accept={pdfImport.limits.enabled ? ".musicxml,.xml,.mxl,.pdf" : ".musicxml,.xml,.mxl"}
-                  disabled={uploading || creditsLocked || browserMixBounceActive || uploadBlocked}
+                  disabled={creditsLocked || uploadBlocked}
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     // Cleared so that choosing the same file again is still a change.
@@ -6988,7 +6934,7 @@ export default function MainApp() {
           />
 
           <section
-            className={clsx("score-panel", isDragging && "drag-active", pdfImportOpen && "pdf-import-open")}
+            className={clsx("score-panel", dropOffered && "drag-active", pdfImportOpen && "pdf-import-open")}
             aria-label="Score preview"
             data-testid="score-preview"
             onDragOver={handleDragOver}
@@ -7343,7 +7289,7 @@ export default function MainApp() {
                           key={song.id}
                           type="button"
                           className="demo-song-card"
-                          disabled={uploading || browserMixBounceActive || uploadBlocked}
+                          disabled={uploadBlocked}
                           title={uploadBlockedTitle}
                           onClick={() => void loadDemoSong(song)}
                         >
@@ -7365,7 +7311,7 @@ export default function MainApp() {
               ) : null}
             </div>
           </div>
-          {isDragging && (
+          {dropOffered && (
             <div className="drop-overlay">
               <p>{pdfImport.limits.enabled ? "Release to add your PDF or MusicXML file." : "Release to upload your MusicXML file."}</p>
             </div>
@@ -7463,11 +7409,10 @@ export default function MainApp() {
           }
         />
       ) : null}
-      {pendingUpload && !pendingUpload.waitForWorkToEnd ? (
+      {pendingUpload ? (
         <NewSongOrReplaceModal
           scoreName={pendingUpload.file.name}
-          working={chatTurnInProgress || singAllRunningHere}
-          singAllRunning={singAllRunningHere}
+          replaceBlocked={uploadBlockedTitle}
           onNewSong={() => void startNewSongWith(pendingUpload.file, pendingUpload.demoSongId)}
           onReplace={() => replaceScoreWith(pendingUpload.file, pendingUpload.demoSongId)}
           onCancel={() => setPendingUpload(null)}
