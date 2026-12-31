@@ -44,7 +44,6 @@ def test_the_help_names_only_controls_that_exist_in_the_ui():
     assert sorted(label for label in labels if label not in ui) == []
     # Facts the help states, checked where the UI sets them.
     assert 'pdfImport.limits.enabled ? ".musicxml,.xml,.mxl,.pdf" : ".musicxml,.xml,.mxl"' in ui
-    assert 'pdfImport.limits.enabled ? "Add a score…" : "Upload MusicXML…"' in ui
     assert "BROWSER_MIX_BOUNCE_MAX_DURATION_SECONDS = 5 * 60" in ui
     assert 'BROWSER_MIX_RECORDING_MIME_TYPE = "audio/wav"' in ui
 

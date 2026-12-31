@@ -6,7 +6,6 @@ the top of the menu. Two kinds of file work:
   a notation program; scans and photos can't be read.
 Image, MIDI and audio files don't work. A notation program's own file (such as .mscz) doesn't either:
 export it as MusicXML or PDF first.
-If the menu says "Upload MusicXML…" instead, this account can't add PDFs yet, only MusicXML.
 
 ## pdf_to_score
 A PDF of sheet music can be turned into a score to sing. It must be saved from a notation program: scans
