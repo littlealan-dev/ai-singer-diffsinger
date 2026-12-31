@@ -1,4 +1,4 @@
-# SIG-246: rate a converted score, and claim 25% of its credits
+# SIG-246: rate a converted score, and claim part of its credits
 
 **Status: approved by Alan and built, 2026-12-31, on the branch `claude/sig-246-feedback`. Not deployed.** He added two
 things to the draft: the percentage is a setting, and there is a deadline after which nobody can claim.
@@ -25,14 +25,14 @@ deadline = 30 days later, or the campaign's end if that comes first       # the 
 claimed  = the offer, once, when the form is sent before the deadline
 ```
 
-At 25%:
+Production gives 30%. The mock-up and the examples in this document were made at 25%:
 
-| Conversion cost | 25% | The user claims |
-|---|---|---|
-| 21 cr | 5.25 | 6 cr |
-| 24 cr | 6 | 6 cr |
-| 26 cr | 6.5 | 7 cr |
-| 30 cr | 7.5 | 8 cr |
+| Conversion cost | 25% | The user claims | At 30% |
+|---|---|---|---|
+| 21 cr | 5.25 | 6 cr | 7 cr |
+| 24 cr | 6 | 6 cr | 8 cr |
+| 26 cr | 6.5 | 7 cr | 8 cr |
+| 30 cr | 7.5 | 8 cr | 9 cr |
 
 | Case | What happens |
 |---|---|
@@ -160,7 +160,7 @@ added to the main API, and the data goes to the database we already use.
 
 | Setting | Value | Effect |
 |---|---|---|
-| `PDF_IMPORT_FEEDBACK_PERCENT` | `25` (1 to 100) | The form, with a claim |
+| `PDF_IMPORT_FEEDBACK_PERCENT` | `30` (1 to 100) | The form, with a claim |
 | | `0` | The form, with a plain **Submit** and no credits |
 | | empty | No form |
 | `PDF_IMPORT_FEEDBACK_ENDS_AT` | `2027-01-31T23:59:59Z` | The campaign's end: nobody can claim after it, also when the 30 days are not over |
@@ -311,13 +311,14 @@ left at a random place looks like a real rating. Comments and the low ratings te
 
 ## 9. What it costs us
 
-- At most 25% of the income of a conversion, plus rounding (under 1 credit each).
-- On our 14 real conversions, at the price before the last change, profit would go from about 134% to about 75% if
+- At most 30% of the income of a conversion, plus rounding (under 1 credit each).
+- On our 14 real conversions, at the price before the last change, profit would go from about 134% to about 64% if
   everybody claims. A rough guide.
-- A conversion that uses its whole AI budget would lose money after a claim: about $0.39 on 26 credits.
-- The settings lower it, end it on a date or turn it off, for new conversions. That needs an API deploy, no code change.
+- A conversion that uses its whole AI budget would lose money after a claim: about $0.52 on 26 credits.
+- The percentage lowers it or turns it off for new conversions, and the end date stops it for all of them. That needs an
+  API deploy, no code change.
 - The postponed [credit refund](sig-246-credit-refund-draft.md) would come on top. If it is ever built, the claim must be
-  25% of what is left after the refund.
+  30% of what is left after the refund.
 
 ## 10. Decisions (Alan, 2026-12-31)
 
@@ -328,9 +329,9 @@ left at a random place looks like a real rating. Comments and the low ratings te
 | 3 | A form after a partly converted round | No |
 | 4 | Hidden control characters | Remove them instead of refusing the text |
 | 5 | The sentence on the privacy page | Add it |
-| 6 | Mention the 25% on the pricing and FAQ pages | No: we can then change it freely |
+| 6 | Mention the percentage on the pricing and FAQ pages | No: we can then change it freely |
 | 7 | When | Its own branch, merged after the 2.3.0 one, live before PDF import opens to everyone |
-| 8 | The percentage | A setting, 25 to start |
+| 8 | The percentage | A setting. 25 at first; 30 for production, decided later the same day |
 | 9 | Overall deadline | A setting: the end of 31 January 2027, UTC |
 
 ## 11. Build and test plan
