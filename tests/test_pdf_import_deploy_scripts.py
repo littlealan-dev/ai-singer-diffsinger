@@ -122,3 +122,15 @@ def test_the_api_never_opens_pdf_import_to_everyone_by_accident(run):
     assert _one(calls, "run services update sightsinger-api") and "someone" not in " ".join(calls) + out
     run.private.unlink()
     run(api, PDF_IMPORT_FOR_EVERYONE="1")
+
+
+@pytest.mark.parametrize("line", [
+    "PDF_IMPORT_FEEDBACK_PERCENT=101", "PDF_IMPORT_FEEDBACK_PERCENT=a quarter", "PDF_IMPORT_FEEDBACK_ENDS_AT=30/06/2027",
+])
+def test_a_wrong_feedback_setting_is_not_deployed(run, line):
+    settings = run.settings.read_text()
+    run.settings.write_text(settings + "PDF_IMPORT_FEEDBACK_PERCENT=0\nPDF_IMPORT_FEEDBACK_ENDS_AT=2027-06-30T23:59:59Z\n")
+    run("deploy_backend_cpu_prod.sh")
+    run.settings.write_text(settings + line + "\n")
+    calls, out = run("deploy_backend_cpu_prod.sh", ok=False)
+    assert line.split("=")[0] in out and calls == []

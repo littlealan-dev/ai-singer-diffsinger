@@ -8,6 +8,7 @@ import {
   fetchPdfImportFile,
   fetchPdfImportPages,
   requestPdfImportQuote,
+  sendPdfImportFeedback,
   startPdfImportRepair,
   stopPdfImport,
   type PdfImport,
@@ -111,6 +112,12 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     if ((known && (!isOpen(known) || activeIdRef.current === id)) || requested.current.has(id)) return;
     requested.current.add(id);
     fetchPdfImport(id).then(accept, () => undefined).finally(() => requested.current.delete(id));
+  }, [accept]);
+
+  const rate = useCallback(async (id: string, rating: number, comment: string) => {
+    const record = await sendPdfImportFeedback(id, rating, comment);
+    accept(record);
+    return record;
   }, [accept]);
 
   /** The Song was deleted: its imports are no longer followed. */
@@ -381,6 +388,6 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     live: live?.id === repairingId ? live : null,
     drawing, drawFailed, retryDrawing: () => setDrawAttempt((n) => n + 1),
     views, ticked, setTicked, locked, viewer, setViewer,
-    title, setTitle, quote, busy, problem, fix, stop, cancel, download,
+    title, setTitle, quote, busy, problem, fix, stop, cancel, download, rate,
   };
 }

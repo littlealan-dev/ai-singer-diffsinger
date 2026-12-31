@@ -762,6 +762,60 @@ def consume_topup_credits_in_transaction(
     return consumed, _sort_active_packs(active_after)
 
 
+def return_topup_credits_in_transaction(
+    transaction: Any,
+    db: Any,
+    uid: str,
+    spent_allocations: list[dict[str, Any]],
+    amount: int,
+    now: datetime,
+    *,
+    max_active_packs: int,
+) -> tuple[list[dict[str, Any]], list[TopupPack]]:
+    """Put up to `amount` credits back into the packs they were spent from, last spent first.
+
+    A pack past its date takes none. A used-up pack opens again only while that leaves the user at most
+    `max_active_packs`, checkouts in progress included: a purchase already paid for must still find its place.
+    Returns what each pack took, and the active packs. Reads first, then writes.
+    """
+    spent = _allocation_amounts_by_pack(spent_allocations)
+    refs = {pack_id: db.collection("topup_packs").document(pack_id) for pack_id in spent}
+    packs = {pack_id: ref.get(transaction=transaction).to_dict() or {} for pack_id, ref in refs.items()}
+    pending_slots, _ = _pending_hold_slots(transaction, db, uid, now)
+    state = refresh_topup_pack_state_in_transaction(transaction, db, uid, now, expire_stale=False)
+    active = {pack.pack_id: pack for pack in state.active_packs}
+    free_slots = max_active_packs - len(active) - pending_slots
+    returned: list[dict[str, Any]] = []
+    left = max(0, int(amount))
+    far_future = datetime.max.replace(tzinfo=timezone.utc)
+    for pack_id in sorted(
+        packs, key=lambda key: _to_utc_datetime(packs[key].get("expiresAt")) or far_future, reverse=True
+    ):
+        data, pack = packs[pack_id], active.get(pack_id)
+        credits = min(left, spent[pack_id])
+        expires_at = _to_utc_datetime(data.get("expiresAt"))
+        if not credits or data.get("userId") != uid or (expires_at and expires_at <= now):
+            continue
+        if pack is None:
+            if data.get("status") not in ("active", "exhausted") or free_slots <= 0:
+                continue
+            free_slots -= 1
+            pack = TopupPack(refs[pack_id], pack_id, 0, 0, expires_at, _string_or_none(data.get("stripeCheckoutSessionId")))
+        pack.credits_remaining += credits
+        active[pack_id] = pack
+        left -= credits
+        returned.append({"packId": pack_id, "credits": credits})
+        transaction.update(
+            pack.ref,
+            {
+                "creditsRemaining": pack.credits_remaining,
+                "status": "active",
+                "exhaustedAt": firestore.DELETE_FIELD,
+            },
+        )
+    return returned, _sort_active_packs(list(active.values()))
+
+
 def remove_expired_packs(uid: str) -> None:
     """Expire the packs past their date now, instead of at the user's next reservation."""
     db = get_firestore_client()

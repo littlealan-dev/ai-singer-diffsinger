@@ -20,14 +20,14 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from google.api_core.exceptions import NotFound
 from lxml import etree
-from pydantic import BaseModel, model_serializer
+from pydantic import BaseModel, model_serializer, model_validator
 
 from src.backend import credits
 from src.backend.sing_all import available_balance_from_user
 from src.mcp.logging_utils import set_log_context
 from src.musicxml.full_score import full_score_from_musicxml
 
-from . import fermata, job
+from . import fermata, feedback, job
 from .finish import finish
 from .logs import follow, log_error, original
 from .places import page_map, staff_bars
@@ -117,6 +117,14 @@ class PdfError(BaseModel):
     code: str
 
 
+class PdfFeedback(BaseModel):
+    """The rating form of a converted score. `credits`: what sending it gives now, or what it gave."""
+
+    credits: int
+    until: str | None
+    rating: int | None
+
+
 class FollowUp(BaseModel):
     """The chat model's message at the end. The Song's history holds it too."""
 
@@ -147,6 +155,12 @@ class PdfImport(BaseModel):
     followUp: FollowUp | None
     # False when no Convert can carry on from here: resuming the agent isn't built yet.
     canContinue: bool = True
+    feedback: PdfFeedback | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _feedback(cls, record):
+        return record | {"feedback": feedback.view(record)}
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
@@ -561,6 +575,12 @@ def register(app, authenticate, require_credits, get_session, work_running, comm
         if record["status"] == "repairing":
             record = await asyncio.to_thread(partial(finish, store, record, "stopped", by="user"))
         return PdfImport.model_validate(record)
+
+    @router.post("/pdf-imports/{identifier}/feedback")
+    async def give_feedback(request: Request, identifier: str) -> PdfImport:
+        store, record = await load(request, identifier)
+        body = await _body(request, "feedback_invalid")
+        return PdfImport.model_validate(await asyncio.to_thread(feedback.submit, store, record, body))
 
     @router.delete("/pdf-imports/{identifier}")
     async def cancel(request: Request, identifier: str) -> PdfImport:

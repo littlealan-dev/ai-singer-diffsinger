@@ -166,6 +166,10 @@ def _load_secret_value(
     return read_secret(settings, secret_name, secret_version).strip()
 
 
+def topup_max_active_packs() -> int:
+    return _env_int("TOPUP_MAX_ACTIVE_PACKS", 5)
+
+
 @lru_cache(maxsize=1)
 def get_billing_config() -> BillingConfig:
     settings = _BillingSecretSettings(app_env=_app_env(), project_id=_project_id())
@@ -201,7 +205,7 @@ def get_billing_config() -> BillingConfig:
         topup_cancel_url=_optional_env("STRIPE_TOPUP_CANCEL_URL") or _required_env("STRIPE_CHECKOUT_CANCEL_URL"),
         topup_pack_expiry_days=_env_int("TOPUP_PACK_EXPIRY_DAYS", 180),
         topup_pack_credit_amount=_env_int("TOPUP_PACK_CREDIT_AMOUNT", 30),
-        topup_max_active_packs=_env_int("TOPUP_MAX_ACTIVE_PACKS", 5),
+        topup_max_active_packs=topup_max_active_packs(),
         topup_checkout_hold_ttl_minutes=_env_int("TOPUP_CHECKOUT_HOLD_TTL_MINUTES", 30),
         choir_early_supporter_enabled=_env_bool("CHOIR_EARLY_SUPPORTER_ENABLED", False),
         max_early_supporter_enabled=_env_bool("MAX_EARLY_SUPPORTER_ENABLED", False),

@@ -271,6 +271,9 @@ If you stop it, unused credits come back.                                    Can
   round: "✓ Converted in {rounds} rounds · {result.charged} cr".
 - **In `refused` and `ended`:** one line of copy by code (§6.4). The card shows no price.
 
+**After a finished conversion,** `PdfFeedback` shows the rating form under the chat model's message:
+[feedback spec](sig-246-feedback-spec.md) §3.
+
 ### 5.3 Score panel: `PdfImportPanel`
 
 - **`Reading`:** three skeleton thumbnails, shown in the panel until the record, the PDF and its page map are in.

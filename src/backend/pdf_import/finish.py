@@ -8,6 +8,7 @@ from google.cloud import firestore
 
 from src.backend import credits
 
+from . import feedback
 from .records import encoded, event, now, read
 from .store import ended, history
 
@@ -105,6 +106,8 @@ def finish(
     if record["status"] != "repairing":
         return record
     patch = dict(result=result, error={"code": error} | (cause or {}) if error else None)
+    if status == "done":
+        patch["feedbackOffer"] = feedback.offer(result["charged"])
     guard = _EndGuard(
         store, record, status, patch, status, message,
         stale_before=stale_before, check=check, usage=stats, by=by, prepare=prepare,

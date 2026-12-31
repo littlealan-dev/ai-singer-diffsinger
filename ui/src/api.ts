@@ -1,3 +1,4 @@
+import { APP_VERSION } from "./appVersion";
 import { getAppCheckToken, getIdToken } from "./firebase";
 import type { ReverbSetting } from "./player/reverb";
 
@@ -1765,6 +1766,13 @@ export type PdfImport = {
   error: { code: string } | null;   // set when refused, or back in choosing after a crash
   followUp: WorkspaceMessage | null;            // the chat model's message at the end (§6.5)
   canContinue?: boolean;         // false when no Convert can carry on from this round
+  feedback?: PdfFeedback | null; // the rating form of a converted score; null when there is none
+};
+
+export type PdfFeedback = {
+  credits: number;               // what a rating gives back now, or gave
+  until: string | null;          // when the claim ends
+  rating: number | null;         // 0..100 once sent
 };
 
 export type PdfQuestionKind = "part" | "rest-or-longer" | "ink" | "other" | "agent" | (string & {});
@@ -1900,6 +1908,15 @@ export function startPdfImportRepair(
 
 export function stopPdfImport(importId: string): Promise<PdfImport> {
   return request(`${pdfImportPath(importId)}/stop`, { method: "POST" });
+}
+
+/** Rate a converted score. The server decides the credits; sent twice, the first one counts. */
+export function sendPdfImportFeedback(importId: string, rating: number, comment: string): Promise<PdfImport> {
+  return request(`${pdfImportPath(importId)}/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ rating, comment, appVersion: APP_VERSION }),
+  });
 }
 
 export function cancelPdfImport(importId: string): Promise<PdfImport> {
