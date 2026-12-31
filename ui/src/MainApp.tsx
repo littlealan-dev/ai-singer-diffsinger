@@ -4017,7 +4017,9 @@ export default function MainApp() {
       // While a PDF import is open the Song has no score: after a Replace, the old one comes back
       // only if the import ends without a new one.
       const openImportId = workspace.song.activePdfImportId ?? null;
-      pdfImport.follow(openImportId);
+      pdfImport.follow(openImportId, Math.max(1, ...workspace.messages
+        .filter((message) => message.pdfImportId === openImportId)
+        .map((message) => message.pdfImportRound ?? 1)));
       const summary = openImportId ? null : workspace.score.score_summary ?? null;
       const rebuilt = rebuildChat(workspace.messages, workspace.jobs);
       // An older take's bubble keeps its audio, but must not push itself into

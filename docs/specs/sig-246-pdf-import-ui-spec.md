@@ -413,6 +413,8 @@ import:
   and shows `working`.
 - An expired import (24 h in round 1, 7 days after a later round ended) shows the `expired` line, and the studio is
   back to before.
+- Several reads of one import can overlap, and answer in any order. An ended import never opens again, so once the UI
+  has seen the end, it drops an answer that still says `choosing` or `repairing`.
 
 ### 5.7 Copy, translation and accessibility
 
