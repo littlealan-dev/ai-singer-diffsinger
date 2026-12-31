@@ -7,14 +7,15 @@ taken out before the file is compared with the PDF, then checked on their own.
     run.py IMPORT_DIR OUT_DIR [--budget 3.20]
 
 IMPORT_DIR holds an import's source.pdf, draft.musicxml and facts_full.json. This is a paid run:
-it needs PDF_IMPORT_GEMINI_API_KEY in the environment, and Docker running.
+it needs PDF_IMPORT_GEMINI_API_KEY in the environment, and a sandbox started by hand:
+  docker run --rm --init --publish 127.0.0.1:8089:8080 sightsinger-pdf-sandbox:local
+  export PDF_IMPORT_SANDBOX_URL=http://127.0.0.1:8089
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
 from fractions import Fraction
@@ -26,7 +27,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))
 
 from src.backend.pdf_import import agent, sandbox  # noqa: E402
-from src.backend.pdf_import.budget import max_seconds  # noqa: E402
 from src.backend.pdf_import.validate import Problem  # noqa: E402
 
 SPLIT = "split-"
@@ -167,13 +167,11 @@ def main(argv=None, model=None) -> dict:
     source = args.import_dir.resolve()
     out = args.out_dir.resolve()
     out.mkdir(parents=True)  # a new folder for each run
-    os.environ.setdefault("PDF_IMPORT_SANDBOX", "docker")
     agent.make_prompt = make_prompt
     model = model or agent.gemini()
     facts = json.loads((source / "facts_full.json").read_text())
-    sandbox.check_ready()
     started = time.monotonic()
-    box = sandbox.open_sandbox(f"split-{int(time.time())}", max_seconds() + 600)
+    box = sandbox.open_sandbox()
     try:
         agent.prepare(box, (source / "source.pdf").read_bytes(), (source / "draft.musicxml").read_bytes())
         run = SplitRun(box, model, facts, source / "source.pdf", out, args.budget)

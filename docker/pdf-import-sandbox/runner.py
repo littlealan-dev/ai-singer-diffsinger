@@ -3,11 +3,10 @@
   POST /exec {"command", "cwd"?, "timeout"?} -> {"stdout","stderr","returncode","duration_ms"}
   POST /put  {"path", "b64"}                 -> {"ok", "size"}   (file in, under /workspace)
   POST /get  {"path"}                         -> {"b64", "size"}  (file out, under /workspace)
-  GET  /                                      -> {"ok": true}     (readiness)
+  POST /                                      -> {"ok": true}     (readiness)
+  POST /stop                                  -> {"ok": true}, then everything here ends
 
-A cloud sandbox reaches these routes over HTTP. The local container has no network, so the
-backend goes through `docker exec -i NAME python runner.py call ROUTE`, which reads the JSON
-request on stdin, sends it to the server on the container's loopback and prints the answer.
+The repair job reaches these routes over HTTP. Nothing else can.
 
 Standard library only. Runs as the non-root user set in the Dockerfile.
 """
@@ -17,16 +16,13 @@ import json
 import os
 import signal
 import subprocess
-import sys
+import threading
 import time
-import urllib.error
-import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WORKSPACE = os.environ.get("WORKSPACE", "/workspace")
 MAX_OUTPUT = 1_000_000  # bytes per stream; the worker cuts further for the model
 MAX_FILE = 25 * 1024 * 1024
-MAX_REPLY = 40 * 1024 * 1024
 DEFAULT_TIMEOUT = 120
 
 
@@ -87,7 +83,13 @@ def _get(req: dict) -> dict:
         return {"b64": base64.b64encode(fh.read()).decode("ascii"), "size": size}
 
 
-ROUTES = {"/exec": _exec, "/put": _put, "/get": _get}
+def _stop(req: dict) -> dict:
+    # After the reply. The container ends with this process.
+    threading.Timer(0.2, os._exit, [0]).start()
+    return {"ok": True}
+
+
+ROUTES = {"/": lambda req: {"ok": True}, "/exec": _exec, "/put": _put, "/get": _get, "/stop": _stop}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -98,9 +100,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
-
-    def do_GET(self):  # noqa: N802
-        self._send(200, {"ok": True})
 
     def do_POST(self):  # noqa: N802
         route = ROUTES.get(self.path.split("?")[0])
@@ -118,20 +117,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def call(route: str) -> None:
-    """Pass one request from stdin to the server in this container."""
-    url = f"http://127.0.0.1:{os.environ.get('PORT', '8080')}{route}"
-    body = sys.stdin.buffer.read() if route != "/" else None
-    try:
-        reply = urllib.request.urlopen(url, data=body)
-    except urllib.error.HTTPError as exc:
-        reply = exc
-    sys.stdout.buffer.write(reply.read(MAX_REPLY))
-
-
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["call"]:
-        call(sys.argv[2])
-        sys.exit()
     port = int(os.environ.get("PORT", "8080"))
     ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()

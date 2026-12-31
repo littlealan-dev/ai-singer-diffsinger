@@ -1,7 +1,6 @@
 # SIG-246 PDF import: logs, metrics and data dictionary
 
-Status: **built 2026-12-30 (code only, nothing deployed)**, except what is marked **LATER**, which comes with the repair
-job in Google Cloud. Alan's decisions of the same day: original errors are logged, the agent's steps go to Cloud Logging as
+Status: **built 2026-12-30 (code only, nothing deployed)**, except what is marked **LATER**. Alan's decisions of the same day: original errors are logged, the agent's steps go to Cloud Logging as
 they happen, every checked and submitted score is kept as MusicXML, files are kept 30 days, no alerts, no support script.
 Follows the [backend spec](sig-246-pdf-import-backend-spec.md) §8 and §14.
 
@@ -37,6 +36,7 @@ our other logs); and `event`, to filter by. The events of §2.2 also carry `impo
 | `created` | The page picker can open | `pages`, `music_pages`, `bars`, `questions`, `read_ms`, `producer` |
 | `quoted` | Each price shown | `bars`, `circled_bars`, `credits`, `budget_usd`, `blocked`, `whole_score` |
 | `repair_started` | Convert, credits held | `credits`, `budget_usd`, `bars`, `circled_bars`, `model`, `prompt`, `build` |
+| `job_started` | The repair job's container is running | `wait_ms` since Convert |
 | `sandbox_started` | The sandbox is ready | `start_ms` |
 | `step` | Each step of the agent (§6.1), as it happens | The step. A text over 8,000 characters is cut; the file has all of it |
 | `agent_ended` | The agent stopped, for any reason | `spent_usd`, `model_calls`, `tokens`, `input_tokens`, `cached_tokens`, `output_tokens`, `checks`, `submits`, `wrapped_up` |
@@ -47,7 +47,8 @@ our other logs); and `event`, to filter by. The events of §2.2 also carry `impo
 | `cancelled`, `expired` | Never converted | `by` |
 
 - `gemini_usage`, with role `pdf_import`: one line per AI call, so the daily cost section counts them.
-- **LATER**, with the repair job: `job_started`, a retried "finished" call, and one line per clean-up run.
+- `finish_retried`: the job's "finish it" call to the API didn't get through. `attempt`, `problem`.
+- `cleanup`: one line per clean-up run. `ended`, `finished`, `files_deleted`, `errors`.
 - Never logged: keys and emails. Keys are removed from every error and step first.
 
 ### 2.3 The original error
@@ -143,7 +144,9 @@ out.
 | `notes[]` | The AI's notes to the user, up to 500 |
 | `liveScore` | `version`, `at`: the last checked version |
 | `stopRequested` | Set by Stop |
-| `execution`, `sandbox` | `inline` and empty. **LATER:** the job run's and the sandbox's names |
+| `execution`, `jobStartedAt` | The job run's name, and when it started. A repair with a start time never starts again |
+| `outcomeAt`, `finishingAt` | When the job saved how it ended, and when the API began to finish it |
+| `result`, `producer` | Set by the API for finishing: the score it added, and the user's name for Song Info |
 | `versions` | `model`, `prompt` (a hash of its text), `sandboxImage`, `build` (the API's revision) |
 
 ### 5.2 `pdfImportQuotes/{quoteId}`: every price shown
@@ -177,7 +180,7 @@ Folder: `users/{uid}/sessions/{sessionId}/pdf-imports/{importId}/`
 | `round_{round}_check_{n}.musicxml` | Each version the agent had checked, if it changed the score | During |
 | `round_{round}_check_{n}.pdf` | Its picture, the one on screen. Missing if it couldn't be drawn | During |
 | `round_{round}_submit_{n}.musicxml` | Each file the agent handed in, also a rejected one | During |
-| `outcome_{round}.json` **LATER** | How the run ended, for the API to finish it | End of the job |
+| `outcome_{round}.json` | How the run ended, for the API to finish it | End of the job |
 | `score_so_far.musicxml` | The unfinished score the user can download | Ran out, partly fixed |
 | `result.musicxml`, `full_score.json` | The finished score | Done |
 
@@ -207,7 +210,8 @@ Every line has `kind`, `t` (seconds) and `spent_usd`.
 
 - A cancelled or expired import's files are out of the user's reach at once.
 - A file that is too large or isn't a PDF is not kept, only logged.
-- `job.sweep` does the deleting. **LATER:** nothing runs it on a schedule yet. That is the clean-up task of the repair job, and
+- The clean-up (`POST /internal/pdf-imports/sweep`) does the deleting. **LATER:** nothing calls it on a schedule yet. It needs a
+  Cloud Scheduler job every 10 minutes, and
   it must be there before launch.
 
 ## 8. Deleting a Song

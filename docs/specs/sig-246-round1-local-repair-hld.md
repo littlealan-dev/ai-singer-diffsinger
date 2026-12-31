@@ -1,5 +1,10 @@
 # SIG-246: real repair in local dev, round 1 (high-level spec)
 
+> **Changed 2026-12-30:** the repair now runs in its own container, next to its sandbox, and no longer inside the backend. Set
+> `PDF_IMPORT_JOB_TRANSPORT=docker` in `env/local.env` (`PDF_IMPORT_SANDBOX` is gone). `scripts/start_all_dev.sh` builds both images; by
+> hand it is `scripts/build_pdf_import_images_local.sh`. The job's log is `logs/pdf_import_job.log`. See C3 in the
+> [backend spec](sig-246-pdf-import-backend-spec.md).
+
 Status: approved by Alan and built on 2026-12-25. Tested without Gemini, in the real container too (§7).
 First real repair run by Alan on 2026-12-25 (Stille Nacht): it ended unfinished only because of false P1 findings, which
 led to decision 4.
@@ -115,7 +120,7 @@ either way:
 | Agent loop, tools, budget, wrap-up | `src/backend/pdf_import/agent.py`, `budget.py` | phase 0 `harness/agent.py` |
 | Prompt v2.5 | `src/backend/config/system_prompt_pdf_import_agent.txt` | `harness/prompt_v2.md` |
 | Sandbox interface and its `docker` version | `src/backend/pdf_import/sandbox.py` | new, small. The fake one is in the tests only: it runs commands directly on the Mac |
-| Sandbox image and build script | `docker/pdf-import-sandbox/`, `scripts/build_pdf_import_sandbox_local.sh` | phase 0 `sandbox/` |
+| Sandbox image and build script | `docker/pdf-import-sandbox/`, `scripts/build_pdf_import_images_local.sh` | phase 0 `sandbox/` |
 | Real mode in the job | `src/backend/pdf_import/job.py` | next to the fake one |
 | Run-out ending: charge or release, score so far, its download | `finish.py`, `api.py` | new, as in backend spec §8.8 |
 | Chat message at the end | `finish.py`, using the orchestrator's message-only follow-up | new use of an existing step |
@@ -138,7 +143,7 @@ The agent runs code that the model writes, on input from an unknown PDF.
 - **Only these files come out:** PNG for `look`, MusicXML for `engrave_check` and `submit`. Both are size-checked. With them comes the check's
   own PDF of the score, which our `picture.py` makes and the user sees (at most 10 MB).
 - **Before the first run, and after a change to `docker/pdf-import-sandbox/` or `validate/engrave.py`:** start Docker and
-  run `scripts/build_pdf_import_sandbox_local.sh`.
+  run `scripts/build_pdf_import_images_local.sh`.
 - **Docker isolates less than Google's sandbox,** so the `docker` version refuses to start unless `APP_ENV=dev`.
 
 ## 6. Cost and time

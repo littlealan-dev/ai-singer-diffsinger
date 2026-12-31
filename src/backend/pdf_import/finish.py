@@ -8,8 +8,8 @@ from google.cloud import firestore
 
 from src.backend import credits
 
-from .store import encoded, ended, event, history, now, read
-
+from .records import encoded, event, now, read
+from .store import ended, history
 
 ROUND_LIFE = timedelta(days=7)
 
@@ -104,7 +104,7 @@ def finish(
     return guard.record
 
 
-def end_round(store, record, *, fixed, reason, remaining, message=None, stats=None, check=None):
+def end_round(store, record, *, fixed, reason, remaining, message=None, stats=None, check=None, by="job"):
     """The budget or the time ran out: back to choosing as the next round (backend spec §8.8).
 
     The Song's score doesn't change. The round is charged only when it fixed something, and then the
@@ -133,7 +133,7 @@ def end_round(store, record, *, fixed, reason, remaining, message=None, stats=No
     )
     if fixed:
         patch["scoreSoFar"] = dict(round=record["round"])
-    guard = _EndGuard(store, record, "choosing", patch, "round_ended", message, check=check, usage=stats)
+    guard = _EndGuard(store, record, "choosing", patch, "round_ended", message, check=check, usage=stats, by=by)
     if _close(record, guard, charge=fixed):
         event(guard.record, "round_ended", **summary, **_stats(record, stats, check))
     return guard.record

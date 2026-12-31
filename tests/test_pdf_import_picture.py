@@ -74,7 +74,7 @@ def in_the_image(tmp_path):
 
 
 def test_the_image_has_this_engraver(in_the_image):
-    """If this fails, build the image again: scripts/build_pdf_import_sandbox_local.sh."""
+    """If this fails, build the image again: scripts/build_pdf_import_images_local.sh."""
     assert in_the_image("cat", "/opt/runner/engrave.py") == ENGRAVER.read_text()
     assert in_the_image("cat", "/opt/runner/picture.py") == (IMAGE / "picture.py").read_text()
 

@@ -1,12 +1,10 @@
-"""Private PDF import files and Firestore state transitions."""
+"""The API's side of the records: creating, ending and deleting imports, and their quotes."""
 
 from __future__ import annotations
 
-import json
-import logging
 import os
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,19 +12,12 @@ from google.cloud import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from src.backend import storage_client
-from src.backend.firebase_app import get_firestore_client
 from src.backend.sing_all import ACTIVE_JOB_STATUSES
 
-from .quote import ImportErrorCode
-
-logger = logging.getLogger(__name__)
+from .records import ImportErrorCode, Records, encoded, event, now, prefix, read
 
 FILES_LIFE = timedelta(days=30)  # after the import ended: as long as Cloud Logging keeps logs (Alan, 2026-12-30)
 SONG_FILES = ("result.musicxml", "full_score.json")  # the Song uses these: they stay
-
-
-def now():
-    return datetime.now(timezone.utc)
 
 
 def is_agent():
@@ -37,42 +28,6 @@ def ended(by):
     """What a record gets when it ends. `by`: user, replace, expiry, job, cleanup or reader."""
     stamp = now()
     return dict(endedAt=stamp.isoformat(), endedBy=by, filesDeleteAt=(stamp + FILES_LIFE).isoformat())
-
-
-def event(record, name, **fields):
-    context = dict(
-        importId=record["id"],
-        round=record["round"],
-        copyistRev=(record.get("fermata") or {}).get("copyistRev"),
-        rateVersion=record.get("rateVersion", os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-29")),
-        sandboxImage=os.getenv("PDF_IMPORT_SANDBOX", "docker") if is_agent() else "fake",
-        execution=(record.get("repair") or {}).get("execution"),
-    )
-    logger.info(
-        "pdf_import_%s %s", name, json.dumps(context | fields), extra={"event": f"pdf_import_{name}"}
-    )
-
-
-def _ranges(data, encode):
-    # Firestore rejects arrays of arrays. At the API boundary these are pairs.
-    out = dict(data)
-    for key in ("barRanges", "chosenBars"):
-        if out.get(key):
-            if encode:
-                out[key] = [dict(first=a, last=b) for a, b in out[key]]
-            else:
-                out[key] = [[r["first"], r["last"]] for r in out[key]]
-    if out.get("repair"):
-        out["repair"] = _ranges(out["repair"], encode)
-    return out
-
-
-def encoded(data):
-    return _ranges(data, True)
-
-
-def read(ref, tx=None):
-    return _ranges(ref.get(transaction=tx).to_dict() or {}, False)
 
 
 def history(record, action, message=None):
@@ -100,22 +55,12 @@ def busy(db, tx, record, user):
     return any(doc.get("status") in {"queued", "running"} for doc in query.stream(transaction=tx))
 
 
-class Store:
+class Store(Records):
     def __init__(self, settings):
-        self.db = get_firestore_client()
-        self.bucket = settings.storage_bucket if settings.backend_use_storage else None
-        self.root = Path(settings.data_dir) / "pdf-imports"
-
-    def ref(self, identifier):
-        if not identifier or "/" in identifier:
-            raise ImportErrorCode(404, "import_not_found")
-        return self.db.collection("pdfImports").document(identifier)
-
-    def session(self, record):
-        return self.db.collection("sessions").document(record["sessionId"])
-
-    def user(self, record):
-        return self.db.collection("users").document(record["uid"])
+        super().__init__(
+            settings.storage_bucket if settings.backend_use_storage else None,
+            Path(settings.data_dir) / "pdf-imports",
+        )
 
     def get(self, identifier, uid):
         data = read(self.ref(identifier))
@@ -199,24 +144,6 @@ class Store:
             return closed
         return self.get(record["id"], record["uid"])
 
-    def put(self, record, name, data):
-        key = prefix(record) + name
-        if self.bucket:
-            mime = {".pdf": "application/pdf", ".musicxml": "application/vnd.recordare.musicxml+xml"}.get(
-                Path(name).suffix, "application/json"
-            )
-            storage_client.upload_bytes(self.bucket, data, key, mime)
-        else:
-            path = self.root / record["id"] / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        return key
-
-    def download(self, record, name):
-        if self.bucket:
-            return storage_client.download_bytes(self.bucket, prefix(record) + name)
-        return (self.root / record["id"] / name).read_bytes()
-
     def delete_files(self, record, keep=()):
         if self.bucket:
             for blob in storage_client.list_blobs(self.bucket, prefix(record)):
@@ -234,7 +161,3 @@ class Store:
         self.ref(record["id"]).update(
             {"filesDeleteAt": firestore.DELETE_FIELD, "filesDeletedAt": now().isoformat()}
         )
-
-
-def prefix(record):
-    return f"users/{record['uid']}/sessions/{record['sessionId']}/pdf-imports/{record['id']}/"

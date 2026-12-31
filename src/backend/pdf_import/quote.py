@@ -16,13 +16,7 @@ from src.musicxml.full_score import FullScore
 from .budget import expected_seconds
 from .fermata import FermataReview
 from .places import Staff, bar_places, doubtful_staves, mapped_boxes, occurrence, places, score_staves, staff_names
-
-
-class ImportErrorCode(Exception):
-    def __init__(self, status: int, code: str):
-        super().__init__(code)
-        self.status = status
-        self.code = code
+from .records import ImportErrorCode
 
 
 class PdfQuestion(BaseModel):

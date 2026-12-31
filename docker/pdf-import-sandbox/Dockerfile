@@ -1,6 +1,6 @@
 # The sandbox the PDF repair agent works in (docs/specs/sig-246-round1-local-repair-hld.md §5).
 # It holds no keys and needs no network at run time. Build it with
-# scripts/build_pdf_import_sandbox_local.sh: it also passes the backend's engraver, as "engraver".
+# scripts/build_pdf_import_images_local.sh: it also passes the backend's engraver, as "engraver".
 
 # Verovio's music font, as a font file. The version is the one installed below.
 FROM python:3.11-slim-bookworm AS music-font

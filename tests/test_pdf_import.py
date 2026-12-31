@@ -1,5 +1,6 @@
 """B1 PDF import tests use local fixtures and fake repair only."""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -295,7 +296,7 @@ def service(monkeypatch, firestore_emulator, request):
         credits, "ensure_billing_state_for_login", lambda *args, **kwargs: user.get().to_dict()
     )
     storage = bool(
-        request.node.name == "test_local_reader_flow"
+        (request.node.name == "test_local_reader_flow" or request.path.name == "test_pdf_import_containers.py")
         and os.getenv("SIG246_CORPUS")
         and os.getenv("STORAGE_EMULATOR_HOST", "").startswith("http://127.0.0.1:")
     )
@@ -647,10 +648,10 @@ def test_files_are_deleted_30_days_after_the_end_and_the_song_keeps_its_own(read
     left = datetime.fromisoformat(kept["filesDeleteAt"]) - datetime.fromisoformat(kept["endedAt"])
     assert left == timedelta(days=30)
 
-    job.sweep(store)
+    asyncio.run(job.sweep(store, None, None))
     assert store.download(kept, "source.pdf")
     store.ref(record["id"]).update({"filesDeleteAt": (job.now() - timedelta(minutes=1)).isoformat()})
-    job.sweep(store)
+    asyncio.run(job.sweep(store, None, None))
     assert {p.name for p in (store.root / record["id"]).iterdir()} == set(stored.SONG_FILES)
     after = store.get(record["id"], user.id)
     assert after["status"] == "done" and after["filesDeletedAt"] and "filesDeleteAt" not in after
@@ -673,7 +674,7 @@ def test_one_import_that_cannot_be_ended_does_not_keep_the_others(reading, monke
         return end_choice(*args)
 
     monkeypatch.setattr(store, "end_choice", once)
-    job.sweep(store)
+    asyncio.run(job.sweep(store, None, None))
     assert "expired" in {store.ref(i).get().get("status") for i in ids}
     assert "pdf_import_sweep_error" in caplog.text and "the database is away" in caplog.text
 
@@ -689,7 +690,7 @@ def test_sweep_recovers_lost_execution_and_expired_choice(reading):
     store.ref(record["id"]).update({"repair.heartbeatAt": old})
     expired = _create(client, b"%PDF-other")
     store.ref(expired["id"]).update({"expiresAt": old})
-    job.sweep(store)
+    asyncio.run(job.sweep(store, None, None))
     assert store.ref(expired["id"]).get().get("status") == "expired"
     assert store.ref(record["id"]).get().get("status") == "failed"
     assert client.get(path).json()["error"] == {"code": "job_failed"}

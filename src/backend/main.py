@@ -46,6 +46,7 @@ from src.backend import song_zip, songs
 from src.backend.audio_mix import MixTrackSource, get_audio_duration_seconds, render_mix_to_wav
 from src.backend.job_store import JobStore, build_progress_payload
 from src.backend.job_dispatch import (
+    PDF_IMPORT_KIND,
     PREPROCESS_JOB_KIND,
     SING_ALL_RECONCILE_KIND,
     SYNTHESIS_JOB_KIND,
@@ -2827,7 +2828,8 @@ def create_app() -> FastAPI:
 
     from src.backend.pdf_import.api import register
     register(app, _get_user_context_or_401, _require_active_credits, _get_session_or_404,
-             _stop_song_work, commit_score_file, app.state.orchestrator.explain_pdf_import)
+             _stop_song_work, commit_score_file, app.state.orchestrator.explain_pdf_import,
+             lambda request: _require_worker_caller(request, job_route(settings, PDF_IMPORT_KIND)))
     return app
 
 
@@ -3721,7 +3723,8 @@ def _should_require_app_check(request: Request) -> bool:
     if path in {"/auth/turnstile/verify", "/billing/webhook", "/healthz", "/readyz"}:
         return False
     if path.startswith(("/internal/preprocess-jobs/", "/internal/synthesis-jobs/",
-                        "/internal/sing-all/reconcile", "/internal/sing-all/sweep")):
+                        "/internal/sing-all/reconcile", "/internal/sing-all/sweep",
+                        "/internal/pdf-imports/")):
         return False
     if share_opened_without_app_check(request):
         return False

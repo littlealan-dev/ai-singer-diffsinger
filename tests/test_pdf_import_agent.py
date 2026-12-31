@@ -1,6 +1,6 @@
 """The repair agent with a scripted model: no Gemini call, no key, no cost.
 
-The sandbox is the image's own runner on a temporary folder, or, in the last test, the real container.
+The sandbox is the image's own runner on a temporary folder. test_pdf_import_job.py has the real containers.
 """
 
 import asyncio
@@ -8,7 +8,6 @@ import importlib.util
 import io
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
@@ -20,7 +19,7 @@ pytest.importorskip("google.adk", reason="pip install --no-deps -r requirements-
 from google.adk.models import BaseLlm, LlmResponse
 from google.genai import types
 
-from src.backend.pdf_import import agent, api, budget, job, sandbox
+from src.backend.pdf_import import agent, api, budget, job, repair, sandbox
 from src.backend.pdf_import.bars import chosen_part
 from src.backend.pdf_import.validate import Problem, Validation
 from tests.test_pdf_bars import _facts as four_bars_in_the_pdf
@@ -32,8 +31,6 @@ from tests.test_pdf_import import (  # noqa: F401 - fixtures
 )
 
 RUNNER = Path(__file__).resolve().parents[1] / "docker/pdf-import-sandbox/runner.py"
-REAL = dict(check_ready=sandbox.check_ready, open_sandbox=sandbox.open_sandbox)  # the fixture replaces them
-PICTURE = agent.PICTURE
 CHANGES = ["bar 1: C4 to D4"]
 COPY = "cp input/score_by_fermata.musicxml out.musicxml"
 FIX = "sed 's/<step>C/<step>D/' input/score_by_fermata.musicxml > out.musicxml"  # every note right
@@ -139,8 +136,8 @@ def scripted(reading, monkeypatch, tmp_path):  # noqa: F811
     boxes = []
     told = []
 
-    def open_sandbox(identifier, ttl):
-        folder = tmp_path / identifier
+    def open_sandbox():
+        folder = tmp_path / f"box{len(boxes)}"
         folder.mkdir()
         boxes.append(FolderSandbox(folder))
         return boxes[-1]
@@ -164,9 +161,9 @@ def scripted(reading, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(agent, "validate", check_file)
     monkeypatch.setattr(agent.engraving, "check", engrave)
     monkeypatch.setattr(agent, "PICTURE", f'"{sys.executable}" "{drawer}"')
-    monkeypatch.setattr(job, "HEARTBEAT_SECONDS", 0.05)
+    monkeypatch.setattr(repair, "HEARTBEAT_SECONDS", 0.05)
     start = job.start
-    monkeypatch.setattr(job, "start", lambda s, r, b, commit, _: start(s, r, b, commit, explain))
+    monkeypatch.setattr(job, "start", lambda s, r, b, commit, _, producer: start(s, r, b, commit, explain, producer))
 
     def go(steps, *, wait=True, ranges=((1, 4),)):
         model.steps[:] = steps
@@ -242,7 +239,7 @@ def test_a_file_that_does_not_open_goes_back_to_the_agent_and_a_good_one_ends_it
 
 
 def test_differences_from_the_pdf_are_saved_and_do_not_block(scripted, monkeypatch):
-    monkeypatch.setattr(job, "MAX_LOGGED", 3)
+    monkeypatch.setattr(repair, "MAX_LOGGED", 3)
     done, path, price = scripted([(run_step(COPY), 0.1), (submit_step(), 0.1)])
     assert done["status"] == "done" and done["result"]["scoreId"], done["error"]
     assert balance(scripted) == 500 - price
@@ -358,10 +355,10 @@ def test_shutting_the_backend_down_ends_the_agent(monkeypatch, tmp_path):
     box = FolderSandbox(tmp_path / "box")
     model = ScriptedModel(steps=[(60, 0.1)], seen=[])
     run = agent.RepairRun(box, model, {}, tmp_path / "score.pdf", tmp_path, 2.7)
-    monkeypatch.setattr(job, "_progress", lambda *args: True)
+    monkeypatch.setattr(repair, "progress", lambda *args: True)
 
     async def main():
-        task = asyncio.create_task(job._drive(None, dict(repair=dict(budgetUsd=2.7)), run))
+        task = asyncio.create_task(repair._drive(None, dict(repair=dict(budgetUsd=2.7)), run))
         while not model.seen:
             await asyncio.sleep(0.02)
         task.cancel()
@@ -575,7 +572,7 @@ def test_a_repair_goes_on_when_its_progress_cannot_be_saved(scripted, monkeypatc
     def fail(*_):
         raise RuntimeError("the database is away")
 
-    monkeypatch.setattr(job.LiveRecord, "_update", fail)
+    monkeypatch.setattr(repair.LiveRecord, "_update", fail)
     done, _, _ = scripted([(run_step(FIX), 0.1), (CHECK, 0.1), (submit_step(), 0.1)])
     assert done["status"] == "done" and done["repair"]["notes"] == [] and done["repair"]["liveScore"] is None
 
@@ -674,88 +671,9 @@ def test_a_real_repair_needs_a_working_set_up(scripted, monkeypatch):
         return client.post(path + "/repair", json=body)
 
     def down():
-        raise sandbox.SandboxError("docker image: not running")
+        raise sandbox.SandboxError("no sandbox")
 
     monkeypatch.setattr(sandbox, "check_ready", down)
     failed = fix([[1, 4]]).json()
     assert failed["status"] == "failed" and failed["error"] == {"code": "job_start_failed"}
     assert balance(scripted) == 500 and scripted.model.seen == []
-
-
-def test_docker_is_refused_outside_local_dev(monkeypatch):
-    monkeypatch.setenv("PDF_IMPORT_SANDBOX", "docker")
-    monkeypatch.setenv("APP_ENV", "prod")
-    with pytest.raises(sandbox.SandboxError, match="local dev only"):
-        sandbox.open_sandbox("example", 60)
-    monkeypatch.setenv("PDF_IMPORT_SANDBOX", "")
-    with pytest.raises(sandbox.SandboxError, match="must be docker"):
-        sandbox.check_ready()
-
-
-def test_real_container(monkeypatch):
-    """Set SIG246_DOCKER=1 with Docker running and the image built."""
-    if os.getenv("SIG246_DOCKER") != "1":
-        pytest.skip("Set SIG246_DOCKER=1 to test the real container")
-    monkeypatch.setenv("PDF_IMPORT_SANDBOX", "docker")
-    monkeypatch.setenv("APP_ENV", "dev")
-    monkeypatch.setenv("PDF_IMPORT_GEMINI_API_KEY", "must-stay-outside")
-    box = sandbox.open_sandbox("test-container", 120)
-
-    def docker(*args):
-        return subprocess.run(["docker", *args], capture_output=True, text=True, check=False).stdout.strip()
-
-    try:
-        data = os.urandom(3_000_000)
-        box.put("input/score.pdf", data)
-        assert box.get("/workspace/input/score.pdf", len(data)) == data
-        with pytest.raises(ValueError, match="at most"):
-            box.get("input/score.pdf", 1000)
-        with pytest.raises(ValueError, match="path outside"):
-            box.get("/etc/passwd", 10_000)
-        assert box.run("id -u; pwd", 10)["stdout"].split() == ["1000", "/workspace"]
-        web = "import urllib.request as r; r.urlopen('http://1.1.1.1', timeout=3)"
-        assert box.run(f'python -c "{web}"', 10)["returncode"] == 1
-        assert box.run("sleep 30 & sleep 30", 1)["returncode"] == 124
-        inside = box.run("env", 10)["stdout"]
-        assert "must-stay-outside" not in inside and "GEMINI" not in inside
-        for tool in ("pdftotext -v", "rsvg-convert --version", 'python -c "import music21, verovio, cv2, lxml"'):
-            assert box.run(tool, 60)["returncode"] == 0, tool
-        host = json.loads(docker("inspect", box.name))[0]["HostConfig"]
-        assert host["NetworkMode"] == "none" and not host["Binds"] and host["AutoRemove"]
-        assert host["Memory"] == 4 * 1024**3 and host["NanoCpus"] == 2 * 10**9 and host["PidsLimit"] == 256
-        assert host["CapDrop"] == ["ALL"] and not host["PortBindings"]
-    finally:
-        box.close()
-    assert box.name not in docker("ps", "--all", "--format", "{{.Names}}")
-    # The container ends by itself when the backend never comes back.
-    short = sandbox.open_sandbox("test-expiry", 3)
-    time.sleep(6)
-    assert short.name not in docker("ps", "--all", "--format", "{{.Names}}")
-    short.close()
-
-
-def test_a_whole_repair_in_the_real_container(scripted, monkeypatch):
-    if os.getenv("SIG246_DOCKER") != "1":
-        pytest.skip("Set SIG246_DOCKER=1 to test the real container")
-    monkeypatch.setenv("PDF_IMPORT_SANDBOX", "docker")
-    monkeypatch.setenv("APP_ENV", "dev")
-    names = []
-
-    def open_sandbox(identifier, ttl):
-        box = REAL["open_sandbox"](identifier, ttl)
-        names.append(box.name)
-        return box
-
-    monkeypatch.setattr(sandbox, "check_ready", REAL["check_ready"])
-    monkeypatch.setattr(agent, "PICTURE", PICTURE)
-    monkeypatch.setattr(sandbox, "open_sandbox", open_sandbox)
-    picture = "from PIL import Image; Image.new('RGB', (40, 40)).save('page.png')"
-    steps = [run_step(f'python -c "{picture}"'), ("look", {"note": "Looking.", "path": "page.png"}), run_step(FIX), CHECK, submit_step()]
-    done, _, price = scripted([(step, 0.1) for step in steps])
-    assert done["status"] == "done", done["error"]
-    assert balance(scripted) == 500 - price
-    seen = scripted.model.seen
-    assert seen[2]["images"] == 1 and seen[4]["replies"][0]["differences"] == 0
-    assert seen[4]["replies"][0]["engraved_pdf"] == "/workspace/check/engraved.pdf"
-    left = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, check=True)
-    assert names and names[0] not in left.stdout

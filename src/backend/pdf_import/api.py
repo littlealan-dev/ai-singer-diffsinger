@@ -10,10 +10,10 @@ import os
 from dataclasses import asdict
 from datetime import timedelta
 from functools import partial
-from tempfile import TemporaryDirectory
-from uuid import uuid4
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, BinaryIO, Literal
+from uuid import uuid4
 
 import pypdfium2 as pdfium
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
@@ -32,8 +32,10 @@ from . import fermata, job
 from .finish import finish
 from .logs import follow, log_error, original
 from .places import page_map, staff_bars
-from .quote import ImportErrorCode, PdfImportQuote, PdfQuestion, make_quote, reading_questions
-from .store import Store, encoded, ended, event, now, prefix, read
+from .quote import PdfImportQuote, PdfQuestion, make_quote, reading_questions
+from .records import ImportErrorCode, encoded, event, now, prefix, read
+from .repair import live_file
+from .store import Store, ended
 from .validate import Validation, long_rests, split_bars, validate
 from .validate.marks import _pdfium_lock
 
@@ -331,7 +333,7 @@ def _keep_rejected(store, record, path, exc):
         record["error"] = {"code": getattr(exc, "code", "error"), "step": "read", "message": original(exc)}
         store.put(record, "source.pdf", path.read_bytes())
         store.ref(record["id"]).set(encoded(record))
-    except Exception as failure:  # noqa: BLE001 - the user still gets the first error
+    except Exception as failure:
         log_error("not_kept", failure)
 
 
@@ -369,7 +371,7 @@ async def _body(request, code):
     return data
 
 
-def register(app, authenticate, require_credits, get_session, stop_work, commit, explain):
+def register(app, authenticate, require_credits, get_session, stop_work, commit, explain, require_job):
     router = APIRouter()
 
     @app.exception_handler(ImportErrorCode)
@@ -523,10 +525,9 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
     @router.post("/pdf-imports/{identifier}/repair")
     async def repair(request: Request, identifier: str) -> PdfImport:
         store, record = await load(request, identifier)
-        save = partial(commit, producer=getattr(request.state, "user_display_name", ""))
-        return PdfImport.model_validate(
-            await job.start(store, record, await _body(request, "title_invalid"), save, explain)
-        )
+        body = await _body(request, "title_invalid")
+        producer = getattr(request.state, "user_display_name", "")
+        return PdfImport.model_validate(await job.start(store, record, body, commit, explain, producer))
 
     async def file(store, record, name, media_type):
         if record["status"] in ("expired", "cancelled"):
@@ -552,7 +553,7 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
         # Only while the agent works: a stopped repair is free, and leaves the user nothing.
         if record["status"] != "repairing" or not live or not 1 <= version <= live["version"]:
             raise ImportErrorCode(409, "nothing_to_download")
-        return await file(store, record, job.live_file(record, version), "application/pdf")
+        return await file(store, record, live_file(record, version), "application/pdf")
 
     @router.get("/pdf-imports/{identifier}/score-so-far.musicxml")
     async def score_so_far(request: Request, identifier: str):
@@ -572,5 +573,26 @@ def register(app, authenticate, require_credits, get_session, stop_work, commit,
     async def cancel(request: Request, identifier: str) -> PdfImport:
         store, record = await load(request, identifier)
         return PdfImport.model_validate(await asyncio.to_thread(store.end_choice, record, "cancelled", "user"))
+
+    @router.post("/internal/pdf-imports/sweep", include_in_schema=False)
+    async def sweep(request: Request):
+        """The clean-up, called every 10 minutes."""
+        await require_job(request)
+        return await job.sweep(Store(request.app.state.settings), commit, explain)
+
+    @router.post("/internal/pdf-imports/{identifier}/finish", include_in_schema=False)
+    async def finish_repair(request: Request, identifier: str):
+        """The repair job has saved its outcome. 409 while another call is finishing the same repair."""
+        await require_job(request)
+        store = Store(request.app.state.settings)
+        record = await asyncio.to_thread(read, store.ref(identifier))
+        if not record:
+            raise ImportErrorCode(404, "import_not_found")
+        follow(record)
+        if record["status"] == "repairing" and not record["repair"].get("outcomeAt"):
+            raise ImportErrorCode(400, "no_outcome")
+        if not await job.complete(store, record, commit, explain):
+            raise ImportErrorCode(409, "already_finishing")
+        return {"status": "done"}
 
     app.include_router(router)

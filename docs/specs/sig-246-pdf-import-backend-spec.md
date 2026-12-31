@@ -170,10 +170,33 @@ request timeout, memory limit), so our code manages no process, thread pool or r
 
 ### C3. Repair job
 
-One Cloud Run Job execution per Convert. It reads its import ID from the environment, does the whole repair, then
-exits. A score can take more than one **round**: when a round runs out of budget, the job saves the agent's
-conversation and working files, and the next round's execution resumes them (§8.10). It runs the same backend code as the API (Firestore, storage, credits, commit), plus the heavy libraries
-only it needs (ADK, Verovio, pypdfium2). The flow is in §8.6.
+One Cloud Run Job execution per Convert. **Built 2026-12-30, in local Docker so far** (Alan, 2026-12-30):
+
+| Part | Runs in | Does |
+|---|---|---|
+| `job.start` | API | Holds the credits and starts the job with the import's ID |
+| `repair_job.py` → `repair.py` | **The job's own image** | Runs the agent and our check, saves progress, every score, the log and `outcome_{round}.json`. Then calls the API |
+| `job.complete` | API | From that outcome: the score into the Song, the credits, the chat message |
+| `job.sweep` | API, every 10 min | Ends what was left behind (§8.9) |
+
+```
+the job, at its end:   POST /internal/pdf-imports/{id}/finish     up to 6 tries in 5.5 min
+the API:
+  if the import has ended (stopped, or finished before):  nothing to do → 200
+  if another call is finishing it:                        409, the job asks again
+  if this server is still starting:                       503, the job asks again
+  else finish it from the outcome → 200
+```
+
+- **The image holds only what the job loads** (`Dockerfile.pdf-import-job`): the agent, the check, the record and file
+  access, the log code. No credits, billing, chat or Song code. A test compares the list with the real imports.
+- **A repair never runs twice.** The job marks the record as started, and a second start ends at once: a retry would begin a
+  new AI budget, not knowing what the first one spent. So `--max-retries=0`.
+- **Who may call:** the job's service account, by ID token (`PDF_IMPORT_JOB_SERVICE_ACCOUNT`), or a shared token in local dev.
+- **Local dev:** `PDF_IMPORT_JOB_TRANSPORT=docker`. `scripts/run_pdf_import_job_local.sh` runs the job next to its sandbox, on
+  a network of their own with no way out. Only the job has a second network, for Gemini, the emulators and the API.
+- **Still to build for Google Cloud:** the start call, the client for Google's sandbox, the deploy scripts, the schedule.
+- A score can take more than one **round**; carrying on with the last round's conversation (§8.10) isn't built.
 
 ### C4. Agent
 
@@ -320,7 +343,7 @@ See §10 and §8.8.
 |---|---|---|---|---|---|---|
 | `sightsinger-api` | Cloud Run service (existing) | sightsinger-app / us-east4 | `sightsinger-cpu-backend` (unchanged) | users | unchanged | existing API service account |
 | `fermata-reader` | **Cloud Run service (new)** | sightsinger-app / us-east4 | `fermata-reader:<copyist-rev>-<ver>` | the API (read and facts at upload), with ID tokens; `--no-allow-unauthenticated` | 1 vCPU, 2 GiB, concurrency 1, `--timeout=30s`; prod min 1 / max 10 instances, dev min 0. B0 measures memory and whether min 1 is worth its idle cost. | new SA `fermata-reader@sightsinger-app`, no roles |
-| `pdf-import-repair` | **Cloud Run Job (new)** | sightsinger-app / us-east4 | `sightsinger-pdf-import-job` | the API, via `run.googleapis.com/v2/…:run` with `PDF_IMPORT_ID` in env (the Sing All package pattern) | 2 vCPU, 4 GiB, `--task-timeout=7200s`, `--max-retries=1`, parallelism 1 | new SA `pdf-import-job@sightsinger-app` |
+| `pdf-import-repair` | **Cloud Run Job (new)** | sightsinger-app / us-east4 | `sightsinger-pdf-import-job` | the API, via `run.googleapis.com/v2/…:run` with `PDF_IMPORT_ID` in env (the Sing All package pattern) | 1 vCPU, 2 GiB (the check of the longest test score, 332 bars, takes 4 s and 287 MB), `--task-timeout=7200s`, `--max-retries=0`, parallelism 1 | new SA `pdf-import-job@sightsinger-app` |
 | Sandbox instance and template | Agent Platform (new) | gen-lang-client-0416786104 / us-central1 | `pdf-import-sandbox:<tag>` in Artifact Registry there | created per Convert by the job | 2 CPU, 4 GiB, TTL = wall cap + 10 min | none inside; the sandbox service agent pulls the image |
 | Gemini for the agent | API | gen-lang-client-0416786104 | – | the job | key spend cap set in AI Studio | AI Studio key in Secret Manager |
 
@@ -335,7 +358,7 @@ See §10 and §8.8.
 |---|---|
 | `services/fermata-reader/Dockerfile`, `cloudbuild.fermata-reader.yaml`, `scripts/build_fermata_reader_prod.sh` / `deploy_fermata_reader_prod.sh` | Build the image. Then `gcloud run deploy fermata-reader` with the §7.1 settings and the `/healthz` startup probe, at 0% traffic. Smoke-test `/read` on a fixture PDF through the tagged URL, then promote. These are the same steps as the CPU backend deploy. |
 | `Dockerfile` (existing CPU backend) | **Unchanged.** The API reaches Fermata over HTTP. It is still built and deployed with `build_cpu_backend_prod.sh` and `deploy_backend_cpu_prod.sh` (never the GPU-era scripts). |
-| `Dockerfile.pdf-import-job` | Like `Dockerfile.sing-all-package-job`: the backend code, plus `google-adk`, `google-cloud-aiplatform[agent_engines]`, `agentplatform` (pinned), verovio and pypdfium2. Entry point: `python -m src.backend.pdf_import.job`. |
+| `Dockerfile.pdf-import-job` | **Built.** Only the files the job loads, and `requirements-pdf-import-job.txt`. Entry point: `python -m src.backend.pdf_import.repair_job`. `scripts/build_pdf_import_images_local.sh` builds it for local dev. |
 | `scripts/build_pdf_import_job_prod.sh` / `deploy_pdf_import_job_prod.sh` | `gcloud run jobs deploy pdf-import-repair …` with the settings in §7.1 and the env in §7.4 |
 | `docker/pdf-import-sandbox/Dockerfile` + `scripts/build_pdf_import_sandbox.sh` | Builds and pushes the sandbox image to the SIG-246 project's registry |
 | `scripts/setup_pdf_import_sandbox.py` | Once per image, in this order: create the instance (once), create the template from the image, grant the sandbox service agent `roles/artifactregistry.reader` (it exists only after the first template), smoke-test one sandbox, delete the old template, and write the names into the env |
@@ -461,6 +484,7 @@ round_{round}_check_{version}.musicxml, .pdf   # each version the agent checked,
 round_{round}_submit_{n}.musicxml   # each file the agent handed in
 runs/{attempt}/events.jsonl  looks/{n}.png  submits/{n}.musicxml  validation/{n}.json
 runs/{attempt}/session.json.gz  workspace.tar.gz  score_so_far.musicxml   # saved when a round runs out (§8.10)
+outcome_{round}.json   # how the round ended, for the API to finish the import from
 result.musicxml  full_score.json
 ```
 
@@ -576,6 +600,8 @@ repair(import, quoteId, credits, title):
 ```
 
 ### 8.6 The job (C3)
+
+As built, the job ends by saving its outcome; what follows the agent below runs in the API (C3).
 
 ```
 main(importId):
@@ -721,9 +747,11 @@ submit(path, changes, doubts, remaining):
   on `GET`, and in the daily cleanup that already sweeps old jobs.
 - **Later rounds** expire 7 days after the last round ended, the same way, with the saved agent and the score so
   far.
-- **Stuck jobs:** a repairing import whose `heartbeatAt` is more than 10 min old, and whose execution is no longer
-  running, is handled as a crash (§8.8), with the credits released. This is checked lazily on `GET` and by the
-  existing reservation-expiry job (whose 3 h TTL is the backstop).
+- **Stuck jobs:** a repairing import whose `heartbeatAt` is more than 10 min old. With an `outcomeAt`, the repair is done
+  and only the API was missing: the clean-up finishes it as usual. Without one, it is handled as a crash (§8.8) and the
+  credits are released, by the clean-up or by the user's next `GET`.
+- **The clean-up** is `POST /internal/pdf-imports/sweep`, every 10 minutes. It also expires choices and deletes files that are
+  due.
 
 ### 8.10 Rounds: saving and resuming the agent
 

@@ -38,6 +38,7 @@ _RETRYABLE_STATUS = {408, 409, 425, 429}
 PREPROCESS_JOB_KIND = "preprocess"
 SYNTHESIS_JOB_KIND = "synthesis"
 SING_ALL_RECONCILE_KIND = "sing_all_reconcile"
+PDF_IMPORT_KIND = "pdf_import"
 
 
 class JobDispatchError(RuntimeError):
@@ -120,6 +121,23 @@ def job_route(settings: Settings, kind: str) -> JobRoute:
             endpoint_path="/internal/sing-all/reconcile",
             token_header="X-Sing-All-Reconcile-Token",
             invoker_setting_name="SING_ALL_RECONCILE_INVOKER_SERVICE_ACCOUNT",
+        )
+    if kind == PDF_IMPORT_KIND:
+        # Only for checking who calls: the import starts its job itself, never through a queue.
+        return JobRoute(
+            kind=kind,
+            mode="",
+            worker_url=settings.pdf_import_api_url,
+            worker_enabled=True,
+            worker_token=settings.pdf_import_job_token,
+            invoker_service_account=settings.pdf_import_job_service_account,
+            audience=settings.pdf_import_api_url,
+            tasks_queue="",
+            max_dispatch_attempts=1,
+            lease_seconds=0.0,
+            endpoint_path="/internal/pdf-imports",
+            token_header="X-PDF-Import-Job-Token",
+            invoker_setting_name="PDF_IMPORT_JOB_SERVICE_ACCOUNT",
         )
     raise ValueError(f"Unknown job kind: {kind}")
 
