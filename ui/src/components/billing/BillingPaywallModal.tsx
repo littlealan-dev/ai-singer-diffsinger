@@ -30,6 +30,7 @@ import {
   type BillingPlanKey,
   type DisplayPlan,
 } from "../../billing/plans";
+import { marketingUrl } from "../../constants";
 import { logAnalyticsEvent } from "../../firebase";
 import type { BillingState } from "../../hooks/useBillingState";
 import "./BillingPaywallModal.css";
@@ -597,10 +598,10 @@ export function BillingPaywallModal({
                   {busyAction === "portal" ? "Opening Billing..." : "Manage Billing"}
                 </button>
               ) : null}
-              <a href="/legal/terms" target="_blank" rel="noopener noreferrer">
+              <a href={marketingUrl("/terms")} target="_blank" rel="noopener noreferrer">
                 Terms
               </a>
-              <a href="/legal/privacy" target="_blank" rel="noopener noreferrer">
+              <a href={marketingUrl("/privacy")} target="_blank" rel="noopener noreferrer">
                 Privacy
               </a>
             </footer>
