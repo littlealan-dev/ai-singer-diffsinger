@@ -55,6 +55,7 @@ from src.backend.job_dispatch import (
     job_route,
 )
 from src.backend.message_catalog import backend_message
+from src.backend.pdf_import.records import ImportErrorCode, event as pdf_import_event
 from src.backend.premium_routing import PremiumSynthesisRouting
 from src.backend.credits import (
     get_instrumental_charge_state,
@@ -1225,6 +1226,11 @@ def create_app() -> FastAPI:
             _song_work_running, settings, job_store, user_id, session_id
         ):
             return _song_error(409, "work_running", "upload.work_running")
+        replaced_import = None
+        if active_import:
+            from src.backend.pdf_import.api import Store, choice_to_replace
+
+            replaced_import = await asyncio.to_thread(choice_to_replace, Store(settings), active_import, user_id)
 
         original_name = Path(file.filename or "").name
         suffix = Path(original_name).suffix.lower()
@@ -1262,7 +1268,7 @@ def create_app() -> FastAPI:
 
             return await commit_score_file(
                 session_id, user_id, temp_canonical_path, original_name, {},
-                user_upload=True, active_import=active_import,
+                user_upload=True, replaced_import=replaced_import,
                 uploaded_path=temp_upload_path, suffix=suffix, content_type=file.content_type,
                 producer=getattr(request.state, "user_display_name", ""),
                 uploaded_bytes=uploaded_bytes, upload_write_ms=upload_write_ms,
@@ -1273,13 +1279,14 @@ def create_app() -> FastAPI:
 
     async def commit_score_file(
         session_id, user_id, path, display_name, extra_files, *,
-        user_upload=False, active_import=None, replaces=None, save=None,
+        user_upload=False, replaced_import=None, replaces=None, save=None,
         uploaded_path=None, suffix=".xml", content_type="application/vnd.recordare.musicxml+xml",
         producer="", uploaded_bytes=None, upload_write_ms=0.0, normalize_mxl_ms=0.0,
     ):
         """Parse and commit a staged upload or the selected MusicXML from PDF import.
 
         `save(score_id, change, prepare)` writes the change to the Song itself, together with its own records.
+        `replaced_import`, a PDF whose pages are being chosen, stays as it is until the score's own write ends it.
         """
         temp_canonical_path = path
         temp_upload_path = uploaded_path or path
@@ -1365,20 +1372,17 @@ def create_app() -> FastAPI:
             parse_score_ms,
             uploaded_bytes,
         )
-        busy = None
+        busy = also = None
         if user_upload:
             # Work may have started while the file was read. The score's own write asks again.
-            from src.backend.pdf_import.api import ImportErrorCode, replace_choice
-
             if await asyncio.to_thread(_song_work_running, settings, job_store, user_id, session_id):
                 return _song_error(409, "work_running", "upload.work_running")
-            if active_import:
-                try:
-                    await replace_choice(settings, active_import, user_id)
-                except ImportErrorCode:
-                    return _song_error(409, "work_running", "upload.work_running")
             if settings.session_store == "firestore":
                 busy = partial(_work_running_in, user_id, session_id)
+            if replaced_import:
+                from src.backend.pdf_import.api import Store
+
+                also = partial(Store(settings).replace, replaced_import)
 
         score_id = uuid.uuid4().hex
         session_dir = sessions.session_dir(session_id) / "scores" / score_id / "upload"
@@ -1449,8 +1453,8 @@ def create_app() -> FastAPI:
                 await save(score_id, change, partial(sessions.prepare_change, session_id, change))
                 version = 1
             else:
-                version = await sessions.commit_uploaded_score(session_id, busy=busy, **fields)
-        except SongBusyError:
+                version = await sessions.commit_uploaded_score(session_id, busy=busy, also=also, **fields)
+        except (SongBusyError, ImportErrorCode):
             return _song_error(409, "work_running", "upload.work_running")
         except InvalidArgument as exc:
             # Firestore rejected the parsed score. Its error does not say which
@@ -1471,6 +1475,8 @@ def create_app() -> FastAPI:
                     ),
                 },
             ) from exc
+        if replaced_import:
+            pdf_import_event(replaced_import, "cancelled", by="replace")
         # The Song's thumbnail, for its share link preview and My songs row. Made here rather
         # than in the background, as Cloud Run slows the CPU once the response is sent.
         await _render_and_store_thumbnail(sessions, settings, session_id, version, canonical_musicxml_path)

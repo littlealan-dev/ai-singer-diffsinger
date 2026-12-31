@@ -84,9 +84,11 @@ class Store(Records):
 
         persist(self.db.transaction())
 
-    def create(self, record):
+    def create(self, record, replaces=None):
+        """Open an import. The one it replaces, if any, is cancelled in the same write."""
         @firestore.transactional
         def persist(tx):
+            cancel = None
             song = self.session(record)
             state = read(song, tx)
             if state.get("userId") != record["uid"]:
@@ -101,7 +103,10 @@ class Store(Records):
                     and prior["fermata"]["copyistRev"] == record["fermata"]["copyistRev"]
                 ):
                     return prior
-                raise ImportErrorCode(409, "song_busy")
+                if not replaces:
+                    raise ImportErrorCode(409, "song_busy")
+            if replaces and record["status"] != "refused":
+                cancel = self.replace(replaces, state, tx)
             if busy(self.db, tx, record, read(self.user(record), tx)):
                 raise ImportErrorCode(409, "song_busy")
             updates = {"history": history(record, "created")}
@@ -114,31 +119,49 @@ class Store(Records):
                 )
             if record["status"] == "choosing":
                 updates["activePdfImportId"] = record["id"]
+            if cancel:
+                cancel()
             tx.create(self.ref(record["id"]), encoded(record))
             tx.update(song, updates)
             return record
 
         return persist(self.db.transaction())
 
+    def replace(self, expected, state, tx):
+        """Another score takes the place of `expected`, whose pages are being chosen. Returns what writes that.
+
+        Refused when the Song's import has moved on since the user chose Replace: converted, closed, or in another
+        round. `state` is the Song, read in the same transaction as the new score's own write.
+        """
+        current = read(self.ref(expected["id"]), tx)
+        if (
+            state.get("activePdfImportId") != expected["id"]
+            or current.get("status") != "choosing"
+            or current["round"] != expected["round"]
+        ):
+            raise ImportErrorCode(409, "song_busy")
+        return lambda: self._end(tx, current, "cancelled", "replace")
+
+    def _end(self, tx, current, status, by, *, in_song=True):
+        patch = dict(status=status, expiresAt=None, updatedAt=now().isoformat(), **ended(by))
+        tx.update(self.ref(current["id"]), patch)
+        if in_song:
+            tx.update(
+                self.session(current),
+                dict(activePdfImportId=firestore.DELETE_FIELD, history=history(current | patch, status)),
+            )
+        return current | patch
+
     def end_choice(self, record, status, by):
         @firestore.transactional
         def end(tx):
-            ref = self.ref(record["id"])
-            current = read(ref, tx)
+            current = read(self.ref(record["id"]), tx)
             if current.get("status") != "choosing":
                 if status == "expired":
                     return None
                 raise ImportErrorCode(409, "import_not_choosing")
-            song = self.session(current)
-            state = read(song, tx)
-            patch = dict(status=status, expiresAt=None, updatedAt=now().isoformat(), **ended(by))
-            tx.update(ref, patch)
-            if state.get("activePdfImportId") == current["id"]:
-                tx.update(
-                    song,
-                    dict(activePdfImportId=firestore.DELETE_FIELD, history=history(current | patch, status)),
-                )
-            return current | patch
+            state = read(self.session(current), tx)
+            return self._end(tx, current, status, by, in_song=state.get("activePdfImportId") == current["id"])
 
         closed = end(self.db.transaction())
         if closed:

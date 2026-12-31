@@ -923,6 +923,203 @@ def test_another_pdf_takes_the_place_of_one_whose_pages_are_being_chosen(reading
     assert client.get(f"/pdf-imports/{record['id']}").json()["status"] == "cancelled"
 
 
+def _mxl():
+    from io import BytesIO
+    from zipfile import ZipFile
+
+    packed = BytesIO()
+    with ZipFile(packed, "w") as archive:
+        archive.writestr("META-INF/container.xml", """<container><rootfiles>
+            <rootfile full-path="score.xml"/></rootfiles></container>""")
+        archive.writestr("score.xml", MUSICXML[1])
+    return "other.mxl", packed.getvalue()
+
+
+every_upload = pytest.mark.parametrize("file", [PDF, MUSICXML, _mxl()], ids=["PDF", "MusicXML", "MXL"])
+
+
+def _pay_for_a_part(store, record, body, uid):
+    """A round that ran out of budget after fixing something: charged, with a score so far to download."""
+    from src.backend.pdf_import import finish, job
+
+    job.reserve(store, store.get(record["id"], uid), body)
+    working = store.get(record["id"], uid)
+    store.put(working, "score_so_far.musicxml", b"<paid-score/>")
+    return finish.end_round(store, working, fixed=True, reason="budget", remaining=[])
+
+
+@pytest.fixture
+def paid(reading):
+    client, store, user = reading
+    record = _create(client, b"%PDF-original")
+    path, body = _quote(client, record)
+    _pay_for_a_part(store, record, body, user.id)
+    assert user.get().get("credits") == {"balance": 500 - body["credits"], "reserved": 0, "overdrafted": False}
+
+    def state():
+        """All that a replacement which fails must leave as it was."""
+        download = client.get(path + "/score-so-far.musicxml")
+        assert (download.status_code, download.content) == (200, b"<paid-score/>")
+        song = store.session(record).get().to_dict()
+        imports = store.db.collection("pdfImports").where("sessionId", "==", record["sessionId"]).stream()
+        return dict(
+            credits=user.get().get("credits"), imports={doc.id: doc.to_dict() for doc in imports},
+            ledger=len(list(user.collection("credit_ledger").stream())), history=song["history"],
+            open=song["activePdfImportId"], score=song.get("scoreId"),
+        )
+
+    return client, store, user, record, path, state
+
+
+def _before_the_switch(client, monkeypatch, step):
+    """Run `step` after the new files are read, while they are being stored."""
+    from src.backend.pdf_import import api
+
+    sessions = client.app.state.sessions
+    put, stage = api.Store.put, sessions._stage_score
+    monkeypatch.setattr(api.Store, "put", lambda store, record, name, data: (
+        step() if name == "pages.json" else None, put(store, record, name, data))[1])
+    monkeypatch.setattr(sessions, "_stage_score", lambda *args: (step(), stage(*args))[1])
+
+
+@every_upload
+def test_a_new_score_that_cannot_be_stored_leaves_the_paid_one(paid, monkeypatch, file):
+    client, store, _user, record, _path, state = paid
+    before, folders = state(), {path.name for path in store.root.iterdir()}
+
+    def full():
+        raise OSError("storage failed")
+
+    with monkeypatch.context() as patch:
+        _before_the_switch(client, patch, full)
+        with pytest.raises(OSError, match="storage failed"):
+            _replace(client, record, file)
+    assert state() == before
+    assert {path.name for path in store.root.iterdir()} == folders  # nothing left of the new PDF
+    assert _replace(client, record, file).is_success  # the user tries again
+
+
+@every_upload
+def test_a_switch_that_is_rolled_back_leaves_the_paid_one(paid, monkeypatch, file):
+    from google.api_core.exceptions import InternalServerError
+    from google.cloud.firestore_v1.transaction import Transaction
+
+    client, _store, _user, record, _path, state = paid
+    before, commit, refused = state(), Transaction._commit, []
+
+    def fail(transaction):
+        written = {}
+        for write in transaction._write_pbs:
+            name = write.update.name.split("/documents/")[1]
+            written.setdefault(name, set()).update(write.update.fields)
+        if f"pdfImports/{record['id']}" in written:
+            refused.append(written)
+            raise InternalServerError("the database failed")
+        return commit(transaction)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Transaction, "_commit", fail)
+        with pytest.raises(InternalServerError):
+            _replace(client, record, file)
+    assert state() == before
+    # The old import's end was in the same write as the new score.
+    (written,) = refused
+    if file is PDF:
+        assert len([name for name in written if name.startswith("pdfImports/")]) == 2
+    else:
+        assert "scoreId" in written[f"sessions/{record['sessionId']}"]
+    assert _replace(client, record, file).is_success
+
+
+@every_upload
+def test_convert_pressed_while_the_new_score_is_stored_is_not_stopped(reading, monkeypatch, file):
+    from src.backend.pdf_import import job
+
+    client, store, user = reading
+    record = _create(client, b"%PDF-original")
+    _, body = _quote(client, record)
+    _before_the_switch(client, monkeypatch, lambda: job.reserve(store, store.get(record["id"], user.id), body))
+    response = _replace(client, record, file)
+    assert (response.status_code, response.json()["code"]) == (409, "song_busy" if file is PDF else "work_running")
+    assert store.get(record["id"], user.id)["status"] == "repairing"
+    assert user.get().get("credits.reserved") == body["credits"]
+    song = store.session(record).get().to_dict()
+    assert song["activePdfImportId"] == record["id"] and not song.get("scoreId")
+
+
+@every_upload
+def test_a_part_paid_for_while_the_new_score_is_stored_is_kept(reading, monkeypatch, file):
+    """The user chose Replace before this score was there: they have to choose it again."""
+    client, store, user = reading
+    record = _create(client, b"%PDF-original")
+    path, body = _quote(client, record)
+    _before_the_switch(client, monkeypatch, lambda: _pay_for_a_part(store, record, body, user.id))
+    assert _replace(client, record, file).status_code == 409
+    assert client.get(path).json()["status"] == "choosing"
+    assert client.get(path + "/score-so-far.musicxml").status_code == 200
+    assert user.get().get("credits") == {"balance": 500 - body["credits"], "reserved": 0, "overdrafted": False}
+
+
+@every_upload
+def test_convert_and_replace_at_the_same_moment_only_one_wins(reading, file):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from src.backend import credits
+    from src.backend.pdf_import import job
+
+    client, store, user = reading
+    for _ in range(3):
+        record = _create(client, b"%PDF-original")
+        _, body = _quote(client, record)
+        choice = store.get(record["id"], user.id)
+        together = Barrier(2)
+
+        def convert(choice=choice, body=body, together=together):
+            together.wait()
+            try:
+                job.reserve(store, choice, body)
+            except ImportErrorCode as exc:
+                assert exc.code in ("import_not_choosing", "song_busy")
+                return False
+            return True
+
+        def replace(record=record, together=together):
+            together.wait()
+            return _replace(client, record, file).is_success
+
+        with ThreadPoolExecutor(2) as pool:
+            converted, replaced = pool.submit(convert), pool.submit(replace)
+            converted, replaced = converted.result(), replaced.result()
+        assert converted != replaced
+        assert store.get(record["id"], user.id)["status"] == ("repairing" if converted else "cancelled")
+        assert user.get().get("credits.reserved") == (body["credits"] if converted else 0)
+        if converted:
+            credits.release_credits(user.id, f"pdf-import-{record['id']}-1")
+            user.update({"activePdfImportId": None})
+
+
+@every_upload
+def test_a_new_score_takes_the_place_of_a_paid_part_in_one_write(paid, file):
+    client, store, user, record, path, state = paid
+    before = state()
+    response = _replace(client, record, file)
+    assert response.is_success, response.text
+    old = store.get(record["id"], user.id)
+    assert (old["status"], old["endedBy"]) == ("cancelled", "replace")
+    assert client.get(path + "/score-so-far.musicxml").status_code == 410
+    song = store.session(record).get().to_dict()
+    cards = [entry["content"] for entry in song["history"][len(before["history"]):]]
+    if file is PDF:
+        assert song["activePdfImportId"] == response.json()["id"] != record["id"]
+        assert cards == ["pdf_import_cancelled", "pdf_import_created"]
+    else:
+        assert "activePdfImportId" not in song and song["scoreId"] == response.json()["score_id"]
+        assert cards == ["pdf_import_cancelled"]
+    assert user.get().get("credits") == before["credits"]
+    assert len(list(user.collection("credit_ledger").stream())) == before["ledger"]
+
+
 def test_a_refused_pdf_says_why_and_keeps_the_chosen_pages(reading, monkeypatch):
     from src.backend.pdf_import import api
 
