@@ -83,17 +83,29 @@ def test_no_form_without_a_usable_setting(monkeypatch, percent):
     assert feedback.offer(26) is None
 
 
+def _form(offer):
+    return feedback.view(dict(status="done", feedbackOffer=offer))
+
+
+def _campaign_ends(monkeypatch, **later):
+    monkeypatch.setenv("PDF_IMPORT_FEEDBACK_ENDS_AT", (now() + timedelta(**later)).isoformat())
+
+
 def test_the_claim_ends_at_the_first_of_the_two_dates(monkeypatch):
-    month = (now() + feedback.CLAIM_LIFE).isoformat()[:10]
-    assert feedback.offer(26)["until"][:10] == month
-    for days, credits_, until in [(3, 7, 3), (90, 7, 30), (-1, 0, None)]:
-        end = now() + timedelta(days=days)
-        monkeypatch.setenv("PDF_IMPORT_FEEDBACK_ENDS_AT", end.isoformat())
-        offer = feedback.offer(26)
+    """The campaign's end is read each time, so it counts for an offer already made too."""
+    made = feedback.offer(26)
+    for days, credits_, until in [(3, 7, 3), (90, 7, 30), (-1, 0, None), (10, 7, 10)]:
+        _campaign_ends(monkeypatch, days=days)
         expected = until and (now() + timedelta(days=until)).isoformat()[:10]
-        assert (offer["credits"], offer["until"] and offer["until"][:10]) == (credits_, expected)
+        for form in (_form(made), _form(feedback.offer(26))):
+            assert (form["credits"], form["until"] and form["until"][:10]) == (credits_, expected)
+    monkeypatch.delenv("PDF_IMPORT_FEEDBACK_ENDS_AT")
+    assert _form(made)["until"][:10] == (now() + feedback.CLAIM_LIFE).isoformat()[:10]
+
+
+def test_a_campaign_end_that_cannot_be_read_gives_no_credits(monkeypatch):
     monkeypatch.setenv("PDF_IMPORT_FEEDBACK_ENDS_AT", "next summer")
-    assert feedback.offer(26) is None  # and the conversion still ends well
+    assert _form(feedback.offer(26)) == dict(credits=0, until=None, rating=None)  # the conversion still ends well
 
 
 # ---- sending it ----------------------------------------------------------------------------
@@ -197,6 +209,35 @@ def test_a_claim_that_arrives_too_late_asks_first(reading):  # noqa: F811
     sent = _rate(client, path, 70, claim=False, comment="Two slurs")
     assert sent.json()["feedback"] == dict(credits=0, until=None, rating=70)
     assert _saved(store, done)["comment"] == "Two slurs" and user.get().get("credits.balance") == balance
+
+
+def test_when_the_campaign_ends_no_conversion_gives_credits_any_more(reading, monkeypatch):  # noqa: F811
+    """One converted before the end, and one after it."""
+    client, store, user = reading
+    _campaign_ends(monkeypatch, hours=1)
+    before, done_before, price = _convert(reading)
+    assert done_before["feedback"]["credits"] == -(-price // 4)
+    _campaign_ends(monkeypatch, seconds=-1)
+    assert client.get(before).json()["feedback"] == dict(credits=0, until=None, rating=None)
+    late = _rate(client, before, 70)  # the form was still open, with the credits on its button
+    assert (late.status_code, late.json()) == (409, {"code": "feedback_offer_expired"})
+    assert not _saved(store, done_before)
+    after, done_after, _ = _convert(reading)
+    assert done_after["feedback"] == dict(credits=0, until=None, rating=None)
+    for path, done in ((before, done_before), (after, done_after)):
+        assert _rate(client, path, 70, claim=False).json()["feedback"] == dict(credits=0, until=None, rating=70)
+        assert _saved(store, done)["creditsClaimed"] == 0 and not _ledger(store, done)
+    assert user.get().get("credits.balance") == 500 - price
+
+
+def test_credits_claimed_before_the_campaign_ends_are_kept(reading, monkeypatch):  # noqa: F811
+    client, _, user = reading
+    path, _, price = _convert(reading)
+    first = _rate(client, path)
+    _campaign_ends(monkeypatch, seconds=-1)
+    assert client.get(path).json() == first.json() == _rate(client, path).json()
+    assert first.json()["feedback"]["credits"] == -(-price // 4)
+    assert user.get().get("credits.balance") == 500 - price + -(-price // 4)
 
 
 def test_a_claim_in_time_is_answered_the_same_after_the_deadline(reading):  # noqa: F811

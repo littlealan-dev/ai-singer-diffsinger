@@ -19,10 +19,25 @@ and 1 for {pdf_doubts_per_credit}. "Convert" starts it. It needs a paid plan or 
 with neither, the button reads "Upgrade to convert"; with too few credits, "Top up". Opening a PDF and
 seeing its total is free. While it runs, the card shows progress and the page can be closed. One PDF
 converts at a time. "Stop" ends it and nothing is charged. When it's done, the score is in the song,
-ready to sing, and the chat says what was fixed and which places to compare with the PDF.
+ready to sing, and the chat says what was fixed and which places to compare with the PDF. The form
+below that message rates the conversion, and can give some credits back.
 "Download score" saves it as MusicXML. If time or budget runs out first, the score isn't added to the
 song: "Download the score so far" on the card saves the unfinished MusicXML, and credits are charged
 only if part of it was converted.
+
+## pdf_rating_and_rebate
+When a PDF has been converted, a short form appears in the chat below the message that the score is
+ready: "How do you rate the conversion?" Drag the slider from 0 ("Unusable") to 100 ("100% accurate"),
+add a comment of up to 1,000 characters if you like, and send it with the button at the bottom.
+Rating can give back part of the credits the conversion cost. This is a limited-time offer: it ends on
+the same day for everyone, and each conversion has 30 days to claim. While the offer is open, the form
+states the number of credits and the last day, and the button reads "Submit to claim" with that number.
+Any rating, high or low, gives the same credits, once per conversion, and they are added to the account
+at once. When the button reads just "Submit", there are no credits to claim, and the rating still helps
+us improve.
+To rate later, open the song again: the form is in its chat. If it was closed, "Rate to claim" or
+"Rate this score" opens it again. A rating can be sent once. The form is for finished conversions: one
+that was stopped, failed or ran out of time or budget has none.
 
 ## tracks_and_mixing
 The "Tracks & Stems" panel lists every sung take and every instrument track. Each has Mute, Solo
@@ -113,7 +128,7 @@ alongside any plan, the free one included. It also opens Sing All and PDF conver
 while pack credits are left. An account can have up to 5 active packs. The credits next
 to it show what's available; click them for the breakdown.
 Subscribers manage or cancel their plan under "Billing" in the account menu. Each take's quote
-shows its exact credits before it starts.
+shows its exact credits before it starts. Rating a converted PDF can give some credits back.
 
 ## credit_rates
 | What | Credits | When it's charged |
@@ -126,4 +141,5 @@ shows its exact credits before it starts.
 Length follows the "With Repeats" setting, and the final charge uses the actual audio length.
 Free: adding a MusicXML file, opening a PDF before converting it, splitting a part into singable lines,
 "Download mix (real-time)", downloading takes, the zip's takes and README (only its new mixes cost
-credits), sharing, and Song info. Credits for anything that isn't sung are refunded.
+credits), sharing, and Song info. Credits for anything that isn't sung are refunded. Rating a converted
+PDF can give some of its credits back, while that offer is open.

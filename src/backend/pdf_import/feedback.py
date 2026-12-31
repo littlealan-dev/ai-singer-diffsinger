@@ -19,37 +19,46 @@ CLAIM_LIFE = timedelta(days=30)  # after the conversion
 MAX_COMMENT = 1000
 
 
-def _settings():
-    """The share of the price a rating gives back, and when claims end for everybody. (None, None): no form."""
+def _percent():
+    """The share of the price a rating gives back. None: no form."""
     text = os.getenv("PDF_IMPORT_FEEDBACK_PERCENT", "").strip()
     if not text:
-        return None, None
+        return None
     percent = int(text)
     if not 0 <= percent <= 100:
         raise ValueError(f"PDF_IMPORT_FEEDBACK_PERCENT is {percent}, not 0 to 100")
-    return percent, _env_datetime("PDF_IMPORT_FEEDBACK_ENDS_AT")
+    return percent
 
 
 def offer(charged):
-    """What a rating of this conversion gives back, fixed when it is done. Later settings don't change it."""
+    """What a rating of this conversion gives back while the campaign runs, fixed when the conversion is done."""
     try:
-        percent, ends_at = _settings()
+        percent = _percent()
     except ValueError as exc:  # a wrong setting must not stop a score that is ready
         log_error("feedback_setting", exc)
         return None
     if percent is None:
         return None
-    until = now() + CLAIM_LIFE
-    if ends_at:
-        until = min(until, ends_at)
-    amount = -(-charged * percent // 100) if until > now() else 0
-    return dict(credits=amount, percent=percent, until=until.isoformat() if amount else None)
+    amount = -(-charged * percent // 100)
+    return dict(credits=amount, percent=percent, until=(now() + CLAIM_LIFE).isoformat() if amount else None)
 
 
 def _claimable(offered):
-    """The offer's credits, or 0 once its deadline has passed."""
-    until = offered["until"]
-    return offered["credits"] if until and now() < datetime.fromisoformat(until) else 0
+    """The credits a rating gives back now, and until when: (0, None) once the 30 days or the campaign are over.
+
+    PDF_IMPORT_FEEDBACK_ENDS_AT is the campaign's end. It is read each time, so it counts for every conversion.
+    """
+    if not offered["until"]:
+        return 0, None
+    until = datetime.fromisoformat(offered["until"])
+    try:
+        campaign_end = _env_datetime("PDF_IMPORT_FEEDBACK_ENDS_AT")
+    except ValueError as exc:
+        log_error("feedback_setting", exc)
+        return 0, None
+    if campaign_end:
+        until = min(until, campaign_end)
+    return (offered["credits"], until.isoformat()) if now() < until else (0, None)
 
 
 def view(record):
@@ -59,8 +68,8 @@ def view(record):
         return None
     if given:
         return dict(credits=given["credits"], until=None, rating=given["rating"])
-    amount = _claimable(offered)
-    return dict(credits=amount, until=offered["until"] if amount else None, rating=None)
+    amount, until = _claimable(offered)
+    return dict(credits=amount, until=until, rating=None)
 
 
 def checked(body):
@@ -103,7 +112,8 @@ def submit(store, record, body):
         offered = current.get("feedbackOffer")
         if current.get("status") != "done" or not offered:
             raise ImportErrorCode(409, "feedback_closed")
-        repair, result, amount, at = current["repair"], current["result"], _claimable(offered), now()
+        repair, result, at = current["repair"], current["result"], now()
+        amount, _ = _claimable(offered)
         if claim and not amount:
             raise ImportErrorCode(409, "feedback_offer_expired")
         # The last reads and the first writes are in here.

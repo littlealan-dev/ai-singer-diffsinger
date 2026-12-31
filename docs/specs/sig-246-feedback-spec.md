@@ -12,7 +12,7 @@ It adds to the [backend spec](sig-246-pdf-import-backend-spec.md), the [UI spec]
 
 Right after a PDF is converted, a form appears in the chat under the "Your score is ready" message:
 
-1. **How accurate is your score?** A slider from 0 ("Unusable") to 100 ("100% accurate"), in steps of 1.
+1. **How do you rate the conversion?** A slider from 0 ("Unusable") to 100 ("100% accurate"), in steps of 1.
 2. **Any feedback or suggestions?** Free text, optional, up to 1,000 characters.
 
 The button says **Submit to claim 7 cr**. Any rating earns the same credits, so nobody gains by rating high.
@@ -21,7 +21,7 @@ The button says **Submit to claim 7 cr**. Any rating earns the same credits, so 
 
 ```
 offer    = round up (charged × PDF_IMPORT_FEEDBACK_PERCENT)        # made once, when the conversion is done
-deadline = 30 days later, or PDF_IMPORT_FEEDBACK_ENDS_AT if that comes first
+deadline = 30 days later, or the campaign's end if that comes first       # the campaign's end is read each time
 claimed  = the offer, once, when the form is sent before the deadline
 ```
 
@@ -43,12 +43,15 @@ At 25%:
 | Sent twice, or from two tabs | The first one counts. The second answer shows the first rating, and adds no credits |
 | Claimed in time, but the claim reaches the server after the deadline | Nothing is saved. The form keeps what was typed, says so, and the user may send it without credits |
 | After the deadline | No credits any more. The form stays, with a plain **Submit**, and the rating is kept |
-| Converted after `PDF_IMPORT_FEEDBACK_ENDS_AT` | The form, with a plain **Submit** |
+| The campaign has ended (`PDF_IMPORT_FEEDBACK_ENDS_AT`) | No credits for any conversion, old or new. The form stays, with a plain **Submit** |
 | The Song has a newer score by then | The form still works: it is about that conversion |
-| We change the percentage or the end date later | Offers already made keep their amount and deadline |
+| We change the percentage later | Offers already made keep their number of credits |
+| We move the campaign's end | It counts at once for every conversion not rated yet. Moved later, credits come back for those within their 30 days |
+| Claimed before the campaign ended | The user keeps the credits |
 
-**The offer is saved with the conversion.** The number and the date on the form are a promise, so they must not depend on
-a setting we may have changed since.
+**It is a campaign, with one end for everybody.** `PDF_IMPORT_FEEDBACK_ENDS_AT` is not saved with the conversion: the
+server reads it each time it shows the form, and again when a claim arrives. Only the number of credits and the 30 days
+are saved with the conversion, so a changed percentage doesn't change what a user was shown.
 
 ### 2.1 Where the credits go
 
@@ -89,7 +92,7 @@ A pack can't take its credits back when
 
 | State | What shows |
 |---|---|
-| Offer | "Compare it with your PDF and tell us. Any rating gives you 7 credits back, until 30 Jan 2027." Without credits: "… Your rating helps us improve." |
+| Offer | "Tell us your score and feedback. Any rating gives you 7 credits back, until 30 Jan 2027." Without credits: "… It helps us improve." |
 | Not rated yet | The slider's knob is grey, "Drag to rate", Submit off. No number is chosen for the user |
 | Rated | The number, large, "/ 100"; Submit on |
 | Sending | Submit off, so a double click sends once |
@@ -153,18 +156,18 @@ added to the main API, and the data goes to the database we already use.
 | New API, old web app | Offers are saved; no form yet |
 | Old API, new web app (after a rollback) | No offer in the answer, so no form. Nothing breaks |
 
-**The settings.** Both count for new conversions only.
+**The settings.** The percentage counts for new conversions only, the end date for all of them.
 
 | Setting | Value | Effect |
 |---|---|---|
 | `PDF_IMPORT_FEEDBACK_PERCENT` | `25` (1 to 100) | The form, with a claim |
 | | `0` | The form, with a plain **Submit** and no credits |
 | | empty | No form |
-| `PDF_IMPORT_FEEDBACK_ENDS_AT` | `2027-01-31T23:59:59Z` | Nobody can claim after it, also when the 30 days are not over |
+| `PDF_IMPORT_FEEDBACK_ENDS_AT` | `2027-01-31T23:59:59Z` | The campaign's end: nobody can claim after it, also when the 30 days are not over |
 | | empty | Only the 30 days |
 
-The deploy script refuses a value it can't read. If one gets through, the API logs `feedback_setting` and shows no form:
-a wrong setting never stops a finished conversion.
+The deploy script refuses a value it can't read. If one gets through, the API logs `feedback_setting`. A wrong
+percentage shows no form, and a wrong end date a form without credits: neither stops a finished conversion.
 
 ## 5. API
 
@@ -238,7 +241,7 @@ model and version without opening each import. No email, name, file name, title,
 
 | New field | Type | Meaning |
 |---|---|---|
-| `feedbackOffer` | object | `credits`, `percent`, `until`. Written in the same transaction that ends the conversion |
+| `feedbackOffer` | object | `credits`, `percent`, `until` (the 30 days, without the campaign's end). Written in the same transaction that ends the conversion |
 | `feedbackGiven` | object | `rating`, `credits`, `at`. Written with the feedback; for the "Thanks!" line |
 
 ### 6.3 New kind of line in `credit_ledger`
