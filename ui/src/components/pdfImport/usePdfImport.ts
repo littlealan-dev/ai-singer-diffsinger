@@ -93,6 +93,8 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   /** Keep a record. When it ends, or comes back to choosing, the Song has changed on the server. */
   const accept = useCallback((record: PdfImport) => {
     const before = recordsRef.current[record.id];
+    // An ended import never opens again: this answer was read before it ended, and only arrives now.
+    if (before && !isOpen(before) && isOpen(record)) return;
     recordsRef.current = { ...recordsRef.current, [record.id]: record };
     setRecords(recordsRef.current);
     // A repair this tab saw running chimes once when it ends, unless its Song is in sight.
@@ -370,7 +372,9 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     });
     setViewer(null);
     // A repair that couldn't start is already back in choosing: it went through repairing on the server.
-    if (started.status === "choosing") recordsRef.current = { ...recordsRef.current, [record.id]: { ...record, status: "repairing" } };
+    if (started.status === "choosing" && isOpen(recordsRef.current[record.id])) {
+      recordsRef.current = { ...recordsRef.current, [record.id]: { ...record, status: "repairing" } };
+    }
     accept(started);
   });
   const stop = () => run(async (record) => {

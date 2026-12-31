@@ -106,6 +106,7 @@ function counted(questions: Json[], ranges: [number, number][]) {
 
 async function mockBackend(page: Page, { existingScore = false, balance = 120 } = {}) {
   const backend = {
+    importId: IMPORT,
     record: null as Json | null,
     history: [] as Json[],
     scored: existingScore,
@@ -128,7 +129,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     entry(action: string, round: number) {
       backend.history.push({
         id: `entry-${backend.history.length}`, role: "assistant", content: `pdf_import_${action}`,
-        timestamp: "2026-12-23T10:00:00Z", pdfImportId: IMPORT, pdfImportRound: round,
+        timestamp: "2026-12-23T10:00:00Z", pdfImportId: backend.importId, pdfImportRound: round,
       });
     },
     says(content: string) {
@@ -136,7 +137,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     },
     choosing(more: Json = {}): Json {
       return {
-        id: IMPORT, sessionId: SONG, status: "choosing", createdAt: "2026-12-23T10:00:00Z", updatedAt: "2026-12-23T10:00:00Z",
+        id: backend.importId, sessionId: SONG, status: "choosing", createdAt: "2026-12-23T10:00:00Z", updatedAt: "2026-12-23T10:00:00Z",
         expiresAt: "2026-12-24T10:00:00Z", round: 1, file: { name: "hymn.pdf", bytes: 1000, pageCount: 4 }, chosenBars: null,
         questions: QUESTIONS, draft: { title: "Test Hymn", composer: "A. Composer", lyricist: null,
           parts: [{ partId: "P1", name: "Voice", staves: 1 }, { partId: "P2", name: "Piano", staves: 2 }] },
@@ -147,7 +148,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       const open = ["choosing", "repairing"].includes(backend.record?.status);
       return {
         session_id: SONG,
-        song: { id: SONG, title: "Test Hymn", title_edited: false, created_at: "2026-01-01T00:00:00Z", ...(open ? { activePdfImportId: IMPORT } : {}) },
+        song: { id: SONG, title: "Test Hymn", title_edited: false, created_at: "2026-01-01T00:00:00Z", ...(open ? { activePdfImportId: backend.importId } : {}) },
         score: {
           score_id: backend.scored ? (backend.record?.status === "done" ? "score-pdf" : "score-old") : null,
           current_score: { version: 1 },
@@ -193,7 +194,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       backend.entry("created", 1);
       return json(backend.record, 201);
     }
-    if (at === `/pdf-imports/${IMPORT}/quote`) {
+    if (at === `/pdf-imports/${backend.importId}/quote`) {
       const body = request.postDataJSON();
       backend.quotes.push(body);
       const later = backend.record!.round > 1;
@@ -212,7 +213,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
         expiresAt: "2026-12-23T10:30:00Z",
       });
     }
-    if (at === `/pdf-imports/${IMPORT}/repair`) {
+    if (at === `/pdf-imports/${backend.importId}/repair`) {
       const body = request.postDataJSON();
       backend.repairs.push(body);
       if (backend.repairAnswer) {
@@ -227,7 +228,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       backend.entry("repair_started", backend.record!.round);
       return json(backend.record);
     }
-    if (at === `/pdf-imports/${IMPORT}/stop`) {
+    if (at === `/pdf-imports/${backend.importId}/stop`) {
       backend.record = backend.record!.round > 1
         ? { ...backend.record, status: "choosing" }
         : { ...backend.record, status: "stopped" };
@@ -235,22 +236,22 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       return json(backend.record);
     }
     const pdf = (body: Buffer) => route.fulfill({ contentType: "application/pdf", body });
-    if (at === `/pdf-imports/${IMPORT}/source.pdf`) return pdf(pdfFile(backend.pages));
-    if (at === `/pdf-imports/${IMPORT}/pages`) return json(backend.pages);
-    if (at.startsWith(`/pdf-imports/${IMPORT}/live-score/`)) {
+    if (at === `/pdf-imports/${backend.importId}/source.pdf`) return pdf(pdfFile(backend.pages));
+    if (at === `/pdf-imports/${backend.importId}/pages`) return json(backend.pages);
+    if (at.startsWith(`/pdf-imports/${backend.importId}/live-score/`)) {
       const version = Number(at.match(/(\d+)\.pdf$/)![1]);
       backend.liveReads.push(String(version));
       return version === 2 ? json({ code: "nothing_to_download" }, 409) : pdf(pdfFile(backend.pages, version));
     }
-    if (at === `/pdf-imports/${IMPORT}/score-so-far.musicxml`) { backend.soFarReads += 1; return xml(scoreXml(20)); }
-    if (at === `/pdf-imports/${IMPORT}/feedback`) {
+    if (at === `/pdf-imports/${backend.importId}/score-so-far.musicxml`) { backend.soFarReads += 1; return xml(scoreXml(20)); }
+    if (at === `/pdf-imports/${backend.importId}/feedback`) {
       const body = request.postDataJSON();
       backend.ratings.push(body);
       if (backend.ratingAnswer) return json({ code: backend.ratingAnswer === 409 ? "feedback_offer_expired" : "feedback_unavailable" }, backend.ratingAnswer);
       backend.record = { ...backend.record, feedback: { ...backend.record!.feedback, until: null, rating: body.rating } };
       return json(backend.record);
     }
-    if (at === `/pdf-imports/${IMPORT}`) {
+    if (at === `/pdf-imports/${backend.importId}`) {
       if (method === "DELETE") {
         backend.record = { ...backend.record, status: "cancelled" };
         backend.entry("cancelled", backend.record!.round);
@@ -716,6 +717,41 @@ test("a round that ends while its Song is loading shows what happened", async ({
   expect(reads).toBe(2); // read again once, not over and over
 });
 
+test("an import cancelled while its Song is loading stays cancelled when an older answer arrives late", async ({ page }) => {
+  const backend = await start(page, "cancelled-loading");
+  await addPdf(page);
+  await expect(convertIt(page)).toBeVisible();
+  // The first read of the import still says "choosing". Another tab then cancels it, and that answer comes back first.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  await page.route(`**/pdf-imports/${IMPORT}`, async (route) => {
+    reads += 1;
+    if (reads > 1) return route.fallback();
+    const older = JSON.parse(JSON.stringify(backend.record));
+    backend.record = { ...backend.record, status: "cancelled" };
+    backend.entry("cancelled", 1);
+    await held;
+    return route.fulfill({ json: older });
+  });
+  let songReads = 0;
+  page.on("request", (r) => { if (new URL(r.url()).pathname === `/songs/${SONG}/workspace`) songReads += 1; });
+  await page.reload();
+  await expect(chat(page)).toContainText("Cancelled.");
+  await expect(card(page)).toHaveCount(0);
+  const before = songReads;
+  const late = page.waitForResponse(async (r) =>
+    new URL(r.url()).pathname === `/pdf-imports/${IMPORT}` && (await r.json()).status === "choosing");
+  release();
+  await late;
+  await page.waitForTimeout(1000); // whatever the late answer would change has changed by now
+  await expect(chat(page)).toContainText("Cancelled.");
+  await expect(chat(page)).not.toContainText("Tick the pages you want");
+  await expect(card(page)).toHaveCount(0);
+  await expect(panel(page)).toHaveCount(0);
+  expect(songReads).toBe(before);
+});
+
 test("while it works, the agent's notes are in the card and its last checked score is in the panel", async ({ page }) => {
   const backend = await start(page, "live");
   await addPdf(page);
@@ -890,6 +926,7 @@ test("a repair that ends while the tab is in the background chimes once, also fr
   // Another Song on screen: it chimes, and the Song on screen stays as it is.
   await page.getByTestId("new-song").click();
   await expect(page.getByText("Drop a PDF or MusicXML file here to begin.")).toBeVisible();
+  backend.importId = `${IMPORT}-2`; // each PDF is an import of its own
   backend.record = null;
   backend.history.length = 0;
   backend.scored = false;
@@ -905,6 +942,7 @@ test("a repair that ends while the tab is in the background chimes once, also fr
   await expect(page.getByText("Drop a PDF or MusicXML file here to begin.")).toBeVisible();
 
   // In sight, there is no chime.
+  backend.importId = `${IMPORT}-3`;
   backend.record = null;
   backend.history.length = 0;
   backend.scored = false;
