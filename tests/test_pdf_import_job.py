@@ -242,6 +242,30 @@ def test_a_score_added_before_a_crash_is_not_added_again(finishing, monkeypatch)
     assert client.get(path).json()["status"] == "done" and commits == [1]
 
 
+def test_a_score_whose_answer_was_lost_is_charged_and_not_added_again(finishing, monkeypatch):
+    client, store, user, record, path, told = finishing
+    _save(store, record, "done")
+    commit, commits = job._commit, []
+
+    async def lost(*args):
+        commits.append(1)
+        await commit(*args)
+        raise ConnectionError("the database is away")
+
+    monkeypatch.setattr(job, "_commit", lost)
+    url = f"/internal/pdf-imports/{record['id']}/finish"
+    with pytest.raises(ConnectionError):
+        client.post(url)  # the job asks again
+    assert client.get(path).json()["status"] == "repairing" and told == []
+    assert user.get().get("credits.reserved") == record["repair"]["credits"]
+    assert client.post(url).status_code == 200
+    done = client.get(path).json()
+    assert done["status"] == "done" and commits == [1]
+    assert done["result"]["scoreId"] == store.session(record).get().to_dict()["scoreId"]
+    assert user.get().get("credits.balance") == 500 - record["repair"]["credits"]
+    assert user.get().get("credits.reserved") == 0 and [t["type"] for t in told] == ["pdf_import_result"]
+
+
 def test_a_score_that_cannot_be_added_charges_nothing(finishing, monkeypatch):
     client, store, user, record, _path, told = finishing
     _save(store, record, "done")

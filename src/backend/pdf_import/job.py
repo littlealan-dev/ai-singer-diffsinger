@@ -303,18 +303,24 @@ def _claim_finish(store, record):
     return claim(store.db.transaction())
 
 
+def _score_added(store, record):
+    """The id of the score this import gave its Song, or None. The Song gets both in one write."""
+    song = read(store.session(record))
+    return song["scoreId"] if (song.get("files") or {}).get("pdf_import_id") == record["id"] else None
+
+
 async def _add_to_song(store, record, commit, outcome):
-    done = record["repair"].get("result")
-    if done:  # an earlier try got this far
-        return done
+    added = await asyncio.to_thread(_score_added, store, record)  # by an earlier try
     xml = await asyncio.to_thread(store.download, record, "result.musicxml")
     with TemporaryDirectory(dir=store.root.parent) as directory:
         path = Path(directory) / "score.xml"
         result = await asyncio.to_thread(
             partial(_result, store, record, path, xml, changes=outcome["changes"], doubts=outcome["doubts"])
         )
-        await _commit(commit, record, path, result)
-    await asyncio.to_thread(store.ref(record["id"]).update, {"repair.result": result})
+        if added:
+            result["scoreId"] = added
+        else:
+            await _commit(commit, record, path, result)
     return result
 
 
@@ -347,6 +353,8 @@ async def _complete(store, record, commit, explain, by):
             waited = now() - datetime.fromisoformat(record["repair"]["outcomeAt"])
             if isinstance(exc, HTTPException) and exc.status_code == 503 and waited < WAIT_FOR_API:
                 raise  # this server is still starting: the job or the clean-up tries again
+            if await asyncio.to_thread(_score_added, store, record):
+                raise  # the Song has the score, so this is no failure: the next try finishes the rest
             log_error("agent_error", exc, step="save")
             status, cause = "failed", {"step": "save", "message": original(exc)}
     if status == "failed":
