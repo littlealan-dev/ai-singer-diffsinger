@@ -11,6 +11,7 @@ import pytest
 from src.backend import app_help, orchestrator as orchestrator_module, synthesis_pricing
 from src.backend.llm_prompt import ToolCall, build_prompt_bundle
 from src.backend.orchestrator import DEFAULT_LLM_TOOL_ALLOWLIST, TOOL_RESULT_PREFIX
+from src.backend.pdf_import import feedback
 from src.backend.pdf_import.api import availability
 from src.backend.reverb import DEFAULT_REVERB
 from src.mcp.tools import list_tools
@@ -18,8 +19,8 @@ from tests.test_backend_api import _create_session, _upload_score, client  # noq
 
 ROOT = Path(__file__).resolve().parents[1]
 TOPICS = [
-    "upload_score", "pdf_to_score", "tracks_and_mixing", "reverb", "download_mix", "score_view", "sing_a_part", "sing_all",
-    "sing_all_download", "share", "song_info", "my_songs", "credits_and_plans", "credit_rates",
+    "upload_score", "pdf_to_score", "pdf_rating_and_rebate", "tracks_and_mixing", "reverb", "download_mix", "score_view",
+    "sing_a_part", "sing_all", "sing_all_download", "share", "song_info", "my_songs", "credits_and_plans", "credit_rates",
 ]
 
 
@@ -59,6 +60,11 @@ def test_the_pdf_help_states_the_limits_the_app_uses(monkeypatch):
     limits = availability("made-up-owner", "")
     text = app_help.APP_HELP["pdf_to_score"]
     assert f"{limits.maxBytes // (1024 * 1024)} MB and {limits.maxPages} pages" in text
+
+
+def test_the_rating_help_states_the_limits_the_form_uses():
+    text = app_help.APP_HELP["pdf_rating_and_rebate"]
+    assert f"{feedback.CLAIM_LIFE.days} days to claim" in text and f"{feedback.MAX_COMMENT:,} characters" in text
 
 
 def test_the_pdf_rate_comes_from_the_rule_the_quote_uses(monkeypatch):
