@@ -11,13 +11,14 @@ import pytest
 from src.backend import app_help, orchestrator as orchestrator_module, synthesis_pricing
 from src.backend.llm_prompt import ToolCall, build_prompt_bundle
 from src.backend.orchestrator import DEFAULT_LLM_TOOL_ALLOWLIST, TOOL_RESULT_PREFIX
+from src.backend.pdf_import.api import availability
 from src.backend.reverb import DEFAULT_REVERB
 from src.mcp.tools import list_tools
 from tests.test_backend_api import _create_session, _upload_score, client  # noqa: F401 - pytest fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 TOPICS = [
-    "upload_score", "tracks_and_mixing", "reverb", "download_mix", "score_view", "sing_a_part", "sing_all",
+    "upload_score", "pdf_to_score", "tracks_and_mixing", "reverb", "download_mix", "score_view", "sing_a_part", "sing_all",
     "sing_all_download", "share", "song_info", "my_songs", "credits_and_plans", "credit_rates",
 ]
 
@@ -42,7 +43,8 @@ def test_the_help_names_only_controls_that_exist_in_the_ui():
     assert {"Download zip", "Customise", "Turn off sharing", "Song info", "Upgrade", "With Repeats"} <= labels
     assert sorted(label for label in labels if label not in ui) == []
     # Facts the help states, checked where the UI sets them.
-    assert 'accept=".musicxml,.xml,.mxl"' in ui
+    assert 'pdfImport.limits.enabled ? ".musicxml,.xml,.mxl,.pdf" : ".musicxml,.xml,.mxl"' in ui
+    assert 'pdfImport.limits.enabled ? "Add a score…" : "Upload MusicXML…"' in ui
     assert "BROWSER_MIX_BOUNCE_MAX_DURATION_SECONDS = 5 * 60" in ui
     assert 'BROWSER_MIX_RECORDING_MIME_TYPE = "audio/wav"' in ui
 
@@ -50,6 +52,24 @@ def test_the_help_names_only_controls_that_exist_in_the_ui():
 def test_the_reverb_help_states_the_default_the_app_uses():
     name = {"studio": "Studio"}[DEFAULT_REVERB.space]
     assert f'"{name}" at {DEFAULT_REVERB.amount_percent}%' in app_help.APP_HELP["reverb"]
+
+
+def test_the_pdf_help_states_the_limits_the_app_uses(monkeypatch):
+    monkeypatch.delenv("PDF_MAX_BYTES", raising=False)
+    monkeypatch.delenv("PDF_MAX_PAGES", raising=False)
+    limits = availability("made-up-owner", "")
+    text = app_help.APP_HELP["pdf_to_score"]
+    assert f"{limits.maxBytes // (1024 * 1024)} MB and {limits.maxPages} pages" in text
+
+
+def test_the_pdf_rate_comes_from_the_rule_the_quote_uses(monkeypatch):
+    for name in ("BASE_CREDITS", "BARS_PER_CREDIT", "CIRCLED_BARS_PER_CREDIT"):
+        monkeypatch.delenv(f"PDF_IMPORT_{name}", raising=False)
+    assert "20, plus 1 for every 20 bars and 1 for each bar in doubt" in app_help.load_app_help()["credit_rates"]
+    monkeypatch.setenv("PDF_IMPORT_BASE_CREDITS", "31")
+    monkeypatch.setenv("PDF_IMPORT_BARS_PER_CREDIT", "7")
+    monkeypatch.setenv("PDF_IMPORT_CIRCLED_BARS_PER_CREDIT", "3")
+    assert "31, plus 1 for every 7 bars and 1 for every 3 bars in doubt" in app_help.load_app_help()["credit_rates"]
 
 
 def test_credit_rates_come_from_the_pricing_code(monkeypatch):

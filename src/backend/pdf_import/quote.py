@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from src.backend.synthesis_pricing import pdf_import_rule
 from src.musicxml.full_score import FullScore
 
 from .budget import expected_seconds
@@ -161,9 +162,7 @@ def make_quote(record: dict, body: dict, quote_id: str, balance: int, now: datet
     }
     bars = sum(record["staffBars"][i - 1] for i in chosen)
     rule = Rule(
-        baseCredits=int(os.getenv("PDF_IMPORT_BASE_CREDITS", "20")),
-        barsPerCredit=int(os.getenv("PDF_IMPORT_BARS_PER_CREDIT", "20")),
-        circledBarsPerCredit=int(os.getenv("PDF_IMPORT_CIRCLED_BARS_PER_CREDIT", "1")),
+        **pdf_import_rule(),
         rateVersion=os.getenv("PDF_IMPORT_RATE_VERSION", "2026-12-29"),
     )
     credits = (
