@@ -154,7 +154,7 @@ added to the main API, and the data goes to the database we already use.
 | `PDF_IMPORT_FEEDBACK_PERCENT` | `25` (1 to 100) | The form, with a claim |
 | | `0` | The form, with a plain **Submit** and no credits |
 | | empty | No form |
-| `PDF_IMPORT_FEEDBACK_ENDS_AT` | `2027-06-30T23:59:59Z` | Nobody can claim after it, also when the 30 days are not over |
+| `PDF_IMPORT_FEEDBACK_ENDS_AT` | `2027-01-31T23:59:59Z` | Nobody can claim after it, also when the 30 days are not over |
 | | empty | Only the 30 days |
 
 The deploy script refuses a value it can't read. If one gets through, the API logs `feedback_setting` and shows no form:
@@ -320,7 +320,7 @@ left at a random place looks like a real rating. Comments and the low ratings te
 | 6 | Mention the 25% on the pricing and FAQ pages | No: we can then change it freely |
 | 7 | When | Its own branch, merged after the 2.3.0 one, live before PDF import opens to everyone |
 | 8 | The percentage | A setting, 25 to start |
-| 9 | Overall deadline | A setting. **Alan still has to give the date;** empty means none |
+| 9 | Overall deadline | A setting: the end of 31 January 2027, UTC |
 
 ## 11. Build and test plan
 
