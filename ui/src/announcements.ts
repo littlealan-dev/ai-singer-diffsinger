@@ -14,6 +14,15 @@ export interface Announcement {
 
 export const ANNOUNCEMENTS: Announcement[] = [
   {
+    id: 'version_2_3_0',
+    title: 'SightSinger 2.3.0 Update',
+    content: '- **PDF upload is now supported**: AI turns a PDF exported from music notation software into MusicXML, ready to be sung.\n\n- **Credit Packs**: now available for every plan, up to 5 at a time.\n\n**Also new in 2.x**: Reverb, Download zip, Sing All, My Songs and song sharing.',
+    effect: 'none',
+    // Temporary, so nobody sees it: set both to the day PDF import opens to everyone.
+    date: '2099-01-01',
+    effectiveFrom: '2099-01-01',
+  },
+  {
     id: 'version_2_2_0',
     title: 'SightSinger 2.2.0 Update',
     content: '- Added **Reverb** settings under the Tracks list.\n\n**New in 2.1.0**: Download zip collects the latest take of each part.\n\n**New in 2.0.0**: Sing All, My Songs and song sharing.',
