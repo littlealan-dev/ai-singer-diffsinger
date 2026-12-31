@@ -11,6 +11,7 @@ import logging
 import math
 import uuid
 
+from google.api_core.exceptions import InvalidArgument
 from google.cloud import firestore
 from src.backend.firebase_app import get_firestore_client
 from src.backend.config import Settings
@@ -1550,12 +1551,14 @@ def _settle_reservation_credits(
     transaction = db.transaction()
     try:
         return _transactional_settle(transaction)
-    except Exception:
+    except Exception as exc:
         logger.exception("Error settling credits for user %s, job %s", uid, job_id)
         return SettleCreditsResult(
             status="infra_error",
             actual_credits=actual_credits,
             overdrafted=False,
+            # The guard's own data can never be written: trying again won't help.
+            reason="invalid_data" if isinstance(exc, InvalidArgument) else None,
         )
 
 

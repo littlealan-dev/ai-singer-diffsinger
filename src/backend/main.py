@@ -1273,11 +1273,14 @@ def create_app() -> FastAPI:
 
     async def commit_score_file(
         session_id, user_id, path, display_name, extra_files, *,
-        user_upload=False, active_import=None, replaces=None,
+        user_upload=False, active_import=None, replaces=None, save=None,
         uploaded_path=None, suffix=".xml", content_type="application/vnd.recordare.musicxml+xml",
         producer="", uploaded_bytes=None, upload_write_ms=0.0, normalize_mxl_ms=0.0,
     ):
-        """Parse and commit a staged upload or the selected MusicXML from PDF import."""
+        """Parse and commit a staged upload or the selected MusicXML from PDF import.
+
+        `save(score_id, change, prepare)` writes the change to the Song itself, together with its own records.
+        """
         temp_canonical_path = path
         temp_upload_path = uploaded_path or path
         original_name = display_name
@@ -1436,12 +1439,17 @@ def create_app() -> FastAPI:
             score = dict(score)
             score.pop("score_summary", None)
         score_info = await asyncio.to_thread(score_info_from_musicxml, canonical_musicxml_path)
+        fields = dict(
+            score_id=score_id, score=score, summary=score_summary, files=files, file_name=original_name,
+            score_info=score_info, producer=producer, replaces=replaces,
+        )
         try:
-            version = await sessions.commit_uploaded_score(
-                session_id, score_id=score_id, score=score, summary=score_summary, files=files,
-                file_name=original_name, score_info=score_info,
-                producer=producer, replaces=replaces, busy=busy,
-            )
+            if save:
+                change = await sessions.stage_uploaded_score(session_id, **fields)
+                await save(score_id, change, partial(sessions.prepare_change, session_id, change))
+                version = 1
+            else:
+                version = await sessions.commit_uploaded_score(session_id, busy=busy, **fields)
         except SongBusyError:
             return _song_error(409, "work_running", "upload.work_running")
         except InvalidArgument as exc:
@@ -1466,6 +1474,8 @@ def create_app() -> FastAPI:
         # The Song's thumbnail, for its share link preview and My songs row. Made here rather
         # than in the background, as Cloud Run slows the CPU once the response is sent.
         await _render_and_store_thumbnail(sessions, settings, session_id, version, canonical_musicxml_path)
+        if save:
+            return None
         return {
             "session_id": session_id,
             "score_id": score_id,

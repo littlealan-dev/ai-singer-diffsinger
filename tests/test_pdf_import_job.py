@@ -3,6 +3,7 @@
 The tests with real containers are in test_pdf_import_containers.py.
 """
 
+import asyncio
 import re
 import subprocess
 import sys
@@ -14,8 +15,10 @@ import pytest
 pytest.importorskip("google.adk", reason="pip install --no-deps -r requirements-pdf-import-agent.txt")
 
 from fastapi import HTTPException
+from google.api_core.exceptions import InvalidArgument
 
-from src.backend.pdf_import import job, local_job, repair, repair_job, sandbox
+from src.backend.credits import SettleCreditsResult
+from src.backend.pdf_import import finish, job, local_job, repair, repair_job, sandbox
 from src.backend.pdf_import.records import now, outcome_file, read
 from tests.test_pdf_import import _create, _quote, _wait, reading, service  # noqa: F401 - fixtures
 from tests.test_pdf_import_agent import (  # noqa: F401
@@ -138,7 +141,7 @@ def finishing(reserved, monkeypatch):
     client.app.state.settings
     told = []
 
-    async def explain(_, __, payload):
+    async def explain(_, __, payload, *change):
         told.append(payload)
         return dict(id="m", role="assistant", content="The chat model's words.", timestamp=now().isoformat())
 
@@ -220,50 +223,98 @@ def test_an_api_that_is_still_starting_keeps_the_paid_repair(finishing, monkeypa
     assert client.get(path).json()["status"] == "done"
 
 
-def test_a_score_added_before_a_crash_is_not_added_again(finishing, monkeypatch):
-    client, store, _user, record, path, _ = finishing
-    _save(store, record, "done")
-    commit, commits, end = job._commit, [], job.finish
-
-    async def counted(*args):
-        commits.append(1)
-        await commit(*args)
-
-    def crash(*args, **kwargs):
-        monkeypatch.setattr(job, "finish", end)
-        raise ConnectionError("the database is away")
-
-    monkeypatch.setattr(job, "_commit", counted)
-    monkeypatch.setattr(job, "finish", crash)
-    url = f"/internal/pdf-imports/{record['id']}/finish"
-    with pytest.raises(ConnectionError):
-        client.post(url)
-    assert client.post(url).status_code == 200
-    assert client.get(path).json()["status"] == "done" and commits == [1]
+def _song_and_money(store, user, record):
+    held = user.get().to_dict()["credits"]
+    return store.session(record).get().to_dict().get("scoreId"), held["balance"], held["reserved"]
 
 
-def test_a_score_whose_answer_was_lost_is_charged_and_not_added_again(finishing, monkeypatch):
+@pytest.mark.parametrize("arrived", [True, False], ids=["it arrived", "it never did"])
+def test_an_end_without_an_answer_adds_one_score_and_one_charge(finishing, monkeypatch, arrived):
     client, store, user, record, path, told = finishing
     _save(store, record, "done")
-    commit, commits = job._commit, []
+    price, settle = record["repair"]["credits"], finish.settle_fixed_reservation
 
-    async def lost(*args):
-        commits.append(1)
-        await commit(*args)
-        raise ConnectionError("the database is away")
+    def unanswered(*args):
+        monkeypatch.setattr(finish, "settle_fixed_reservation", settle)
+        if arrived:
+            assert settle(*args).status == "settled"
+        return SettleCreditsResult(status="infra_error", actual_credits=price, overdrafted=False)
 
-    monkeypatch.setattr(job, "_commit", lost)
+    before = _song_and_money(store, user, record)
+    monkeypatch.setattr(finish, "settle_fixed_reservation", unanswered)
     url = f"/internal/pdf-imports/{record['id']}/finish"
-    with pytest.raises(ConnectionError):
+    with pytest.raises(finish.NotWritten):
         client.post(url)  # the job asks again
-    assert client.get(path).json()["status"] == "repairing" and told == []
-    assert user.get().get("credits.reserved") == record["repair"]["credits"]
+    first = _song_and_money(store, user, record)
+    if arrived:
+        assert first[0] and first[1:] == (500 - price, 0) and client.get(path).json()["status"] == "done"
+    else:
+        assert first == before and client.get(path).json()["status"] == "repairing"
     assert client.post(url).status_code == 200
     done = client.get(path).json()
-    assert done["status"] == "done" and commits == [1]
-    assert done["result"]["scoreId"] == store.session(record).get().to_dict()["scoreId"]
-    assert user.get().get("credits.balance") == 500 - record["repair"]["credits"]
-    assert user.get().get("credits.reserved") == 0 and [t["type"] for t in told] == ["pdf_import_result"]
+    assert done["status"] == "done"
+    assert _song_and_money(store, user, record) == (done["result"]["scoreId"], 500 - price, 0)
+    assert not arrived or done["result"]["scoreId"] == first[0]
+    assert {t["type"] for t in told} == {"pdf_import_result"}
+
+
+def test_the_score_and_the_charge_are_one_write(finishing, monkeypatch):
+    client, store, user, record, path, _ = finishing
+    _save(store, record, "done")
+    before, ended, reached = _song_and_money(store, user, record), finish.ended, []
+    old = store.session(record).get().to_dict()
+
+    def crash(by):  # the Song's record and the charge are already in the transaction
+        monkeypatch.setattr(finish, "ended", ended)
+        reached.append(by)
+        raise ConnectionError("the database is away")
+
+    monkeypatch.setattr(finish, "ended", crash)
+    url = f"/internal/pdf-imports/{record['id']}/finish"
+    with pytest.raises(finish.NotWritten):
+        client.post(url)
+    assert reached == ["job"] and _song_and_money(store, user, record) == before
+    assert store.session(record).get().to_dict() | {"lastActiveAt": 0} == old | {"lastActiveAt": 0}
+    assert client.post(url).status_code == 200 and client.get(path).json()["status"] == "done"
+
+
+def test_nobody_gets_the_score_before_it_is_paid(finishing, monkeypatch):
+    client, store, user, record, path, _ = finishing
+    _save(store, record, "done")
+    sessions, seen = client.app.state.sessions, []
+    before = _song_and_money(store, user, record)
+
+    async def explain(_, record, payload, *change):
+        # The files are stored by now, but only the chat model is shown the score.
+        score = await asyncio.to_thread(client.get, f"/sessions/{record['sessionId']}/score")
+        seen.append((payload["type"], _song_and_money(store, user, record), score.status_code))
+        seen.append(await sessions.get_snapshot(record["sessionId"], user.id, *change))
+
+    monkeypatch.setattr(job, "_explain", explain)
+    assert client.post(f"/internal/pdf-imports/{record['id']}/finish").status_code == 200
+    assert client.get(f"/sessions/{record['sessionId']}/score").status_code == 200
+    after = asyncio.run(sessions.get_snapshot(record["sessionId"], user.id))
+    used = ("score_id", "current_score", "score_summary", "last_preprocess_plan", "solfege_settings")
+    told, view = seen
+    assert told == ("pdf_import_result", before, 404)
+    assert after["current_score"] and {k: view[k] for k in used} == {k: after[k] for k in used}
+
+
+def test_a_score_the_database_cannot_store_charges_nothing(finishing, monkeypatch):
+    client, store, user, record, _path, told = finishing
+    _save(store, record, "done")
+    before, ended = _song_and_money(store, user, record), finish.ended
+
+    def refused(by):
+        monkeypatch.setattr(finish, "ended", ended)
+        raise InvalidArgument("scoreSummary contains an invalid nested entity")
+
+    monkeypatch.setattr(finish, "ended", refused)
+    assert client.post(f"/internal/pdf-imports/{record['id']}/finish").status_code == 200
+    kept = store.get(record["id"], user.id)
+    assert kept["status"] == "failed" and kept["error"]["step"] == "save"
+    assert _song_and_money(store, user, record) == (before[0], 500, 0)
+    assert [t["type"] for t in told] == ["pdf_import_result", "pdf_import_failed"]
 
 
 def test_a_score_that_cannot_be_added_charges_nothing(finishing, monkeypatch):
@@ -288,7 +339,7 @@ def test_a_converted_score_never_takes_the_place_of_another_one(finishing, chang
     assert client.post(f"/internal/pdf-imports/{record['id']}/finish").status_code == 200
     kept = store.session(record).get().to_dict()
     assert {key: kept[key] for key in changed} == changed
-    assert store.get(record["id"], user.id)["status"] == "failed" and told[0]["type"] == "pdf_import_failed"
+    assert store.get(record["id"], user.id)["status"] == "failed" and told[-1]["type"] == "pdf_import_failed"
     assert user.get().get("credits.balance") == 500 and user.get().get("credits.reserved") == 0
 
 

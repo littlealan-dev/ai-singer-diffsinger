@@ -14,6 +14,10 @@ from .store import ended, history
 ROUND_LIFE = timedelta(days=7)
 
 
+class NotWritten(RuntimeError):
+    """The end of an import may not have reached the database. The next try finds out."""
+
+
 def settle_fixed_reservation(uid, reservation_id, amount, guard):
     return credits._settle_reservation_credits(
         uid, reservation_id, amount, at_most_estimate=True, guard=guard
@@ -23,7 +27,7 @@ def settle_fixed_reservation(uid, reservation_id, amount, guard):
 class _EndGuard:
     def __init__(
         self, store, record, status, patch, action, message, *,
-        stale_before=None, check=None, usage=None, by="job",
+        stale_before=None, check=None, usage=None, by="job", prepare=None,
     ):
         self.ref = store.ref(record["id"])
         self.song = store.session(record)
@@ -36,6 +40,8 @@ class _EndGuard:
         self.check = check
         self.usage = usage
         self.by = by
+        self.prepare = prepare
+        self.problem = None
 
     def read(self, transaction):
         self.record = read(self.ref, transaction)
@@ -52,6 +58,12 @@ class _EndGuard:
             and self.session.get("activePdfImportId") == self.record["id"]
         ):
             return "saving"
+        if self.prepare:
+            try:
+                self.write_song = self.prepare(transaction)
+            except (KeyError, ValueError) as exc:  # the Song is gone, or has another score now
+                self.problem = exc
+                return "score_refused"
         return None
 
     def write(self, transaction):
@@ -66,6 +78,8 @@ class _EndGuard:
         if self.check:
             # What the final check found, one entry per round: for our own study, never sent to the UI.
             patch["checks"] = [*self.record.get("checks", []), dict(round=self.record["round"], **self.check)]
+        if self.prepare:
+            self.write_song()
         self.record.update(patch)
         transaction.update(self.ref, encoded(patch))
         if self.profile.get("activePdfImportId") == self.record["id"]:
@@ -80,17 +94,20 @@ class _EndGuard:
 
 def finish(
     store, record, status, *, result=None, error=None, cause=None, message=None, stale_before=None,
-    stats=None, check=None, by="job",
+    stats=None, check=None, by="job", prepare=None,
 ):
     """End the import: `done` charges the quote, every other status releases it.
 
+    `prepare(transaction)` returns what writes the converted score to the Song. It is part of the same write as the
+    charge and the status, so all of them happen or none does.
     `cause` is the original error, {step, message}. It stays on the server: the user gets only the code.
     """
     if record["status"] != "repairing":
         return record
     patch = dict(result=result, error={"code": error} | (cause or {}) if error else None)
     guard = _EndGuard(
-        store, record, status, patch, status, message, stale_before=stale_before, check=check, usage=stats, by=by
+        store, record, status, patch, status, message,
+        stale_before=stale_before, check=check, usage=stats, by=by, prepare=prepare,
     )
     if _close(record, guard, charge=status == "done"):
         fields = _stats(record, stats, check)
@@ -147,10 +164,14 @@ def _close(record, guard, *, charge):
     else:
         outcome = credits.release_credits(uid, repair["reservationId"], guard=guard)
     if outcome.status == "refused":
+        if guard.problem:
+            raise guard.problem
         return False
+    if outcome.reason == "invalid_data":
+        raise ValueError("The database can't store this score")
     if outcome.status not in ("settled", "released"):
         # Do not declare success or release again on an ambiguous transaction.
-        raise RuntimeError(f"PDF import reservation completion: {outcome.status}")
+        raise NotWritten(f"PDF import reservation completion: {outcome.status}")
     return True
 
 

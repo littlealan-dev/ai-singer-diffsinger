@@ -149,7 +149,7 @@ def scripted(reading, monkeypatch, tmp_path):  # noqa: F811
     drawer = tmp_path / "picture.py"  # stands in for the image's
     drawer.write_text(DRAWER)
 
-    async def explain(session_id, user_id, payload):
+    async def explain(session_id, user_id, payload, *change):
         told.append(payload)
         return "The chat model's words."
 
@@ -392,7 +392,7 @@ def test_a_repair_ends_even_when_the_chat_model_fails(scripted, monkeypatch):
     start = job.start
     # The fixture's own replacement ignores what it is given, so replace the step below it.
     explain = job._explain
-    monkeypatch.setattr(job, "_explain", lambda _, record, payload: explain(silent, record, payload))
+    monkeypatch.setattr(job, "_explain", lambda _, *args: explain(silent, *args))
     assert job.start is start
     done, _, price = scripted([(run_step(FIX), 0.1), (submit_step(), 0.1)])
     assert done["status"] == "done" and done["followUp"] is None
@@ -419,9 +419,9 @@ def test_the_chat_model_gets_the_facts_and_not_the_replaced_score(scripted, monk
     build = orchestrator._build_message_only_rich_prompt
     given = []
 
-    async def with_old_score(session_id, user_id):
+    async def with_old_score(session_id, user_id, *change):
         old = dict(current_score={"score": {"title": "old"}, "version": 1}, score_summary={"title": "old"})
-        return await snapshots(session_id, user_id) | old
+        return await snapshots(session_id, user_id, *change) | ({} if change else old)
 
     async def seen(snapshot, score, **kwargs):
         given.append((snapshot["current_score"], score))
@@ -431,13 +431,19 @@ def test_the_chat_model_gets_the_facts_and_not_the_replaced_score(scripted, monk
     monkeypatch.setattr(orchestrator, "_build_message_only_rich_prompt", seen)
     explain = job._explain
     real = orchestrator.explain_pdf_import
-    monkeypatch.setattr(job, "_explain", lambda _, record, payload: explain(real, record, payload))
+    monkeypatch.setattr(job, "_explain", lambda _, *args: explain(real, *args))
     ended, _, price = scripted([(run_step(PART), 2.3), (submit_step(remaining=["bar 3: not checked"]), 0.1)])
     assert ended["followUp"]["content"] == "It ran out of budget."
     ((_, message),) = asked
     assert "pdf_import_round_ended" in message and "bar 3: not checked" in message
     assert f'"credits_charged": {price}' in message
     assert given == [(None, None)]
+    # A finished score isn't in the Song yet when the model writes its message, but the model is shown it.
+    given.clear()
+    done, *_ = scripted([(run_step(FIX), 0.1), (submit_step(), 0.1)])
+    assert done["status"] == "done" and done["followUp"]
+    ((version, score),) = given
+    assert version["score"] == score and done["result"]["scoreId"] in score["source_musicxml_path"]
 
 
 def test_look_attaches_the_picture_to_the_next_turn(scripted):

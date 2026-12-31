@@ -6747,10 +6747,14 @@ class Orchestrator:
         return self._format_followup_message_text(response.final_message), None
 
     async def explain_pdf_import(
-        self, session_id: str, user_id: str, payload: Dict[str, Any]
+        self, session_id: str, user_id: str, payload: Dict[str, Any], change: Any = None
     ) -> Optional[str]:
-        """The chat model's message about how a PDF repair ended, or None when it gave none."""
-        snapshot = await self._sessions.get_snapshot(session_id, user_id)
+        """The chat model's message about how a PDF repair ended, or None when it gave none.
+
+        `change` is the one that will put the finished score into the Song.
+        """
+        view = (change,) if change else ()
+        snapshot = await self._sessions.get_snapshot(session_id, user_id, *view)
         score = (snapshot.get("current_score") or {}).get("score")
         if payload.get("type") != "pdf_import_result":
             # Until a repair finishes, a score the song still holds is the one being replaced.

@@ -23,7 +23,7 @@ from src.musicxml.full_score import full_score_from_musicxml
 
 from . import agent, cloud_job, local_job, repair, sandbox
 from .bars import trim_to_bars
-from .finish import end_round, finish
+from .finish import NotWritten, end_round, finish
 from .logs import follow, log_error, original
 from .quote import check_quote
 from .records import ImportErrorCode, encoded, event, now, outcome_file, read
@@ -197,8 +197,8 @@ def _result(store, record, path, xml: bytes, *, changes=(), doubts=()):
     )
 
 
-async def _commit(commit, record, path, result):
-    response = await commit(
+async def _commit(commit, record, path, result, save):
+    await commit(
         record["sessionId"],
         record["uid"],
         path,
@@ -207,48 +207,57 @@ async def _commit(commit, record, path, result):
         {"pdf_import_id": record["id"], "full_score_path": result["fullScorePath"]},
         producer=record["repair"].get("producer", ""),
         replaces=record["repair"].get("replaces"),
+        save=save,
     )
-    result["scoreId"] = response["score_id"]
+
+
+async def _add_to_song(store, record, commit, xml, explain=None, *, changes=(), doubts=(), **ending):
+    """Store the score's files and ask for the message. Then one write: score, charge, status and message."""
+    with TemporaryDirectory(dir=store.root.parent) as directory:
+        path = Path(directory) / "score.xml"
+        result = await asyncio.to_thread(partial(_result, store, record, path, xml, changes=changes, doubts=doubts))
+
+        async def save(score_id, change, prepare):
+            result["scoreId"] = score_id
+            message = await _explain(explain, record, _result_payload(result), change) if explain else None
+            end = partial(finish, store, record, "done", result=result, message=message, prepare=prepare, **ending)
+            await asyncio.to_thread(end)
+
+        await _commit(commit, record, path, result, save)
 
 
 async def run_fake(store, record, commit):
     try:
-        with TemporaryDirectory(dir=store.root.parent) as directory:
-            path = Path(directory) / "score.xml"
-            result = await asyncio.to_thread(
-                lambda: _result(store, record, path, _fake_result(store, record).encode("utf-8"))
-            )
-            live = repair.LiveRecord(store, record, b"")
-            for index in range(FAKE_SECONDS):
-                if index % 4 == 0:
-                    await asyncio.to_thread(live.note, f"Fake repair: this is note {index // 4 + 1}.")
-                if index == FAKE_SECONDS // 2:  # the user's own PDF stands in for a checked version
-                    await asyncio.to_thread(lambda: live.checked(b"fake", store.download(record, "source.pdf")))
-                stage = "working" if index < FAKE_SECONDS * 0.85 else "checking"
-                if not await asyncio.to_thread(
-                    repair.progress, store, record, stage, index / FAKE_SECONDS, FAKE_SECONDS - index
-                ):
-                    await asyncio.to_thread(finish, store, record, "stopped")
-                    return
-                await asyncio.sleep(1)
-            if not await asyncio.to_thread(repair.progress, store, record, "saving", 0.95, 0):
+        xml = (await asyncio.to_thread(_fake_result, store, record)).encode("utf-8")
+        live = repair.LiveRecord(store, record, b"")
+        for index in range(FAKE_SECONDS):
+            if index % 4 == 0:
+                await asyncio.to_thread(live.note, f"Fake repair: this is note {index // 4 + 1}.")
+            if index == FAKE_SECONDS // 2:  # the user's own PDF stands in for a checked version
+                await asyncio.to_thread(lambda: live.checked(b"fake", store.download(record, "source.pdf")))
+            stage = "working" if index < FAKE_SECONDS * 0.85 else "checking"
+            if not await asyncio.to_thread(
+                repair.progress, store, record, stage, index / FAKE_SECONDS, FAKE_SECONDS - index
+            ):
                 await asyncio.to_thread(finish, store, record, "stopped")
                 return
-            await _commit(commit, record, path, result)
+            await asyncio.sleep(1)
+        if not await asyncio.to_thread(repair.progress, store, record, "saving", 0.95, 0):
+            await asyncio.to_thread(finish, store, record, "stopped")
+            return
+        await _add_to_song(store, record, commit, xml)
     except Exception as exc:
         log_error("fake_error", exc)
         cause = {"step": "fake", "message": original(exc)}
         await asyncio.to_thread(finish, store, record, "failed", error="job_failed", cause=cause)
-        return
-    await asyncio.to_thread(finish, store, record, "done", result=result)
 
 
-async def _explain(explain, record, payload):
+async def _explain(explain, record, payload, *change):
     """The chat model's message about how the repair ended, or None. Code never writes it."""
     for _ in range(2):
         try:
             text = await asyncio.wait_for(
-                explain(record["sessionId"], record["uid"], payload), MESSAGE_SECONDS
+                explain(record["sessionId"], record["uid"], payload, *change), MESSAGE_SECONDS
             )
         except Exception as exc:
             log_error("message_error", exc, logging.WARNING)
@@ -306,27 +315,6 @@ def _claim_finish(store, record):
     return claim(store.db.transaction())
 
 
-def _score_added(store, record):
-    """The id of the score this import gave its Song, or None. The Song gets both in one write."""
-    song = read(store.session(record))
-    return song["scoreId"] if (song.get("files") or {}).get("pdf_import_id") == record["id"] else None
-
-
-async def _add_to_song(store, record, commit, outcome):
-    added = await asyncio.to_thread(_score_added, store, record)  # by an earlier try
-    xml = await asyncio.to_thread(store.download, record, "result.musicxml")
-    with TemporaryDirectory(dir=store.root.parent) as directory:
-        path = Path(directory) / "score.xml"
-        result = await asyncio.to_thread(
-            partial(_result, store, record, path, xml, changes=outcome["changes"], doubts=outcome["doubts"])
-        )
-        if added:
-            result["scoreId"] = added
-        else:
-            await _commit(commit, record, path, result)
-    return result
-
-
 async def complete(store, record, commit, explain, by="job"):
     """Finish a repair from the outcome its job saved. False while another call is doing it."""
     record = await asyncio.to_thread(_claim_finish, store, record)
@@ -351,13 +339,15 @@ async def _complete(store, record, commit, explain, by):
         return
     if status == "done":
         try:
-            result = await _add_to_song(store, record, commit, outcome)
+            xml = await asyncio.to_thread(store.download, record, "result.musicxml")
+            found = {k: outcome[k] for k in ("changes", "doubts")}
+            await _add_to_song(store, record, commit, xml, explain, **found, **ending)
+        except NotWritten:
+            raise  # the next try writes it, or finds it written
         except Exception as exc:
             waited = now() - datetime.fromisoformat(record["repair"]["outcomeAt"])
             if isinstance(exc, HTTPException) and exc.status_code == 503 and waited < WAIT_FOR_API:
                 raise  # this server is still starting: the job or the clean-up tries again
-            if await asyncio.to_thread(_score_added, store, record):
-                raise  # the Song has the score, so this is no failure: the next try finishes the rest
             log_error("agent_error", exc, step="save")
             status, cause = "failed", {"step": "save", "message": original(exc)}
     if status == "failed":
@@ -366,10 +356,7 @@ async def _complete(store, record, commit, explain, by):
         await asyncio.to_thread(
             partial(finish, store, record, "failed", error="job_failed", cause=cause, message=message, **ending)
         )
-    elif status == "done":
-        message = await _explain(explain, record, _result_payload(result))
-        await asyncio.to_thread(partial(finish, store, record, "done", result=result, message=message, **ending))
-    else:
+    elif status != "done":
         message = await _explain(explain, record, _round_payload(record, outcome))
         ended = {k: outcome[k] for k in ("fixed", "reason", "remaining")}
         await asyncio.to_thread(partial(end_round, store, record, message=message, **ended, **ending))

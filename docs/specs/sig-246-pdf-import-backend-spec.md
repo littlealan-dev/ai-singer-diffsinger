@@ -744,9 +744,25 @@ submit(path, changes, doubts, remaining):
 - **Commit check:** Convert writes down the Song's score id and version (`repair.replaces`). The commit's transaction
   refuses when they have changed, or when the import is no longer the Song's open one. The import then fails, and its
   credits go back.
-- **A score that was added is never reported as failed:** a retry first asks the Song whether it took this import's
-  score (`files.pdf_import_id`), and then only finishes the rest.
-- **`FullScore`:** after the commit, the job writes `full_score.json` beside the score (§12).
+- **The score and the charge are one write** (Alan, 2026-12-31). File storage and the database share no transaction, so
+  the files come first and nobody sees them until the database points at them:
+
+  ```
+  1. store the score's files, in a new folder
+  2. ask the chat model for its message (it is shown the score that is about to go in)
+  3. one database transaction:
+       the Song's record points at the new score (title, Song Info and an empty player with it)
+       the credits are charged
+       the import is `done`, with its result
+       the message joins the chat
+  ```
+
+  | What goes wrong | Result |
+  | --- | --- |
+  | 1 fails, or 3 is refused (the Song's score changed, or the record can't be stored) | `failed`, nothing charged |
+  | 3 never reaches the database | nothing changed; the next try does all of it again |
+  | 3 is written, but its answer is lost | the next try finds the import `done` and stops |
+- **`FullScore`:** the job writes `full_score.json` beside the score before the transaction (§12).
 - **The chat message.** Per the rule that code never writes chat text, the job hands a payload
   (`pdf_import_result` or `pdf_import_failed`) to the chat model through the existing message-only follow-up
   (`_decide_message_only_followup_with_llm`). The model's reply is appended to the session as an assistant message.
@@ -754,9 +770,9 @@ submit(path, changes, doubts, remaining):
   1. sums up what was fixed;
   2. says the agent's `doubts`, if any, for the user to compare with their PDF;
   3. asks whether to Sing All, or which part and verse to sing first.
-- **Order of the final writes:** commit (on success) → the chat model's message (30 s timeout, one retry) → **one**
-  write that sets the terminal status (or the next round's `choosing` state), `result` or `error`, and `followUp`
-(`null` if the model failed).
+- **Order of the final writes:** the score's files (on success) → the chat model's message (30 s timeout, one retry) →
+  **one** write that sets the terminal status (or the next round's `choosing` state), `result` or `error`, and
+  `followUp` (`null` if the model failed). On success the same write puts the score into the Song.
   So the UI's first terminal poll already holds the message (UI spec §6.3).
 - **No email** (Alan, 2026-12-29). An open tab chimes instead (UI spec §5.3).
 

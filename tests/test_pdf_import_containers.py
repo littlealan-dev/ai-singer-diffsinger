@@ -154,7 +154,7 @@ def convert(google, set_up, service, monkeypatch, tmp_path):
     monkeypatch.setenv("PDF_IMPORT_JOB_TRANSPORT", "cloud_run" if google else "docker")  # `service` had set inline
     told = []
 
-    async def explain(_, __, payload):
+    async def explain(_, __, payload, *change):
         told.append(payload)
         return dict(id="m", role="assistant", content="The chat model's words.", timestamp=now().isoformat())
 

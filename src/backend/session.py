@@ -195,13 +195,19 @@ class WorkspacePersistence:
                              storage_path.rsplit("/", 1)[0] + "/input.xml", "application/xml")
         return storage_path
 
-    async def commit_uploaded_score(self, session_id, *, score_id, score, summary, files,
-                                    file_name=None, score_info=None, producer=None,
-                                    replaces=None, busy=None):
+    async def commit_uploaded_score(self, session_id, *, busy=None, **fields):
         """Make a file the Song's score.
 
-        `replaces` is the score a PDF import was started on: {"scoreId", "version"}.
         `busy(transaction)` says whether work runs in the Song; it is asked in the write itself.
+        """
+        await self._change_workspace(session_id, await self.stage_uploaded_score(session_id, **fields), busy=busy)
+        return 1
+
+    async def stage_uploaded_score(self, session_id, *, score_id, score, summary, files,
+                                   file_name=None, score_info=None, producer=None, replaces=None):
+        """Store a score's files. The change it returns makes them the Song's score; until then nobody sees them.
+
+        `replaces` is the score a PDF import was started on: {"scoreId", "version"}.
         """
         snapshot = await self.get_snapshot(session_id, None)
         path = await asyncio.to_thread(
@@ -232,8 +238,7 @@ class WorkspacePersistence:
                 "lastPreprocessPlan": None, "lastSuccessfulPreprocessPlan": None,
                 "solfegeSettings": _default_solfege_settings(),
             }, ("player", player)
-        await self._change_workspace(session_id, commit, busy=busy)
-        return 1
+        return commit
 
     async def _save_score(self, session_id, score, *, summary=_UNCHANGED,
                           baseline=False, solfege_settings=None):
@@ -858,33 +863,41 @@ class FirestoreSessionStore(WorkspacePersistence):
 
     async def _change_workspace(self, session_id, change, busy=None):
         def run():
-            doc_ref = self._doc_ref(session_id)
             @firestore.transactional
             def commit(txn):
-                snapshot = doc_ref.get(transaction=txn)
-                if not snapshot.exists:
-                    raise KeyError(session_id)
-                if busy and busy(txn):
-                    raise SongBusyError(session_id)
-                updates, job = change(snapshot.to_dict() or {})
-                job_ref = None
-                if job and job[0] == "create":
-                    fields = job[2]
-                    job_ref = self._client.collection(job[1].collection).document(fields["job_id"])
-                    if job_ref.get(transaction=txn).exists:
-                        raise ValueError("The job ID has already been used.")
-                if self._backend_use_storage:
-                    for field in ("currentScore", "originalScore"):
-                        if updates.get(field) is not None:
-                            updates[field] = firestore.DELETE_FIELD
-                if updates:
-                    txn.update(doc_ref, {**updates, "lastActiveAt": firestore.SERVER_TIMESTAMP})
-                if job and job[0] == "create":
-                    txn.set(job_ref, job[1].build_job_payload(**job[2]))
-                if job and job[0] == "player":
-                    txn.set(self._player_ref(session_id), self._stamped_player(job[1]))
+                self.prepare_change(session_id, change, txn, busy=busy)()
             commit(self._client.transaction())
         await asyncio.to_thread(run)
+
+    def prepare_change(self, session_id, change, txn, busy=None) -> Callable[[], None]:
+        """Read what a change needs. Call the result to write it, once the transaction has read everything."""
+        doc_ref = self._doc_ref(session_id)
+        snapshot = doc_ref.get(transaction=txn)
+        if not snapshot.exists:
+            raise KeyError(session_id)
+        if busy and busy(txn):
+            raise SongBusyError(session_id)
+        updates, job = change(snapshot.to_dict() or {})
+        job_ref = None
+        if job and job[0] == "create":
+            fields = job[2]
+            job_ref = self._client.collection(job[1].collection).document(fields["job_id"])
+            if job_ref.get(transaction=txn).exists:
+                raise ValueError("The job ID has already been used.")
+
+        def write():
+            if self._backend_use_storage:
+                for field in ("currentScore", "originalScore"):
+                    if updates.get(field) is not None:
+                        updates[field] = firestore.DELETE_FIELD
+            if updates:
+                txn.update(doc_ref, {**updates, "lastActiveAt": firestore.SERVER_TIMESTAMP})
+            if job and job[0] == "create":
+                txn.set(job_ref, job[1].build_job_payload(**job[2]))
+            if job and job[0] == "player":
+                txn.set(self._player_ref(session_id), self._stamped_player(job[1]))
+
+        return write
 
     def _state_from_doc(self, session_id: str, data: Dict[str, Any]) -> SessionState:
         """Convert Firestore document data into SessionState."""
@@ -1071,10 +1084,13 @@ class FirestoreSessionStore(WorkspacePersistence):
 
         return await self._run_session_io(session_id, run)
 
-    async def get_snapshot(self, session_id: str, user_id: Optional[str]) -> Dict[str, Any]:
-        """Return a snapshot of a session for API responses."""
+    async def get_snapshot(self, session_id: str, user_id: Optional[str], change=None) -> Dict[str, Any]:
+        """Return a snapshot of a session for API responses: with `change`, as it will be after that change."""
         def run() -> Dict[str, Any]:
-            state = self._state_from_doc(session_id, self._read_owned(session_id, user_id))
+            data = self._read_owned(session_id, user_id)
+            if change:
+                data = {**data, **change(data)[0]}
+            state = self._state_from_doc(session_id, data)
             if self._backend_use_storage:
                 if state.original_score_path:
                     state.original_score = _load_score_from_storage(
