@@ -1,11 +1,12 @@
 ## upload_score
-Use "Add a score", then the first choice in its menu, to load another song. When that choice reads
-"Add a score…", it takes a PDF of sheet music or a MusicXML file: .musicxml, .xml or compressed .mxl.
-When it reads "Upload MusicXML…", PDFs aren't available on this account yet and it takes MusicXML only.
-A MusicXML file is ready to sing at once and costs nothing to add; a PDF is converted into a score
-first, for credits, and must come from a notation program, not a scan or photo. Image, MIDI, audio and
-notation-program files (such as .mscz) are not accepted; export the score as MusicXML, or as a PDF, from
-the notation program first.
+To load another song, click "Add a score" (the + button by the chat box), then choose "Add a score…" at
+the top of the menu. Two kinds of file work:
+- MusicXML (.musicxml, .xml or compressed .mxl): free to add, and ready to sing at once.
+- PDF of sheet music: converted into a score first, which costs credits. It must be a PDF exported from
+  a notation program; scans and photos can't be read.
+Image, MIDI and audio files don't work. A notation program's own file (such as .mscz) doesn't either:
+export it as MusicXML or PDF first.
+If the menu says "Upload MusicXML…" instead, this account can't add PDFs yet, only MusicXML.
 
 ## pdf_to_score
 A PDF of sheet music can be turned into a score to sing. It must be saved from a notation program: scans
