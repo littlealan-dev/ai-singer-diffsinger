@@ -89,7 +89,7 @@ def pdf_layout(facts):
                    else staves[-1]["bottom"] + 25 * sp)
         glyphs = [g for g in pg["glyphs"] if band_lo <= g[3] <= band_hi and left - sp <= g[1] <= right + sp]
 
-        def staff_of(y):
+        def staff_of(y, staves=staves):
             best = None
             for i, st in enumerate(staves):
                 d = 0 if st["top"] - 0.5 * st["sp"] <= y <= st["bottom"] + 0.5 * st["sp"] else min(abs(y - st["top"]), abs(y - st["bottom"]))
@@ -411,7 +411,7 @@ def check(facts_path, xml_path):
                     body, text = b2, t2
             if not body:
                 continue
-            def own(v):  # a file that writes the printed verse number into the first syllable prints the same
+            def own(v, label=label):  # a file that writes the printed verse number into the first syllable prints the same
                 lv = re.match(r"^\s*(\d+)\.", v)
                 return v[lv.end():] if lv and label and lv.group(1) == label.group(1) else v
             cands = {key: norm(own(v)) for key, v in verses.items() if (not above or key[0] in (above[-1], above[-1] + 1))}

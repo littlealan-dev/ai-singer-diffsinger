@@ -171,20 +171,20 @@ def read(facts):
         left = min(st["left"] for st in staves)
         right = max(st["right"] for st in staves)
 
-        def bar_of(x):
+        def bar_of(x, s=s, left=left, sp=sp):
             k = next((k for k, (a, b) in enumerate(s["bars"]) if a <= x < b), None)
             if k is None and s["bars"] and left - sp <= x < s["bars"][0][0]:
                 k = 0  # the line's opening clef, key and time, before a first barline some engravers draw
             return k
 
-        def staves_of(y, hint=None):
+        def staves_of(y, hint=None, staves=staves, sp=sp):
             """The staff a sign belongs to, then the one it may belong to instead: a sign
             between two staves (a dynamic, a cross-staff note) may be either's."""
             if hint is not None and hint < len(staves):
                 near = [hint]
             else:
-                near = sorted(range(len(staves)), key=lambda i: 0 if staves[i]["top"] - 0.5 * sp <= y <= staves[i]["bottom"] + 0.5 * sp
-                              else min(abs(y - staves[i]["top"]), abs(y - staves[i]["bottom"])))[:1]
+                near = sorted(range(len(staves)), key=lambda n: 0 if staves[n]["top"] - 0.5 * sp <= y <= staves[n]["bottom"] + 0.5 * sp
+                              else min(abs(y - staves[n]["top"]), abs(y - staves[n]["bottom"])))[:1]
             k = near[0]
             st = staves[k]
             if y < st["top"] - 1.0 * st["sp"] and k > 0:
@@ -198,7 +198,7 @@ def read(facts):
         seen = set()
         page_heads = [((h[1] + h[2]) / 2, h[3]) for h in pg["glyphs"] if 0xE0A0 <= h[0] <= 0xE0FF]
 
-        def owner_of(g):
+        def owner_of(g, page_heads=page_heads, sp=sp, s=s):
             """An articulation or fermata belongs to the note it sits on, even when it's nearer the next line."""
             if 0xE4A0 <= g[0] <= 0xE4DF:
                 cx_ = (g[1] + g[2]) / 2
@@ -264,7 +264,7 @@ def read(facts):
             if bi is not None:
                 # a beam is its notes' staff: the staff of the nearest head under its span
                 # follow the stems that meet the beam to their other end: the heads there are its notes
-                yat = lambda x_: yl + (yr - yl) * min(1, max(0, (x_ - x0) / max(x1 - x0, 1e-6)))
+                yat = lambda x_, yl=yl, yr=yr, x0=x0, x1=x1: yl + (yr - yl) * min(1, max(0, (x_ - x0) / max(x1 - x0, 1e-6)))
                 ends = []
                 for vx, vy0, vy1, vw in pg["vlines"]:
                     if x0 - 0.3 * sp <= vx <= x1 + 0.3 * sp and vy1 - vy0 > 1.5 * sp:
@@ -587,7 +587,7 @@ def stem_counts(sysm, bi, p):
                 ov = min(y1, g[2]) - max(y0, g[1])
                 joint = (max(y0, g[1]) + min(y1, g[2])) / 2  # where two pieces end to end meet
                 at_head = any(abs(joint - hy) < 0.5 * sp for hy in hys)  # up and down stems meet at their heads
-                inner = lambda a, b: sum(1 for hy in hys if abs(a - hy) < 0.6 * sp or abs(b - hy) < 0.6 * sp) >= 2 and \
+                inner = lambda a, b, hys=hys: sum(1 for hy in hys if abs(a - hy) < 0.6 * sp or abs(b - hy) < 0.6 * sp) >= 2 and \
                     any(abs(a - hy) < 0.6 * sp for hy in hys) and any(abs(b - hy) < 0.6 * sp for hy in hys)
                 chord_piece = inner(y0, y1) or inner(g[1], g[2])  # a piece between two heads of a chord: part of its stem
                 if abs(vx - g[0]) < 0.4 * sp and (ov > 0.5 * sp or (ov > -0.5 * sp and (up == g[3] or not at_head or chord_piece))):
@@ -781,7 +781,7 @@ def check(facts_path, xml_path, pdf_out=None, pdf_path=None):
                        a=to_j(m["a"], pj.get), b=to_j(m["b"], pj.get), la=to_j(m["la"], pj.get), lb=to_j(m["lb"], pj.get))
                   for m in s["marks"] if m["staff"] < len(pmap)]
             rl = rlines[0]
-            rj = lambda bi: rbar_of.get((rl, bi))
+            rj = lambda bi, rl=rl: rbar_of.get((rl, bi))
             rm = [dict(m, a=to_j(m["a"], rj), b=to_j(m["b"], rj), la=to_j(m["la"], rj), lb=to_j(m["lb"], rj))
                   for m in rsys[rl]["marks"] if m["staves"] & set(shown)]
             miss, extra = match_marks(pm, rm)

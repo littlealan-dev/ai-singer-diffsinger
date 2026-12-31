@@ -100,7 +100,7 @@ def pdf_pieces(pdf_path):
         page = pdf[pno]
         H = page.get_height()
         pieces = []
-        for o, M in _objs(lambda: pr.FPDFPage_CountObjects(page.raw), lambda i: pr.FPDFPage_GetObject(page.raw, i)):
+        for o, M in _objs(lambda page=page: pr.FPDFPage_CountObjects(page.raw), lambda i, page=page: pr.FPDFPage_GetObject(page.raw, i)):
             fm, st = ctypes.c_int(), ctypes.c_int()
             pr.FPDFPath_GetDrawMode(o, ctypes.byref(fm), ctypes.byref(st))
             wv = ctypes.c_float()
@@ -108,7 +108,7 @@ def pdf_pieces(pdf_path):
             scale = math.sqrt(abs(M[0] * M[3] - M[1] * M[2])) or 1
             dashed = pr.FPDFPageObj_GetDashCount(o) > 0
 
-            def tr(x, y):
+            def tr(x, y, M=M, H=H):
                 return (x * M[0] + y * M[2] + M[4], H - (x * M[1] + y * M[3] + M[5]))
             sub, pend = [], []
             n = pr.FPDFPath_CountSegments(o)
