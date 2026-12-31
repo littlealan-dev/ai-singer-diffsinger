@@ -1,12 +1,15 @@
 """Command runner inside the PDF repair sandbox.
 
   POST /exec {"command", "cwd"?, "timeout"?} -> {"stdout","stderr","returncode","duration_ms"}
-  POST /put  {"path", "b64"}                 -> {"ok", "size"}   (file in, under /workspace)
-  POST /get  {"path"}                         -> {"b64", "size"}  (file out, under /workspace)
+  POST /put  {"path", "b64", "offset"?}      -> {"ok", "size"}   (file in, under /workspace; size so far)
+  POST /get  {"path", "offset"?, "length"?}  -> {"b64", "size"}  (file out, under /workspace; the whole file's size)
   POST /                                      -> {"ok": true}     (readiness)
   POST /stop                                  -> {"ok": true}, then everything here ends
 
-The repair job reaches these routes over HTTP. Nothing else can.
+Files go in pieces, because Google takes only small requests. A piece sent twice does no harm: it says where it goes.
+An error is an ordinary answer, {"error"}, so that whatever forwards it (Google) hands it on as it is.
+
+The repair job reaches these routes. Nothing else can.
 
 Standard library only. Runs as the non-root user set in the Dockerfile.
 """
@@ -21,7 +24,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 WORKSPACE = os.environ.get("WORKSPACE", "/workspace")
-MAX_OUTPUT = 1_000_000  # bytes per stream; the worker cuts further for the model
+MAX_OUTPUT = 200_000  # bytes per stream, to keep the answer small; the worker cuts further for the model
 MAX_FILE = 25 * 1024 * 1024
 DEFAULT_TIMEOUT = 120
 
@@ -65,13 +68,18 @@ def _exec(req: dict) -> dict:
 
 def _put(req: dict) -> dict:
     data = base64.b64decode(req["b64"])
-    if len(data) > MAX_FILE:
+    offset = int(req.get("offset") or 0)
+    if offset + len(data) > MAX_FILE:
         raise ValueError("file too large")
     full = _inside_workspace(req["path"])
     os.makedirs(os.path.dirname(full), exist_ok=True)
-    with open(full, "wb") as fh:
+    if offset and os.path.getsize(full) < offset:
+        raise ValueError("an earlier piece is missing")
+    with open(full, "r+b" if offset else "wb") as fh:
+        fh.seek(offset)
         fh.write(data)
-    return {"ok": True, "size": len(data)}
+        fh.truncate()
+    return {"ok": True, "size": offset + len(data)}
 
 
 def _get(req: dict) -> dict:
@@ -80,7 +88,8 @@ def _get(req: dict) -> dict:
     if size > MAX_FILE:
         raise ValueError("file too large")
     with open(full, "rb") as fh:
-        return {"b64": base64.b64encode(fh.read()).decode("ascii"), "size": size}
+        fh.seek(int(req.get("offset") or 0))
+        return {"b64": base64.b64encode(fh.read(int(req.get("length") or -1))).decode("ascii"), "size": size}
 
 
 def _stop(req: dict) -> dict:
@@ -111,7 +120,7 @@ class Handler(BaseHTTPRequestHandler):
             req = json.loads(self.rfile.read(length) or b"{}")
             self._send(200, route(req))
         except Exception as exc:  # report, never crash the server
-            self._send(400, {"error": f"{type(exc).__name__}: {exc}"})
+            self._send(200, {"error": f"{type(exc).__name__}: {exc}"})
 
     def log_message(self, fmt, *args):
         pass

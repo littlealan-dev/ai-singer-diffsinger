@@ -177,7 +177,7 @@ One Cloud Run Job execution per Convert. **Built 2026-12-30, in local Docker so 
 | `job.start` | API | Holds the credits and starts the job with the import's ID |
 | `repair_job.py` → `repair.py` | **The job's own image** | Runs the agent and our check, saves progress, every score, the log and `outcome_{round}.json`. Then calls the API |
 | `job.complete` | API | From that outcome: the score into the Song, the credits, the chat message |
-| `job.sweep` | API, every 10 min | Ends what was left behind (§8.9) |
+| `job.sweep` | API; by hand for now, later every 10 min | Ends what was left behind (§8.9) |
 
 ```
 the job, at its end:   POST /internal/pdf-imports/{id}/finish     up to 6 tries in 5.5 min
@@ -195,7 +195,18 @@ the API:
 - **Who may call:** the job's service account, by ID token (`PDF_IMPORT_JOB_SERVICE_ACCOUNT`), or a shared token in local dev.
 - **Local dev:** `PDF_IMPORT_JOB_TRANSPORT=docker`. `scripts/run_pdf_import_job_local.sh` runs the job next to its sandbox, on
   a network of their own with no way out. Only the job has a second network, for Gemini, the emulators and the API.
-- **Still to build for Google Cloud:** the start call, the client for Google's sandbox, the deploy scripts, the schedule.
+- **On Google Cloud:** `PDF_IMPORT_JOB_TRANSPORT=cloud_run` starts one execution of `PDF_IMPORT_JOB`, with the import's
+  ID as its only override (`cloud_job.py`). The start is not tried again: a refused start fails the import and gives
+  the credits back.
+- **Trying the Google route with no cloud:** `scripts/google_api_stub.py` stands in for both Google APIs, in their own
+  formats, and starts our real two containers. `GOOGLE_API_STUB_URL` points the calls at it, with `APP_ENV=dev` only.
+  The script's header lists the settings. Every container test runs on both routes.
+- **Only a run against Google can show:** that the preview `execute` still works as in our trial, how long one command
+  may run in one request, the real speed, and the permissions.
+- **The clean-up has no schedule yet** (Alan, 2026-12-31): we watch, and run `scripts/clean_up_pdf_imports_prod.sh` by
+  hand. Until someone does, a repair whose job died ends when its user opens the Song; if the job had saved its result,
+  it stays "repairing", with the credits held.
+- **Not done:** Sing All and the Song ZIP keep their own start calls (§7.2 has one shared by all three).
 - A score can take more than one **round**; carrying on with the last round's conversation (§8.10) isn't built.
 
 ### C4. Agent
@@ -242,19 +253,24 @@ the API:
 **Interface.** C3 never calls a provider directly:
 
 ```
-class Sandbox(Protocol):
-    async def put(self, path: str, data: bytes) -> None        # chunked: ≤ 1 MB per request
-    async def get(self, path: str, max_bytes: int) -> bytes
-    async def run(self, command: str, timeout_s: int) -> RunResult   # stdout, stderr, returncode, duration_ms
-    async def delete(self) -> None
+class Sandbox:
+    def call(self, route, body, timeout) -> dict     # one request to the runner: all that differs between the two
+    def put(self, path, data) -> None                # in pieces of 500 kB
+    def get(self, path, max_bytes) -> bytes          # the same
+    def run(self, command, timeout) -> dict          # stdout, stderr, returncode, duration_ms
+    def close(self) -> None
 
-async def create_sandbox(settings, ttl_s) -> Sandbox           # picks the implementation from PDF_IMPORT_SANDBOX
+def open_sandbox() -> Sandbox                        # picks the implementation from PDF_IMPORT_SANDBOX
 ```
 
-- **`agent_platform`** (phase 0's, Preview): a sandbox from a `SandboxEnvironmentTemplate`. Each call is an HTTP
-  POST, forwarded by the platform to our runner's `/exec`, `/put` or `/get` on the template's port. Pin the
-  `agentplatform` SDK version: the runner protocol isn't documented.
-- **`fake`**: for tests and local runs with no cloud.
+- **`google`** (`GoogleSandbox`; phase 0's, Preview): a sandbox from a `SandboxEnvironmentTemplate`. Each call is an HTTP
+  POST, forwarded by the platform to our runner's `/exec`, `/put` or `/get` on the template's port. It calls the REST
+  API (`v1beta1`, the version of our trial) and needs no SDK.
+- **`local`** (`HttpSandbox`, the default): the container beside the job.
+- **When Google is busy** (429), a call is tried again up to four times. When the answer is unclear (no answer, 5xx),
+  everything is tried again except two: a command, which may have run, and the creation, which could leave two running.
+  The agent is told that the command may have run, if the sandbox still answers. If it doesn't, the repair fails.
+- **The end:** the job deletes its sandbox. If the job dies, Google ends it after the time limit plus 10 minutes.
 - **Another host, if ever needed.** Because the runner protocol is ours, any host that runs our image and forwards
   HTTP to its port fits behind this interface. Nothing else is built now (D3).
 
@@ -328,8 +344,8 @@ See §10 and §8.8.
 
 **Running on Preview: what that means and how we handle it**
 - Preview has no SLA, and the service may change or be withdrawn with notice.
-- Pin the `agentplatform` SDK version. The runner protocol isn't documented, so a contract test (§15) runs one
-  `/exec`, `/put` and `/get` round trip against the dev template before each deploy of the job.
+- The runner protocol isn't documented, so `scripts/setup_pdf_import_sandbox.py test` runs one `/exec`, `/put` and `/get`
+  round trip on a real sandbox. Run it before each deploy of the job.
 - **If sandbox creation fails,** the job releases the credits and fails with `job_failed`, so the user isn't charged. The
   daily report shows the sandbox failure rate (§14).
 - **Watch the platform's release notes** for the custom-container sandbox changing stage or terms.
@@ -342,9 +358,9 @@ See §10 and §8.8.
 | Item | Kind | Project / region | Image | Started by | Size and scaling | Identity |
 |---|---|---|---|---|---|---|
 | `sightsinger-api` | Cloud Run service (existing) | sightsinger-app / us-east4 | `sightsinger-cpu-backend` (unchanged) | users | unchanged | existing API service account |
-| `fermata-reader` | **Cloud Run service (new)** | sightsinger-app / us-east4 | `fermata-reader:<copyist-rev>-<ver>` | the API (read and facts at upload), with ID tokens; `--no-allow-unauthenticated` | 1 vCPU, 2 GiB, concurrency 1, `--timeout=30s`; prod min 1 / max 10 instances, dev min 0. B0 measures memory and whether min 1 is worth its idle cost. | new SA `fermata-reader@sightsinger-app`, no roles |
+| `fermata-reader` | **Cloud Run service (new)** | sightsinger-app / us-east4 | `fermata-reader:latest` | the API (read and facts at upload), with ID tokens; `--no-allow-unauthenticated` | 1 vCPU, 2 GiB, concurrency 1, `--timeout=30s`; min 0 / max 10 instances: it starts fast, and min 1 would cost money while idle (`FERMATA_READER_MIN_INSTANCES`). | new SA `fermata-reader@sightsinger-app`, no roles |
 | `pdf-import-repair` | **Cloud Run Job (new)** | sightsinger-app / us-east4 | `sightsinger-pdf-import-job` | the API, via `run.googleapis.com/v2/…:run` with `PDF_IMPORT_ID` in env (the Sing All package pattern) | 1 vCPU, 2 GiB (the check of the longest test score, 332 bars, takes 4 s and 287 MB), `--task-timeout=7200s`, `--max-retries=0`, parallelism 1 | new SA `pdf-import-job@sightsinger-app` |
-| Sandbox instance and template | Agent Platform (new) | gen-lang-client-0416786104 / us-central1 | `pdf-import-sandbox:<tag>` in Artifact Registry there | created per Convert by the job | 2 CPU, 4 GiB, TTL = wall cap + 10 min | none inside; the sandbox service agent pulls the image |
+| Sandbox instance and template | Agent Platform (new) | gen-lang-client-0416786104 / us-central1 | `pdf-import/sandbox:<commit>` in Artifact Registry there | created per Convert by the job | 2 CPU, 4 GiB, TTL = wall cap + 10 min | none inside; the sandbox service agent pulls the image |
 | Gemini for the agent | API | gen-lang-client-0416786104 | – | the job | key spend cap set in AI Studio | AI Studio key in Secret Manager |
 
 - **Why the sandbox lives in the other project:** Alan's 2026-12-15 decision. All SIG-246 model and sandbox cost
@@ -356,18 +372,20 @@ See §10 and §8.8.
 
 | Script (new unless marked) | Does |
 |---|---|
-| `services/fermata-reader/Dockerfile`, `cloudbuild.fermata-reader.yaml`, `scripts/build_fermata_reader_prod.sh` / `deploy_fermata_reader_prod.sh` | Build the image. Then `gcloud run deploy fermata-reader` with the §7.1 settings and the `/healthz` startup probe, at 0% traffic. Smoke-test `/read` on a fixture PDF through the tagged URL, then promote. These are the same steps as the CPU backend deploy. |
+| `scripts/build_fermata_reader_prod.sh`, `deploy_fermata_reader_prod.sh` | The reader's image; then the service with the §7.1 settings. A later version gets no traffic at first; the script prints how to try it and promote it. |
 | `Dockerfile` (existing CPU backend) | **Unchanged.** The API reaches Fermata over HTTP. It is still built and deployed with `build_cpu_backend_prod.sh` and `deploy_backend_cpu_prod.sh` (never the GPU-era scripts). |
 | `Dockerfile.pdf-import-job` | **Built.** Only the files the job loads, and `requirements-pdf-import-job.txt`. Entry point: `python -m src.backend.pdf_import.repair_job`. `scripts/build_pdf_import_images_local.sh` builds it for local dev. |
-| `scripts/build_pdf_import_job_prod.sh` / `deploy_pdf_import_job_prod.sh` | `gcloud run jobs deploy pdf-import-repair …` with the settings in §7.1 and the env in §7.4 |
-| `docker/pdf-import-sandbox/Dockerfile` + `scripts/build_pdf_import_sandbox.sh` | Builds and pushes the sandbox image to the SIG-246 project's registry |
-| `scripts/setup_pdf_import_sandbox.py` | Once per image, in this order: create the instance (once), create the template from the image, grant the sandbox service agent `roles/artifactregistry.reader` (it exists only after the first template), smoke-test one sandbox, delete the old template, and write the names into the env |
+| `scripts/build_pdf_import_job_prod.sh`, `deploy_pdf_import_job_prod.sh` | The job's image; then its account, that account's roles (§7.3), the job, and the API's right to start it. It reads the shared settings from `env/prod.env`. |
+| `scripts/build_pdf_import_sandbox_prod.sh` | The sandbox's image, named after the commit, into the SIG-246 project's registry. Cloud Build runs in sightsinger-app. |
+| `scripts/setup_pdf_import_sandbox.py` | `create IMAGE`: the instance (once), a template from the image, the right for the sandbox service agent to fetch it (the agent exists only after the first template), one sandbox tried and deleted, and the names for `env/prod.env`. Also `test`, `list` and `delete-template`: an old template stays until the API and the job run with the new one. |
+| `scripts/clean_up_pdf_imports_prod.sh` | The clean-up (§8.9), by hand |
+| `scripts/deploy_backend_cpu_prod.sh` (existing) | Also merges `env/prod.private.env`, which is not in git, for the allowlist. It stops when PDF import is on with no allowlist (that opens it to everyone) or with a setting missing. |
 
 - **One shared starter for Cloud Run Job executions.** `sing_all_package._start_package` already starts the Sing All
   package and the Song ZIP. PDF import would be its third caller, so it moves to `src/backend/cloud_run_jobs.py` as
   `start_job_execution(job_name, env)`, and all three call it (rule of three).
 - **`deployment_architecture.md`** gets the new service and the new job.
-- **Pinned dependencies with hashes:** ADK, the Agent Platform SDK and LiteLLM. LiteLLM 1.82.7 and 1.82.8 on PyPI
+- **Pinned dependencies with hashes:** ADK and LiteLLM. LiteLLM 1.82.7 and 1.82.8 on PyPI
   shipped malicious code, so pin a safe version or leave it out until a non-Gemini adapter is needed.
 
 ### 7.3 IAM and secrets
@@ -377,14 +395,12 @@ See §10 and §8.8.
 | `roles/run.invoker` on `fermata-reader` | API service account | Call the reader. The job doesn't: it reuses the facts from the reading. |
 | none | `fermata-reader` SA | The reader reads nothing and calls nothing |
 | Permission to run `pdf-import-repair` with overrides (the same role the API has on `sing-all-package`) | API service account | Start an execution per Convert |
-| `roles/datastore.user`, Storage object admin on the app bucket, Secret Manager accessor on the three secrets below | `pdf-import-job` SA | Read and write the import record, files, credits and the Song |
-| `roles/aiplatform.user` **in project gen-lang-client-0416786104** | `pdf-import-job` SA | Create, run and delete sandboxes |
+| `roles/datastore.user`; Storage object admin on the app bucket; Secret Manager accessor on the one secret below | `pdf-import-job` SA | Read and write the import record and its files, and call Gemini. The API does the credits, the Song and the chat message |
+| `roles/aiplatform.user` and `roles/serviceusage.serviceUsageConsumer` **in project gen-lang-client-0416786104** | `pdf-import-job` SA | Create, run and delete sandboxes, with the calls counted for that project |
 | `roles/artifactregistry.reader` on the sandbox image repo | the sandbox service agent of that project | Pull the image (grant after the first template exists) |
 
-Secrets, all in Secret Manager (sightsinger-app):
-- `pdf-import-agent-gemini-key`: the AI Studio key of the SIG-246 project, set as `PDF_IMPORT_AGENT_KEY_SECRET`;
-- the chat model's existing Gemini key;
-- the existing Brevo key.
+One secret, in Secret Manager (sightsinger-app): `pdf-import-agent-gemini-key`, the AI Studio key of the SIG-246 project.
+The job gets it as `PDF_IMPORT_GEMINI_API_KEY`. The API has no use for it.
 
 Nothing inside the sandbox holds a key: no network, no credentials, and the metadata server is unreachable (all
 checked in phase 0).
@@ -396,9 +412,9 @@ checked in phase 0).
 | `PDF_IMPORT_ENABLED`, `PDF_IMPORT_ALLOWLIST` | ✓ | | off in prod; test accounts only |
 | `FERMATA_READER_URL`, `FERMATA_READER_AUTH` (`id_token` or `none`), `FERMATA_READER_TIMEOUT_SECONDS` | ✓ | | the service URL, `id_token`, 30 |
 | `PDF_MAX_BYTES`, `PDF_MAX_PAGES` | ✓ | | 20 MB, 40 |
-| `PDF_IMPORT_JOB` (full job resource name), `PDF_IMPORT_JOB_TRANSPORT` (`cloud_run_job` or `inline`) | ✓ | | like `SING_ALL_PACKAGE_*` |
-| `PDF_IMPORT_SANDBOX` (`agent_platform` or `fake`), `PDF_IMPORT_SANDBOX_PROJECT`, `_LOCATION`, `_INSTANCE`, `_TEMPLATE` | | ✓ | the SIG-246 project, us-central1 |
-| `PDF_IMPORT_AGENT_MODEL`, `PDF_IMPORT_AGENT_REASONING`, `PDF_IMPORT_AGENT_KEY_SECRET` | | ✓ | `gemini:gemini-4-neon`, `high` |
+| `PDF_IMPORT_JOB` (full job resource name), `PDF_IMPORT_JOB_TRANSPORT` (`cloud_run`; local dev: `docker` or `inline`) | ✓ | | like `SING_ALL_PACKAGE_*` |
+| `PDF_IMPORT_SANDBOX` (`local` or `google`), `PDF_IMPORT_SANDBOX_INSTANCE`, `_TEMPLATE` (full names, with project and region) | ✓ (for its records) | ✓ | `google`; the SIG-246 project, us-central1 |
+| `PDF_IMPORT_AGENT_MODEL`, `PDF_IMPORT_AGENT_REASONING`, `PDF_IMPORT_GEMINI_API_KEY` (from the secret) | | ✓ | `gemini:gemini-4-neon`, `high` |
 | `PDF_IMPORT_WRAPUP_RESERVE_USD` | | ✓ | 0.50 |
 | `PDF_IMPORT_RESUME_MAX_BYTES`, `PDF_IMPORT_RESUME_MAX_TOKENS` (§8.10) | | ✓ | 200 MB, 400k (B0 measures both) |
 | `PDF_IMPORT_MAX_WALL_SECONDS` | | ✓ | 3600 (phase B0 sets it from the measured p95) |
@@ -750,7 +766,7 @@ submit(path, changes, doubts, remaining):
 - **Stuck jobs:** a repairing import whose `heartbeatAt` is more than 10 min old. With an `outcomeAt`, the repair is done
   and only the API was missing: the clean-up finishes it as usual. Without one, it is handled as a crash (§8.8) and the
   credits are released, by the clean-up or by the user's next `GET`.
-- **The clean-up** is `POST /internal/pdf-imports/sweep`, every 10 minutes. It also expires choices and deletes files that are
+- **The clean-up** is `POST /internal/pdf-imports/sweep`, by hand for now, later every 10 minutes. It also expires choices and deletes files that are
   due.
 
 ### 8.10 Rounds: saving and resuming the agent

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs one PDF repair in local dev: the job's container and its sandbox, side by side.
 # The backend starts it (src/backend/pdf_import/local_job.py). In production Cloud Run and Google's sandbox do this.
+# With PDF_IMPORT_SANDBOX=google the job asks Google for its sandbox, and only the job is started here.
 #
 #   job      reaches Gemini, this machine's emulators and backend, and the sandbox
 #   sandbox  reaches nothing: its network has no way out, and it gets no settings
@@ -27,15 +28,23 @@ from_container() { sed -E 's#(127\.0\.0\.1|localhost)#host.docker.internal#' <<<
 LIMITS=(--init --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --pids-limit 256)
 
 echo "===== ${NAME} start $(date -u +%Y-%m-%dT%H:%M:%SZ) ====="
-docker network create --internal "${NAME}" >/dev/null
-docker run --detach --rm --name "${NAME}-sandbox" --network "${NAME}" --network-alias sandbox \
-  "${LIMITS[@]}" --memory 4g --memory-swap 4g --cpus 2 \
-  "${SANDBOX_IMAGE}" timeout --kill-after=10 "${TTL_SECONDS}" python /opt/runner/runner.py >/dev/null
+if [[ "${PDF_IMPORT_SANDBOX:-local}" == "google" ]]; then
+  box=(
+    --env PDF_IMPORT_SANDBOX --env PDF_IMPORT_SANDBOX_INSTANCE --env PDF_IMPORT_SANDBOX_TEMPLATE
+    --env "GOOGLE_API_STUB_URL=$(from_container "${GOOGLE_API_STUB_URL}")"
+  )
+else
+  box=(--env "PDF_IMPORT_SANDBOX_URL=http://sandbox:8080")
+  docker network create --internal "${NAME}" >/dev/null
+  docker run --detach --rm --name "${NAME}-sandbox" --network "${NAME}" --network-alias sandbox \
+    "${LIMITS[@]}" --memory 4g --memory-swap 4g --cpus 2 \
+    "${SANDBOX_IMAGE}" timeout --kill-after=10 "${TTL_SECONDS}" python /opt/runner/runner.py >/dev/null
+fi
 
 # Only what the job needs. Secrets go by name, so they are not on the command line.
 settings=(
   --env "PDF_IMPORT_ID=${IMPORT_ID}"
-  --env "PDF_IMPORT_SANDBOX_URL=http://sandbox:8080"
+  "${box[@]}"
   --env "PDF_IMPORT_API_URL=$(from_container "${PDF_IMPORT_API_URL}")"
   --env "FIRESTORE_EMULATOR_HOST=$(from_container "${FIRESTORE_EMULATOR_HOST}")"
   --env "STORAGE_EMULATOR_HOST=$(from_container "${STORAGE_EMULATOR_HOST}")"
@@ -53,7 +62,7 @@ fi
 
 docker create --name "${NAME}-job" --network bridge --add-host host.docker.internal:host-gateway \
   "${LIMITS[@]}" --memory 2g --memory-swap 2g --cpus 1 "${settings[@]}" "${JOB_IMAGE}" >/dev/null
-docker network connect "${NAME}" "${NAME}-job"
+if [[ "${PDF_IMPORT_SANDBOX:-local}" != "google" ]]; then docker network connect "${NAME}" "${NAME}-job"; fi
 status=0
 docker start --attach "${NAME}-job" || status=$?
 echo "===== ${NAME} end, exit code ${status} ====="

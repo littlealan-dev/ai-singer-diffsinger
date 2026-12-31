@@ -21,7 +21,7 @@ from src.backend import credits
 from src.mcp.logging_utils import clear_log_context
 from src.musicxml.full_score import full_score_from_musicxml
 
-from . import agent, local_job, repair, sandbox
+from . import agent, cloud_job, local_job, repair, sandbox
 from .bars import trim_to_bars
 from .finish import end_round, finish
 from .logs import follow, log_error, original
@@ -399,14 +399,17 @@ async def start(store, record, body, commit, explain, producer=""):
     try:
         mode = os.getenv("PDF_IMPORT_REPAIR_MODE", "fake")
         transport = os.getenv("PDF_IMPORT_JOB_TRANSPORT", "inline")
-        if transport not in ("docker", "inline"):
-            raise ValueError("PDF_IMPORT_JOB_TRANSPORT must be docker or inline: no other one is built yet")
+        if transport not in ("cloud_run", "docker", "inline"):
+            raise ValueError("PDF_IMPORT_JOB_TRANSPORT must be cloud_run, docker or inline")
         if mode == "fake":
             work = run_fake(store, running, commit)
         elif mode != "agent":
             raise ValueError("PDF_IMPORT_REPAIR_MODE must be fake or agent")
         elif transport == "docker":
             await asyncio.to_thread(local_job.start, running, store.bucket)
+            return running
+        elif transport == "cloud_run":
+            await asyncio.to_thread(cloud_job.start, running)
             return running
         else:
             agent.api_key()

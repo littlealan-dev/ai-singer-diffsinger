@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from . import agent, sandbox
+from . import agent, google_api, sandbox
 
 ROOT = Path(__file__).resolve().parents[3]
 SCRIPT = ROOT / "scripts" / "run_pdf_import_job_local.sh"
@@ -23,7 +23,14 @@ def _check(bucket) -> None:
         if not os.getenv(name):
             raise RuntimeError(f"{name} is not set (scripts/start_backend_dev.sh sets it)")
     agent.api_key()
-    for image in (os.getenv("PDF_IMPORT_JOB_IMAGE", IMAGE), sandbox.image()):
+    images = [os.getenv("PDF_IMPORT_JOB_IMAGE", IMAGE)]
+    if sandbox.on_google():
+        sandbox.check_ready()
+        if not google_api.stub():
+            raise RuntimeError("the job's container has no Google login: set GOOGLE_API_STUB_URL (scripts/google_api_stub.py)")
+    else:
+        images.append(sandbox.image())
+    for image in images:
         done = subprocess.run(
             ["docker", "image", "inspect", "--format", "{{.Id}}", image],
             capture_output=True, text=True, timeout=10, check=False,
