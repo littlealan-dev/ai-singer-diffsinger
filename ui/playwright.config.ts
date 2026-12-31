@@ -5,6 +5,7 @@ const uiPort = process.env.E2E_UI_PORT ?? "5173";
 
 export default defineConfig({
   testDir: "./e2e/specs",
+  globalSetup: "./e2e/accounts.ts",
   outputDir: process.env.PLAYWRIGHT_OUTPUT_DIR ?? "../tests/output/ui-regression/artifacts/local",
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),

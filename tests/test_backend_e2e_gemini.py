@@ -3,6 +3,7 @@ from concurrent.futures import Future
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 import uuid
 import json
@@ -365,6 +366,8 @@ def _start_emulators(project_id: str, auth_host: str, firestore_host: str, stora
     ]
     env = os.environ.copy()
     env["FIRESTORE_EMULATOR_LOG"] = str(firestore_log_path)
+    # Stopping it deletes the uploaded files in TMPDIR: never those of the local stack.
+    env["TMPDIR"] = tempfile.mkdtemp(prefix="emulators-")
     process = subprocess.Popen(
         cmd,
         cwd=str(PROJECT_ROOT),
@@ -400,6 +403,12 @@ def _create_emulator_user(auth_host: str) -> str:
     if not token:
         raise AssertionError("Auth emulator did not return idToken.")
     return token
+
+
+def _delete_emulator_user(auth_host: str, token: str) -> None:
+    """The emulator may be the local stack's own, so leave no test account in it."""
+    url = f"http://{auth_host}/identitytoolkit.googleapis.com/v1/accounts:delete?key=fake-api-key"
+    httpx.post(url, json={"idToken": token}, timeout=5.0).raise_for_status()
 
 
 @pytest.fixture
@@ -602,6 +611,7 @@ def emulator_client(monkeypatch):
     with TestClient(app) as test_client:
         test_client.headers.update(_auth_headers(token))
         yield test_client, app
+    _delete_emulator_user(auth_host, token)
     if managed and emulator_process is not None:
         process, log_handle = emulator_process
         process.terminate()
@@ -650,6 +660,7 @@ def emulator_gemini_client(monkeypatch):
     with TestClient(app) as test_client:
         test_client.headers.update(_auth_headers(token))
         yield test_client, app
+    _delete_emulator_user(auth_host, token)
     if managed and emulator_process is not None:
         process, log_handle = emulator_process
         process.terminate()

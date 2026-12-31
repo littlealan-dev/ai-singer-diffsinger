@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
+import { signInForRun } from "../accounts";
 import { ALL_TIPS_SEEN, firebaseIdToken, signInAsE2EUser } from "../auth";
 
 // The Sing All card, on a mocked backend that answers as the API contracts in
@@ -888,10 +889,7 @@ test("signed out, the job link signs in first and then opens the Song", async ({
   }, ALL_TIPS_SEEN);
   await page.goto("/jobs/job-1");
   await expect(page.getByText("Sign in to open this song.")).toBeVisible();
-  await page.evaluate(async () => {
-    const firebase = await import("/src/firebase.ts");
-    await firebase.signInForE2E("e2e-sing-all-job-link-signed-out", "e2e-sing-all-job-link-signed-out@example.test");
-  });
+  await signInForRun(page, "e2e-sing-all-job-link-signed-out");
   await expect(page).toHaveURL(new RegExp(`/app/song/${SONG}$`));
   await expect(page.locator('[data-sing-all-job="job-1"]').getByTestId("sing-all-card")).toBeInViewport();
 });

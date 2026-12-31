@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import { mkdtempSync } from "node:fs";
 import { mkdir, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -155,7 +157,8 @@ try {
 
   start("firebase", ["emulators:start", "--only", "auth,firestore,storage", "--project", projectId], {
     cwd: rootDir,
-    env,
+    // Stopping it deletes the uploaded files in TMPDIR: never those of the local stack.
+    env: { ...env, TMPDIR: mkdtempSync(path.join(tmpdir(), "emulators-")) },
   });
   await waitFor("http://127.0.0.1:9099", "Firebase Auth Emulator");
 

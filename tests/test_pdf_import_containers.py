@@ -1,7 +1,7 @@
 """Whole conversions through the real containers: the repair job's image, its sandbox, and the API between them.
 
 Gemini is a server in this file that plays a list of steps, so no AI is called and nothing is spent. Set SIG246_DOCKER=1
-with Docker running, the images built, and loopback addresses for the emulators (FIRESTORE_EMULATOR_HOST,
+with Docker running, the images built, and loopback addresses for scripts/start_test_emulators.sh (FIRESTORE_EMULATOR_HOST,
 STORAGE_EMULATOR_HOST), the PDF reader (FERMATA_READER_URL) and the corpus (SIG246_CORPUS).
 """
 
