@@ -48,6 +48,7 @@ The repair job's image has JSON logs on (`LOG_JSON=1`), so production needs no s
 | `failed` | An error; the credits go back | `reason`, `step` (`start`, `load`, `sandbox`, `ai`, `save`, `lost`), `message`, the same |
 | `stopped` | Stopped | `by`: `user`, or `job` when the import had moved on |
 | `cancelled`, `expired` | Never converted | `by` |
+| `feedback` | A converted score was rated | `rating`, `commentLength`, `credits`, `planCredits`, `packCredits`. Never the text |
 
 - `gemini_usage`, with role `pdf_import`: one line per AI call, so the daily cost section counts them.
 - `finish_retried`: the job's "finish it" call to the API didn't get through. `attempt`, `problem`.
@@ -77,8 +78,9 @@ to Google Analytics or to the chat model.
 They show what people **click and see**, through the app's existing `analytics.ts`:
 
 `pdf_import_` + `dropped`, `pages_shown`, `viewer_opened`, `note_opened`, `convert_clicked` (was `fix_clicked`),
-`topup_opened`, `upgrade_opened`, `cancelled`, `stopped`, `done_seen`, `round_seen`, `downloaded`, and, new,
-`error_shown` with our `code` and the `step`: `upload`, `quote`, `action` (a button) or `convert`.
+`topup_opened`, `upgrade_opened`, `cancelled`, `stopped`, `done_seen`, `round_seen`, `downloaded`, `feedback_shown`,
+`feedback_closed`, `feedback_sent` (the rating, never the text), and, new,
+`error_shown` with our `code` and the `step`: `upload`, `quote`, `action` (a button), `convert` or `feedback`.
 
 ## 4. Usage metrics
 
@@ -132,6 +134,7 @@ out.
 | `result` | object | `scoreId`, `bars`, `parts`, `charged`, `rounds`, `musicxmlPath`, `fullScorePath`, `changes[]`, `doubts[]`, `remaining[]` |
 | `error` | object | `code`, `step`, `message` (the original error, never sent to the browser) |
 | `followUp` | object | The chat message at the end |
+| `feedbackOffer`, `feedbackGiven` | object | The rating form's offer (`credits`, `percent`, `until`), and what was sent (`rating`, `credits`, `at`) |
 | `rateVersion` | text | The price rule used |
 | `canContinue`, `resume` | – | For carrying on in a later round; not built |
 
@@ -158,7 +161,11 @@ out.
 `circledBarsPerCredit`, `rateVersion`), `rateVersion`, `budgetUsd`, `balance` at that moment, `blocked`, `etaSeconds`,
 `createdAt`, `expiresAt` (30 minutes).
 
-### 5.3 Records shared with other features
+### 5.3 `pdfImportFeedback/{importId}`: one per rated conversion
+
+The rating, the user's text and what the claim gave: [feedback spec](sig-246-feedback-spec.md) §6.1. Kept for good.
+
+### 5.4 Records shared with other features
 
 | Record | What it holds for an import |
 |---|---|
@@ -166,6 +173,7 @@ out.
 | `users/{uid}` | `activePdfImportId` while converting; the balance |
 | `credit_reservations/pdf-import-{importId}-{round}` | `status` (`pending`, `settled`, `released`), `estimatedCredits`, `actualCredits`, the split between plan and pack credits, `expiresAt` (3 h), `settledAt` / `releasedAt` |
 | `credit_ledger/{reserve,settle,release}_pdf-import-{importId}-{round}` | `type`, `amount`, `balanceAfter`, plan and pack credits used, `createdAt` |
+| `credit_ledger/feedback_credit_pdf-import-{importId}` | The credits a rating gave back, and to which plan or packs |
 
 ## 6. Data dictionary: Storage
 

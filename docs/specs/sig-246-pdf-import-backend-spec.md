@@ -419,6 +419,7 @@ checked in phase 0).
 | `PDF_IMPORT_RESUME_MAX_BYTES`, `PDF_IMPORT_RESUME_MAX_TOKENS` (§8.10) | | ✓ | 200 MB, 400k (B0 measures both) |
 | `PDF_IMPORT_MAX_WALL_SECONDS` | | ✓ | 3600 (phase B0 sets it from the measured p95) |
 | `PDF_IMPORT_BASE_CREDITS`, `PDF_IMPORT_RESUME_BASE_CREDITS`, `PDF_IMPORT_BARS_PER_CREDIT`, `PDF_IMPORT_CIRCLED_BARS_PER_CREDIT`, `PDF_IMPORT_BUDGET_USD_PER_CREDIT`, `PDF_IMPORT_RATE_VERSION` (§11) | ✓ | | 20, 15, 20, 1, 0.11, `2026-12-29` |
+| `PDF_IMPORT_FEEDBACK_PERCENT`, `PDF_IMPORT_FEEDBACK_ENDS_AT` ([feedback spec](sig-246-feedback-spec.md)) | ✓ | | 25; `2027-01-31T23:59:59Z` |
 | `PDF_IMPORT_REPAIR_MODE` (`agent` or `fake`) | | ✓ | `fake` in dev until B2, so the UI can be built against it |
 
 ### 7.5 Environments

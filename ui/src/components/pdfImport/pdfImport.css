@@ -173,6 +173,48 @@
 .pdf-note-head strong { color: var(--pi-red-ink); font-size: 18px; line-height: 1.25; }
 .pdf-note p { margin: 6px 0 0; }
 
+/* the rating of a converted score */
+.pdf-rating {
+  padding: 12px 10px; border-radius: 16px; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.pdf-rating-value { height: 46px; line-height: 46px; text-align: center; color: var(--text-muted); }
+.pdf-rating-value strong { font-size: 34px; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+/* The knob's centre runs from 13px to 13px before the end, and so do the ticks. */
+.pdf-rating input {
+  --filled: calc(13px + (100% - 26px) * var(--rating) / 100);
+  display: block; width: 100%; height: 34px; margin: 0; appearance: none; background: none; cursor: pointer; touch-action: pan-y;
+}
+.pdf-rating input::-webkit-slider-runnable-track {
+  height: 8px; border-radius: 8px;
+  background: linear-gradient(90deg, #8b5cf6, #b77dff) 0 / var(--filled) 100% no-repeat, rgba(255, 255, 255, 0.12);
+}
+.pdf-rating input::-moz-range-track { height: 8px; border-radius: 8px; background: rgba(255, 255, 255, 0.12); }
+.pdf-rating input::-moz-range-progress { height: 8px; border-radius: 8px; background: linear-gradient(90deg, #8b5cf6, #b77dff); }
+.pdf-rating input::-webkit-slider-thumb {
+  appearance: none; width: 26px; height: 26px; margin-top: -9px; border-radius: 50%; background: #fff;
+  border: 3px solid #b77dff; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+.pdf-rating input::-moz-range-thumb {
+  box-sizing: border-box; width: 26px; height: 26px; border-radius: 50%; background: #fff; border: 3px solid #b77dff;
+}
+.pdf-rating input:focus-visible { outline: 2px solid rgba(183, 125, 255, 0.85); outline-offset: 2px; border-radius: 12px; }
+.pdf-rating.unset input { --filled: 0px; }
+.pdf-rating.unset input::-moz-range-progress { background: none; }
+.pdf-rating.unset input::-webkit-slider-thumb { background: #2a2438; border-color: rgba(255, 255, 255, 0.4); }
+.pdf-rating.unset input::-moz-range-thumb { background: #2a2438; border-color: rgba(255, 255, 255, 0.4); }
+.pdf-rating-ticks { display: flex; justify-content: space-between; margin: 0 13px; }
+.pdf-rating-ticks i { width: 1px; height: 5px; margin: 0 -0.5px; background: rgba(255, 255, 255, 0.28); }
+.pdf-rating-ticks i.ten { height: 10px; background: rgba(255, 255, 255, 0.65); }
+.pdf-rating-numbers { position: relative; height: 20px; margin: 4px 13px 0; font-size: 12px; color: var(--text-muted); }
+.pdf-rating-numbers span { position: absolute; transform: translateX(-50%); }
+.pdf-rating-ends { display: flex; justify-content: space-between; margin: 2px 4px 0; font-size: 13px; font-weight: 600; }
+.pdf-rated { flex-wrap: wrap; gap: 2px 12px; }
+.pdf-rated span { white-space: nowrap; }
+.feedback-text-field em { margin-left: 4px; font-style: normal; font-weight: 400; color: var(--text-muted); }
+.feedback-text-field small { justify-self: end; font-size: 12px; color: var(--text-muted); }
+.feedback-primary-action:disabled { opacity: 0.45; box-shadow: none; cursor: not-allowed; }
+.chat-bubble .pdf-feedback-problem { margin-top: 12px; color: #ffb4a8; font-size: 14px; }
+
 @media (max-width: 640px) {
   .pdf-grid { grid-template-columns: repeat(2, 1fr); gap: 12px; }
   .pdf-viewer { position: fixed; z-index: 320; border-radius: 0; }

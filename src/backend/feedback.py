@@ -29,18 +29,23 @@ class FeedbackError(ValueError):
         self.status_code = status_code
 
 
-def normalize_feedback_comment(value: Any) -> str:
+def normalize_feedback_comment(
+    value: Any, *, limit: int = MAX_FEEDBACK_COMMENT_CHARS, remove_control_chars: bool = False
+) -> str:
     """Validate and normalize user-provided free-form feedback text."""
     if value is None:
         return ""
     if not isinstance(value, str):
         raise FeedbackError("Feedback comment must be text.")
-    normalized = value.replace("\r\n", "\n").replace("\r", "\n").strip()
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    if remove_control_chars:  # text pasted from Word can hold them; half a surrogate pair can't be stored
+        normalized = _UNSAFE_CONTROL_CHARS.sub("", normalized).encode("utf-8", "ignore").decode("utf-8")
+    normalized = normalized.strip()
     if _UNSAFE_CONTROL_CHARS.search(normalized):
         raise FeedbackError("Feedback comment contains unsupported control characters.")
-    if len(normalized) > MAX_FEEDBACK_COMMENT_CHARS:
+    if len(normalized) > limit:
         raise FeedbackError(
-            f"Feedback comment must be {MAX_FEEDBACK_COMMENT_CHARS} characters or less."
+            f"Feedback comment must be {limit} characters or less."
         )
     return normalized
 

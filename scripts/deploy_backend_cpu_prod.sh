@@ -63,6 +63,7 @@ python3 - "${ROOT_DIR}/env/prod.env" "${ROOT_DIR}/env/prod.api-cpu.env" "${ROOT_
   > "${merged_env}" <<'PY'
 import os
 import sys
+from datetime import datetime
 
 values = {}
 for path in sys.argv[1:]:
@@ -101,6 +102,13 @@ if values.get("PDF_IMPORT_ENABLED", "").lower() in ("1", "true", "yes"):
     ]
     if missing:
         raise SystemExit(f"PDF import is on, but these are not set: {', '.join(missing)}")
+percent = values.get("PDF_IMPORT_FEEDBACK_PERCENT", "")
+if percent and not (percent.isdecimal() and int(percent) <= 100):
+    raise SystemExit("PDF_IMPORT_FEEDBACK_PERCENT must be a whole number from 0 to 100")
+try:
+    datetime.fromisoformat((values.get("PDF_IMPORT_FEEDBACK_ENDS_AT") or "2027-01-01").replace("Z", "+00:00"))
+except ValueError:
+    raise SystemExit("PDF_IMPORT_FEEDBACK_ENDS_AT must be a time such as 2027-06-30T23:59:59Z")
 for key, value in values.items():
     print(f"{key}={value}")
 PY

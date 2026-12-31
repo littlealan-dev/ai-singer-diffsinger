@@ -491,7 +491,9 @@ def refresh_topup_pack_state_in_transaction(
     now: datetime,
     *,
     expire_stale: bool,
+    keep_reserved: bool = False,
 ) -> TopupPackState:
+    """`keep_reserved`: a pack past its date that a running job still holds credits of isn't expired yet."""
     snapshots = list(
         db.collection("topup_packs")
         .where(filter=firestore.FieldFilter("userId", "==", uid))
@@ -512,7 +514,7 @@ def refresh_topup_pack_state_in_transaction(
                 {"status": "exhausted", "exhaustedAt": now, "creditsReserved": 0},
             )
             continue
-        if expire_stale and expires_at and expires_at <= now:
+        if expire_stale and expires_at and expires_at <= now and not (keep_reserved and reserved):
             transaction.update(
                 snapshot.reference,
                 {
@@ -760,6 +762,63 @@ def consume_topup_credits_in_transaction(
             )
             )
     return consumed, _sort_active_packs(active_after)
+
+
+def return_topup_credits_in_transaction(
+    transaction: Any,
+    db: Any,
+    uid: str,
+    spent_allocations: list[dict[str, Any]],
+    amount: int,
+    now: datetime,
+    *,
+    max_active_packs: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Put up to `amount` credits back into the packs they were spent from, last spent first.
+
+    A pack past its date takes none. A used-up pack opens again only while that leaves the user at most
+    `max_active_packs`, checkouts in progress included: a purchase already paid for must still find its place.
+    Packs past their date expire here, and count neither as a pack nor as credits. Only what a running job holds in one
+    is kept for it.
+    Returns what each pack took, and the user's new pack totals. Reads first, then writes.
+    """
+    spent = _allocation_amounts_by_pack(spent_allocations)
+    refs = {pack_id: db.collection("topup_packs").document(pack_id) for pack_id in spent}
+    packs = {pack_id: ref.get(transaction=transaction).to_dict() or {} for pack_id, ref in refs.items()}
+    pending_slots, _ = _pending_hold_slots(transaction, db, uid, now)
+    state = refresh_topup_pack_state_in_transaction(transaction, db, uid, now, expire_stale=True, keep_reserved=True)
+    active = {pack.pack_id: pack for pack in state.active_packs if not (pack.expires_at and pack.expires_at <= now)}
+    held = sum(pack.credits_reserved for pack in state.active_packs if pack.pack_id not in active)
+    free_slots = max_active_packs - len(active) - pending_slots
+    returned: list[dict[str, Any]] = []
+    left = max(0, int(amount))
+    for pack_id in reversed(spent):  # the job recorded its packs in the order it spent them
+        data, pack = packs[pack_id], active.get(pack_id)
+        credits = min(left, spent[pack_id])
+        expires_at = _to_utc_datetime(data.get("expiresAt"))
+        if not credits or data.get("userId") != uid or (expires_at and expires_at <= now):
+            continue
+        if pack is None:
+            if data.get("status") not in ("active", "exhausted") or free_slots <= 0:
+                continue
+            free_slots -= 1
+            pack = TopupPack(refs[pack_id], pack_id, 0, 0, expires_at, _string_or_none(data.get("stripeCheckoutSessionId")))
+        pack.credits_remaining += credits
+        active[pack_id] = pack
+        left -= credits
+        returned.append({"packId": pack_id, "credits": credits})
+        transaction.update(
+            pack.ref,
+            {
+                "creditsRemaining": pack.credits_remaining,
+                "status": "active",
+                "exhaustedAt": firestore.DELETE_FIELD,
+            },
+        )
+    totals = topup_aggregate_fields(list(active.values()))
+    totals["topupCredits.totalRemaining"] += held
+    totals["topupCredits.totalReserved"] += held
+    return returned, totals
 
 
 def remove_expired_packs(uid: str) -> None:

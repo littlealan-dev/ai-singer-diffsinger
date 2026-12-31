@@ -210,6 +210,7 @@ def test_public_import_contract_hides_server_fields():
         "result",
         "error",
         "followUp",
+        "feedback",
     }
     assert set(PdfImport.model_json_schema()["properties"]) == expected
     choosing = PdfImport.model_validate(doc).model_dump(mode="json")
@@ -247,6 +248,7 @@ def test_public_import_contract_hides_server_fields():
     assert done["repair"] == repair and done["result"] == result
     assert done["chosenBars"] == [[1, 2]] and done["followUp"] is None
     assert "private" not in str(done)
+    assert choosing["feedback"] is None and done["feedback"] is None
 
 
 def test_stage_pdf_limits_bytes_and_checks_the_header(tmp_path):

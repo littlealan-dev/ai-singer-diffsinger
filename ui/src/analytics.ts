@@ -247,7 +247,7 @@ export function pdfImportConvertClicked(fix: {
 }
 
 /** An error the user was shown: `code` is ours, never the original message. */
-export function pdfImportErrorShown(step: "upload" | "quote" | "action" | "convert", code: string | null | undefined) {
+export function pdfImportErrorShown(step: "upload" | "quote" | "action" | "convert" | "feedback", code: string | null | undefined) {
   logAnalyticsEvent("pdf_import_error_shown", { step, code: code || "unknown" });
 }
 
@@ -275,6 +275,19 @@ export function pdfImportRoundSeen(round: { round: number; fixed: boolean; charg
   logAnalyticsEvent("pdf_import_round_seen", {
     round: round.round, fixed: round.fixed, charged: round.charged, items_left: round.itemsLeft,
   });
+}
+
+/** The rating form of a converted score. What the user wrote is never sent. */
+export function pdfImportFeedbackShown(credits: number) {
+  logAnalyticsEvent("pdf_import_feedback_shown", { credits });
+}
+
+export function pdfImportFeedbackClosed(rated: boolean) {
+  logAnalyticsEvent("pdf_import_feedback_closed", { rated });
+}
+
+export function pdfImportFeedbackSent(rating: number, hasComment: boolean, credits: number) {
+  logAnalyticsEvent("pdf_import_feedback_sent", { rating, has_comment: hasComment, credits });
 }
 
 export function pdfImportDownloaded(round: number) {

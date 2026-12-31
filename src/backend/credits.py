@@ -15,6 +15,7 @@ from google.api_core.exceptions import InvalidArgument
 from google.cloud import firestore
 from src.backend.firebase_app import get_firestore_client
 from src.backend.config import Settings
+from src.backend.billing_config import topup_max_active_packs
 from src.backend.billing_migration import FREE_TIER_MONTHLY_ALLOWANCE, ensure_billing_state_for_login
 from src.backend.billing_store import has_active_paid_entitlement
 from src.backend.billing_topup import (
@@ -25,6 +26,7 @@ from src.backend.billing_topup import (
     reserve_topup_credits_in_transaction,
     refresh_topup_pack_state_in_transaction,
     remove_expired_packs,
+    return_topup_credits_in_transaction,
     topup_aggregate_fields,
 )
 from src.backend.message_catalog import backend_message
@@ -660,6 +662,58 @@ def _settle_credit_accounting_in_transaction(
         active_topup_after=active_topup_after,
         overdrafted=new_balance < 0,
     )
+
+
+def give_back_credits_in_transaction(
+    transaction: Any,
+    db: Any,
+    uid: str,
+    job_id: str,
+    amount: int,
+    now: datetime,
+    *,
+    ledger_id: str,
+    ledger_type: str,
+    session_id: str,
+) -> Dict[str, int]:
+    """Give back part of a settled job's credits: to a debt first, then to its packs, last spent first, then to the plan.
+
+    The job must have been charged what it reserved. The caller has done its own reads, and writes after this.
+    """
+    user_ref = db.collection("users").document(uid)
+    user_data = user_ref.get(transaction=transaction).to_dict() or {}
+    res_data = db.collection("credit_reservations").document(job_id).get(transaction=transaction).to_dict() or {}
+    balance = int((user_data.get("credits") or {}).get("balance", 0) or 0)
+    packs, totals = return_topup_credits_in_transaction(
+        transaction,
+        db,
+        uid,
+        _reservation_topup_allocations(res_data),
+        amount - min(amount, max(0, -balance)),
+        now,
+        max_active_packs=topup_max_active_packs(),
+    )
+    pack_credits = sum(pack["credits"] for pack in packs)
+    plan_credits = amount - pack_credits
+    balance += plan_credits
+    transaction.update(user_ref, {"credits.balance": balance, "credits.overdrafted": balance < 0, **totals})
+    transaction.set(
+        db.collection("credit_ledger").document(ledger_id),
+        {
+            "userId": uid,
+            "sessionId": session_id,
+            "type": ledger_type,
+            "jobId": job_id,
+            "amount": amount,
+            "planCredits": plan_credits,
+            "packCredits": pack_credits,
+            "packs": packs,
+            "balanceAfter": balance,
+            "topupRemainingAfter": totals["topupCredits.totalRemaining"],
+            "createdAt": now,
+        },
+    )
+    return {"planCredits": plan_credits, "packCredits": pack_credits}
 
 
 def _reservation_doc(

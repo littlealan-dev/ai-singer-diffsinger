@@ -105,6 +105,7 @@ import {
 import { ScorePlayerEngine, withoutKeysOutside, type ScorePlayerPlaybackControls } from "./player/ScorePlayerEngine";
 import { playThroughSilentSwitch, silentSwitchPlayerState } from "./player/silentSwitch";
 import CreditsHeader from "./components/CreditsHeader";
+import PdfFeedback from "./components/pdfImport/PdfFeedback";
 import PdfImportCard from "./components/pdfImport/PdfImportCard";
 import PdfImportPanel from "./components/pdfImport/PdfImportPanel";
 import { errorCode } from "./components/pdfImport/copy";
@@ -3903,11 +3904,23 @@ export default function MainApp() {
       const crashed = record?.status === "choosing" && record.error && record.round === message.pdfImportRound;
       if (crashed || !cards.has(round)) cards.set(round, message.id);
     }
-    return { added: new Set(first.values()), cards: new Set(cards.values()) };
+    // The rating form of a converted score comes after the chat model's message about it, or after the card without one.
+    const ratings = new Map<string, string>();
+    for (const id of first.keys()) {
+      const record = pdfImport.records[id];
+      if (!record?.feedback) continue;
+      const after = messages.find((message) => message.id === record.followUp?.id)?.id ?? cards.get(`${id}:${record.round}`);
+      if (after) ratings.set(after, id);
+    }
+    return { added: new Set(first.values()), cards: new Set(cards.values()), ratings };
   }, [messages, pdfImport.records]);
   const scoreFromPdf = Object.values(pdfImport.records).some(
     (record) => record.result && record.result.scoreId === activeScoreIdRef.current,
   );
+  const pdfFeedbackAfter = (messageId: string) => {
+    const id = pdfImportEntries.ratings.get(messageId);
+    return id ? <PdfFeedback key={id} record={pdfImport.records[id]} rate={pdfImport.rate} /> : null;
+  };
   const loadPdfImport = pdfImport.load;
   useEffect(() => {
     messages.forEach((message) => message.pdfImportId && loadPdfImport(message.pdfImportId));
@@ -6315,6 +6328,7 @@ export default function MainApp() {
                         onAddScore={() => scoreFileInputRef.current?.click()}
                       />
                     </div>
+                    {pdfFeedbackAfter(msg.id)}
                   </div>
                 ) : null}
               </Fragment>
@@ -6481,6 +6495,7 @@ export default function MainApp() {
                   />
                 )}
               </div>
+              {pdfFeedbackAfter(msg.id)}
               {feedbackPrompts[msg.id] && (
                 <FeedbackPrototypeBubble
                   minimized={feedbackPrompts[msg.id] === "minimized"}
