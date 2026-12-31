@@ -528,6 +528,8 @@ create_import(session, file, replace):
     if anything runs in the Song, also with replace: 409 song_busy        # same rule as upload; asked again
                                                                           # after the reading, and in the write
     a PDF whose pages are being chosen, and not replace: 409 song_busy
+                                                                          # with replace: it is cancelled only in the
+                                                                          # write that opens the new one (§8.8)
     stream to temp; > PDF_MAX_BYTES → 413 pdf_too_large
     not %PDF → 400 not_pdf
     encrypted, > PDF_MAX_PAGES → record status refused with code pdf_encrypted / pdf_too_many_pages
@@ -738,6 +740,17 @@ submit(path, changes, doubts, remaining):
   - `extra_files` adds `pdf_import_id`.
 - **A new score never stops running work** (Alan, 2026-12-31): the user stops it, or waits for it. PDF, MusicXML and
   demo scores are refused while a take, split, mix, Sing All, conversion or ZIP runs in the Song.
+- **Replacing an open import is one write** (PR review, 2026-12-31). An open import may hold a score so far the user
+  paid for, so it stays until the new score is safe. The same for a PDF and for MusicXML or MXL:
+
+  ```
+  1. read the new file and store it under new names; the old import still works
+  2. one database transaction:
+       if the old import isn't open any more, isn't `choosing`, or is in another round: 409, nothing changes
+       the old import is `cancelled`
+       PDF: the new import is created and is the Song's open one
+       MusicXML, MXL: the new score is the Song's, and no import is open
+  ```
 - **A Sing All and an import never share a Song.** Each one's start checks for the other inside its own reservation
   transaction, a retry too, so the one that loses holds no credits. Chat tools that sing or change the score, and the
   solfège settings, are refused with `pdf_import_open` while an import is open.

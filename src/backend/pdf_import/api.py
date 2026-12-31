@@ -288,11 +288,12 @@ def _read(record, path, limits):
     return assets
 
 
-def _persist(store, record, assets):
+def _persist(store, record, assets, replaces=None):
+    """Store the files, then open the import. The import it `replaces` stays as it is until that one write."""
     try:
         for name, data in assets.items():
             store.put(record, name, data)
-        created = store.create(record)
+        created = store.create(record, replaces)
     except Exception:
         # A transaction can succeed despite a lost reply. Never remove its files.
         if not store.ref(record["id"]).get().exists:
@@ -301,6 +302,8 @@ def _persist(store, record, assets):
     if created["id"] != record["id"]:
         store.delete_files(record)
         return created
+    if replaces and created["status"] != "refused":
+        event(replaces, "cancelled", by="replace")
     f = record["fermata"]
     if created["status"] == "refused":
         event(
@@ -349,17 +352,10 @@ def song_is_converting(settings, uid, session_id):
     return job.refresh(store, record)["status"] == "repairing"  # ends a repair whose server died
 
 
-async def replace_choice(settings, identifier, uid):
-    """Another score takes the place of the PDF whose pages are being chosen. A conversion is never stopped."""
-    store = Store(settings)
-    record = await asyncio.to_thread(_get, store, identifier, uid)
-    if record["status"] == "choosing":
-        try:
-            record = await asyncio.to_thread(store.end_choice, record, "cancelled", "replace")
-        except ImportErrorCode:  # Convert was pressed in another tab just now
-            record = await asyncio.to_thread(store.get, identifier, uid)
-    if record["status"] == "repairing":
-        raise ImportErrorCode(409, "song_busy")
+def choice_to_replace(store, identifier, uid):
+    """The import whose pages are being chosen, for another score to take its place. None if it is over."""
+    record = _get(store, identifier, uid) if identifier else None
+    return record if record and record["status"] == "choosing" else None
 
 
 async def _body(request, code):
@@ -429,11 +425,7 @@ def register(app, authenticate, require_credits, get_session, work_running, comm
 
         await refuse_if_busy()
         replacing = replace.strip().lower() == "true"
-        prior = None
-        if state.active_pdf_import_id:
-            prior = await asyncio.to_thread(_get, store, state.active_pdf_import_id, uid)
-            if prior["status"] != "choosing":
-                prior = None
+        prior = await asyncio.to_thread(choice_to_replace, store, state.active_pdf_import_id, uid)
         with TemporaryDirectory(dir=store.root.parent) as directory:
             path = Path(directory) / "source.pdf"
             size, digest = await asyncio.to_thread(stage_pdf, file.file, path, limits.maxBytes)
@@ -484,11 +476,9 @@ def register(app, authenticate, require_credits, get_session, work_running, comm
         ):
             return PdfImport.model_validate(prior)
         await refuse_if_busy()  # work may have started while the PDF was read
-        if prior and record["status"] != "refused":
-            if not replacing:
-                raise ImportErrorCode(409, "song_busy")
-            await replace_choice(request.app.state.settings, prior["id"], uid)
-        return PdfImport.model_validate(await asyncio.to_thread(_persist, store, record, assets))
+        if prior and record["status"] != "refused" and not replacing:
+            raise ImportErrorCode(409, "song_busy")
+        return PdfImport.model_validate(await asyncio.to_thread(_persist, store, record, assets, prior))
 
     @router.get("/pdf-imports/{identifier}")
     async def get_import(request: Request, identifier: str) -> PdfImport:
