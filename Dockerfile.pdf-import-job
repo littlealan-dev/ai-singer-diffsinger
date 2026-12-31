@@ -43,6 +43,9 @@ RUN python -W ignore -c "import src.backend.pdf_import.repair_job, music21, vero
     from google.adk.agents import LlmAgent; from google.adk.agents.run_config import RunConfig; \
     from google.adk.models import Gemini, LlmResponse; from google.adk.runners import InMemoryRunner"
 
+# JSON logs, so Cloud Logging and the daily cost report can read every field. Local dev turns it off.
+ENV LOG_JSON=1
+
 RUN useradd --create-home --uid 1000 appuser
 USER appuser
 CMD ["python", "-m", "src.backend.pdf_import.repair_job"]

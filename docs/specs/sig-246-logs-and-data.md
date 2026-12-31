@@ -27,6 +27,9 @@ To find a case: the user's ID, then the Song's, then the import's. In Cloud Logg
 our other logs); and `event`, to filter by. The events of §2.2 also carry `importId`, `round`, `copyistRev`, `rateVersion`,
 `sandboxImage` and `execution`.
 
+The repair job's image has JSON logs on (`LOG_JSON=1`), so production needs no setting for it. Local dev turns it off:
+`logs/pdf_import_job.log` is plain text, without the token counts of each AI call.
+
 ### 2.2 Events (`pdf_import_…`)
 
 | Event | When | Fields |

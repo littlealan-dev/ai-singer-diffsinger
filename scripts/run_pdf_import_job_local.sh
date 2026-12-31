@@ -40,6 +40,7 @@ settings=(
   --env "FIRESTORE_EMULATOR_HOST=$(from_container "${FIRESTORE_EMULATOR_HOST}")"
   --env "STORAGE_EMULATOR_HOST=$(from_container "${STORAGE_EMULATOR_HOST}")"
   --env GOOGLE_CLOUD_PROJECT --env STORAGE_BUCKET --env APP_ENV
+  --env LOG_JSON=0  # plain text in logs/pdf_import_job.log; the image's own setting is JSON
   --env PDF_IMPORT_JOB_TOKEN --env PDF_IMPORT_GEMINI_API_KEY
 )
 for name in PDF_IMPORT_AGENT_MODEL PDF_IMPORT_MAX_WALL_SECONDS PDF_IMPORT_RATE_VERSION; do
