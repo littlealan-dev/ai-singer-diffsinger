@@ -72,6 +72,8 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
   const requested = useRef(new Set<string>());
+  // The latest round of each import that its Song's chat has been read with.
+  const roundsRead = useRef<Record<string, number>>({});
 
   const active = activeId ? records[activeId] ?? null : null;
   const open = isOpen(active);
@@ -96,13 +98,20 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     // A repair this tab saw running chimes once when it ends, unless its Song is in sight.
     if (before?.status === "repairing" && record.status !== "repairing"
       && !noticeInBackground() && activeIdRef.current !== record.id) chime();
-    if (activeIdRef.current !== record.id || !before) return;
-    const nextRound = before.status === "repairing" && record.status === "choosing";
-    if (!nextRound && !(isOpen(before) && !isOpen(record))) return;
+    if (activeIdRef.current !== record.id) return;
+    // The Song on screen is out of date once its import has ended or is at a later round than its chat. The first
+    // answer can already say so: the import may have moved on while the Song was loading.
+    const laterRound = record.round > (roundsRead.current[record.id] ?? record.round);
+    roundsRead.current[record.id] = record.round;
+    const nextRound = record.status === "choosing" && (before?.status === "repairing" || laterRound);
+    if (!nextRound && isOpen(record)) return;
     if (record.status === "done" && record.result) pdfImportDoneSeen(record.result.charged);
-    if (record.error && before.status === "repairing") pdfImportErrorShown("convert", record.error.code);
+    if (record.error && before?.status === "repairing") pdfImportErrorShown("convert", record.error.code);
     if (nextRound && record.lastRound && !record.error) pdfImportRoundSeen(record.lastRound);
-    if (!isOpen(record)) setActiveId(null);
+    if (!isOpen(record)) {
+      activeIdRef.current = null; // so another answer about it doesn't reload the Song again
+      setActiveId(null);
+    }
     onSongChangedRef.current(record.sessionId);
   }, []);
 
@@ -135,8 +144,9 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     }
   }, [accept]);
 
-  /** The Song on screen changed: follow its open import, if it has one. */
-  const follow = useCallback((id: string | null) => {
+  /** The Song on screen changed: follow its open import, if it has one. `round` is the latest its chat shows. */
+  const follow = useCallback((id: string | null, round = 1) => {
+    if (id) roundsRead.current[id] = Math.max(round, roundsRead.current[id] ?? 1);
     activeIdRef.current = id;
     setActiveId(id);
     setReading(null);

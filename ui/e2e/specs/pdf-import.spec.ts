@@ -143,6 +143,22 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
         repair: null, lastRound: null, scoreSoFar: null, result: null, error: null, followUp: null, ...more,
       };
     },
+    workspace(): Json {
+      const open = ["choosing", "repairing"].includes(backend.record?.status);
+      return {
+        session_id: SONG,
+        song: { id: SONG, title: "Test Hymn", title_edited: false, created_at: "2026-01-01T00:00:00Z", ...(open ? { activePdfImportId: IMPORT } : {}) },
+        score: {
+          score_id: backend.scored ? (backend.record?.status === "done" ? "score-pdf" : "score-old") : null,
+          current_score: { version: 1 },
+          score_summary: backend.scored ? { duration_seconds: 30, available_verses: ["1"], performance_midi: null,
+            parts: [{ part_id: "P1", part_index: 0, part_name: "Voice", has_lyrics: true }] } : null,
+          solfege_settings: { system: "movable_do", mode: "major", revision: 1 },
+        },
+        messages: backend.history, jobs: [],
+        player: { score_id: null, revision: 0, repeats: false, vocals: [], instruments: [], bus: { muted: false, solo: false, level_db: 0 } },
+      };
+    },
     /** The job ends the round: finished, out of budget, or crashed. */
     finish() {
       backend.record = { ...backend.record, status: "done", result: { scoreId: "score-pdf", bars: BARS, parts: ["Voice", "Piano"], rounds: backend.record!.round, charged: backend.record!.repair.credits } };
@@ -241,22 +257,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
       }
       return backend.record ? json(backend.record) : json({ code: "import_not_found" }, 404);
     }
-    if (at === `/songs/${SONG}/workspace`) {
-      const open = ["choosing", "repairing"].includes(backend.record?.status);
-      return json({
-        session_id: SONG,
-        song: { id: SONG, title: "Test Hymn", title_edited: false, created_at: "2026-01-01T00:00:00Z", ...(open ? { activePdfImportId: IMPORT } : {}) },
-        score: {
-          score_id: backend.scored ? (backend.record?.status === "done" ? "score-pdf" : "score-old") : null,
-          current_score: { version: 1 },
-          score_summary: backend.scored ? { duration_seconds: 30, available_verses: ["1"], performance_midi: null,
-            parts: [{ part_id: "P1", part_index: 0, part_name: "Voice", has_lyrics: true }] } : null,
-          solfege_settings: { system: "movable_do", mode: "major", revision: 1 },
-        },
-        messages: backend.history, jobs: [],
-        player: { score_id: null, revision: 0, repeats: false, vocals: [], instruments: [], bus: { muted: false, solo: false, level_db: 0 } },
-      });
-    }
+    if (at === `/songs/${SONG}/workspace`) return json(backend.workspace());
     if (at.endsWith("/chat")) return json({ type: "chat_text", message: "Hello!" });
     if (at.endsWith("/score")) return xml(scoreXml(4));
     if (at.endsWith("/synthesis-estimate")) return route.fulfill({ status: 503, json: {} });
@@ -660,6 +661,59 @@ test("no form when the server offers none", async ({ page }) => {
   await converted(page, "rate-none", null);
   await expect(chat(page)).toContainText("Converted · 57 cr");
   await expect(page.getByTestId("pdf-feedback")).toHaveCount(0);
+});
+
+for (const known of [false, true]) {
+  test(`a repair that ends while its Song is loading shows the score, ${known ? "seen ending from another Song" : "on a fresh page"}`, async ({ page }) => {
+    const backend = await start(page, `ends-loading-${known}`);
+    await addPdf(page);
+    await convertIt(page).click();
+    await expect(card(page)).toContainText("Converting your PDF");
+    if (known) {
+      backend.newSession = "song-other";
+      await page.getByTestId("new-song").click();
+      await expect(page.getByTestId("pdf-pill")).toHaveText("PDF to score · In progress");
+    }
+    // The Song is read while the repair still runs, and answers after it has ended.
+    let ended = false;
+    await page.route(`**/songs/${SONG}/workspace`, async (route) => {
+      if (ended) return route.fallback();
+      ended = true;
+      const running = JSON.parse(JSON.stringify(backend.workspace()));
+      const seen = known ? page.waitForResponse((r) => new URL(r.url()).pathname === `/pdf-imports/${IMPORT}`) : null;
+      backend.finish();
+      await seen;
+      return route.fulfill({ json: running });
+    });
+    if (known) await page.getByTestId("pdf-pill").click();
+    else await page.reload();
+    await expect(page.getByTestId("score-preview")).toContainText("Converted from PDF");
+    await expect(chat(page).getByText("Your score is ready.")).toHaveCount(1);
+    await expect(page.getByTestId("sing-all-button")).toBeEnabled();
+  });
+}
+
+test("a round that ends while its Song is loading shows what happened", async ({ page }) => {
+  const backend = await start(page, "round-ends-loading");
+  await addPdf(page);
+  await convertIt(page).click();
+  await expect(card(page)).toContainText("Converting your PDF");
+  let reads = 0;
+  await page.route(`**/songs/${SONG}/workspace`, async (route) => {
+    reads += 1;
+    if (reads > 1) return route.fallback();
+    const running = JSON.parse(JSON.stringify(backend.workspace()));
+    backend.record = backend.choosing({ round: 2, chosenBars: backend.record!.chosenBars, repair: backend.record!.repair,
+      canContinue: false, lastRound: { round: 1, fixed: false, reason: "budget", charged: 0, chargedSoFar: 0, itemsLeft: 3 } });
+    backend.says("I ran out of budget before I could fix anything.");
+    backend.entry("round_ended", 2);
+    return route.fulfill({ json: running });
+  });
+  await page.reload();
+  await expect(chat(page).getByText("I ran out of budget before I could fix anything.")).toHaveCount(1);
+  await expect(card(page)).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(reads).toBe(2); // read again once, not over and over
 });
 
 test("while it works, the agent's notes are in the card and its last checked score is in the panel", async ({ page }) => {
