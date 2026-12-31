@@ -676,29 +676,27 @@ def give_back_credits_in_transaction(
     ledger_type: str,
     session_id: str,
 ) -> Dict[str, int]:
-    """Give back part of a settled job's credits, last spent first: to its packs, then to the plan balance.
+    """Give back part of a settled job's credits: to a debt first, then to its packs, last spent first, then to the plan.
 
     The job must have been charged what it reserved. The caller has done its own reads, and writes after this.
     """
     user_ref = db.collection("users").document(uid)
     user_data = user_ref.get(transaction=transaction).to_dict() or {}
     res_data = db.collection("credit_reservations").document(job_id).get(transaction=transaction).to_dict() or {}
-    packs, active_packs = return_topup_credits_in_transaction(
+    balance = int((user_data.get("credits") or {}).get("balance", 0) or 0)
+    packs, totals = return_topup_credits_in_transaction(
         transaction,
         db,
         uid,
         _reservation_topup_allocations(res_data),
-        amount,
+        amount - min(amount, max(0, -balance)),
         now,
         max_active_packs=topup_max_active_packs(),
     )
     pack_credits = sum(pack["credits"] for pack in packs)
     plan_credits = amount - pack_credits
-    balance = int((user_data.get("credits") or {}).get("balance", 0) or 0) + plan_credits
-    aggregates = topup_aggregate_fields(active_packs)
-    transaction.update(
-        user_ref, {"credits.balance": balance, "credits.overdrafted": balance < 0, **aggregates}
-    )
+    balance += plan_credits
+    transaction.update(user_ref, {"credits.balance": balance, "credits.overdrafted": balance < 0, **totals})
     transaction.set(
         db.collection("credit_ledger").document(ledger_id),
         {
@@ -711,7 +709,7 @@ def give_back_credits_in_transaction(
             "packCredits": pack_credits,
             "packs": packs,
             "balanceAfter": balance,
-            "topupRemainingAfter": aggregates["topupCredits.totalRemaining"],
+            "topupRemainingAfter": totals["topupCredits.totalRemaining"],
             "createdAt": now,
         },
     )

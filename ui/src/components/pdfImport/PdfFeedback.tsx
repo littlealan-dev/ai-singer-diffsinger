@@ -40,7 +40,7 @@ export default function PdfFeedback({ record, rate }: { record: PdfImport; rate:
   const [comment, setComment] = useState("");
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const [ended, setEnded] = useState(() => until !== null && Date.now() >= Date.parse(until));
+  const [ended, setEnded] = useState(false); // by the server's clock, not this device's
   const titleId = useId();
   const credits = ended ? 0 : offered;
   const showing = Boolean(record.feedback) && given === null && !closed;
@@ -82,18 +82,19 @@ export default function PdfFeedback({ record, rate }: { record: PdfImport; rate:
   const send = async () => {
     if (rating === null || sending) return;
     setProblem(null);
-    if (credits > 0 && until && Date.now() >= Date.parse(until)) {
-      setEnded(true); // the button promised credits: say so before anything is sent
-      setProblem("The time to claim credits is over. You can still send your rating.");
-      return;
-    }
     setSending(true);
     try {
-      const sent = await rate(record.id, rating, comment);
+      const sent = await rate(record.id, rating, comment, credits > 0);
       pdfImportFeedbackSent(rating, comment.trim() !== "", sent.feedback?.credits ?? 0);
     } catch (error) {
-      pdfImportErrorShown("feedback", errorCode(error));
-      setProblem("Couldn't send your feedback. Please try again.");
+      const code = errorCode(error);
+      pdfImportErrorShown("feedback", code);
+      if (code === "feedback_offer_expired") setEnded(true); // nothing was saved: the button promised credits
+      setProblem(
+        code === "feedback_offer_expired"
+          ? "The time to claim credits is over. You can still send your rating."
+          : "Couldn't send your feedback. Please try again.",
+      );
     } finally {
       setSending(false);
     }

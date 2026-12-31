@@ -230,7 +230,7 @@ async function mockBackend(page: Page, { existingScore = false, balance = 120 } 
     if (at === `/pdf-imports/${IMPORT}/feedback`) {
       const body = request.postDataJSON();
       backend.ratings.push(body);
-      if (backend.ratingAnswer) return json({ code: "feedback_unavailable" }, backend.ratingAnswer);
+      if (backend.ratingAnswer) return json({ code: backend.ratingAnswer === 409 ? "feedback_offer_expired" : "feedback_unavailable" }, backend.ratingAnswer);
       backend.record = { ...backend.record, feedback: { ...backend.record!.feedback, until: null, rating: body.rating } };
       return json(backend.record);
     }
@@ -617,7 +617,7 @@ test("a converted score can be rated: the form after the message, the claim, and
   await expect(chat(page)).toContainText("Thanks! 15 cr added");
   await expect(chat(page)).toContainText("You rated 0 / 100");
   expect(backend.ratings).toHaveLength(2);
-  expect(backend.ratings[1]).toEqual({ rating: 0, comment: text, appVersion: expect.any(String) });
+  expect(backend.ratings[1]).toEqual({ rating: 0, comment: text, claim: true, appVersion: expect.any(String) });
   await page.reload();
   await expect(chat(page)).toContainText("You rated 0 / 100");
   expect(await page.evaluate(() => (window as unknown as Json).hacked)).toBeUndefined();
@@ -636,19 +636,24 @@ test("a click on the middle rates 50, and the text stops at 1,000 characters", a
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-test("no credits to claim: a plain Submit; the claim that ends while the form is open says so first", async ({ page }) => {
-  const backend = await converted(page, "rate-ends", { credits: 15, until: new Date(Date.now() + 25_000).toISOString(), rating: null });
+test("a claim that reaches the server too late says so, and is sent without credits only after a second Submit", async ({ page }) => {
+  const backend = await converted(page, "rate-ends", { credits: 15, until: later(1), rating: null });
   const form = page.getByTestId("pdf-feedback");
   await form.getByRole("slider").fill("70");
+  await form.getByRole("textbox").fill("Two slurs missing");
   await expect(form.getByRole("button", { name: "Submit to claim 15 cr" })).toBeEnabled();
-  await page.waitForTimeout(Math.max(0, Date.parse(backend.record!.feedback.until) - Date.now() + 100));
+  backend.ratingAnswer = 409; // the claim reaches the server after the deadline, whatever this device's clock says
   await form.getByRole("button", { name: "Submit to claim 15 cr" }).click();
   await expect(form.getByRole("alert")).toHaveText("The time to claim credits is over. You can still send your rating.");
-  expect(backend.ratings).toHaveLength(0);
+  await expect(form.getByRole("slider")).toHaveValue("70");
+  await expect(form.getByRole("textbox")).toHaveValue("Two slurs missing");
+  backend.ratingAnswer = 0;
   backend.record = { ...backend.record, feedback: { credits: 0, until: null, rating: null } };
   await form.getByRole("button", { name: "Submit", exact: true }).click();
   await expect(chat(page)).toContainText("Thanks for your feedback");
-  expect(backend.ratings).toHaveLength(1);
+  expect(backend.ratings.map(({ rating, comment, claim }) => [rating, comment, claim])).toEqual([
+    [70, "Two slurs missing", true], [70, "Two slurs missing", false],
+  ]);
 });
 
 test("no form when the server offers none", async ({ page }) => {

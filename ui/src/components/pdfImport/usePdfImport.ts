@@ -114,8 +114,8 @@ export function usePdfImport({ signedIn, billingKey, onSongChanged }: Options) {
     fetchPdfImport(id).then(accept, () => undefined).finally(() => requested.current.delete(id));
   }, [accept]);
 
-  const rate = useCallback(async (id: string, rating: number, comment: string) => {
-    const record = await sendPdfImportFeedback(id, rating, comment);
+  const rate = useCallback(async (id: string, rating: number, comment: string, claim: boolean) => {
+    const record = await sendPdfImportFeedback(id, rating, comment, claim);
     accept(record);
     return record;
   }, [accept]);

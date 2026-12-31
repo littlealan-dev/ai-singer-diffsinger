@@ -41,6 +41,7 @@ At 25%:
 | Ran out of budget or time, partly converted | No form: the user has no finished score in the Song |
 | Converted before this feature was live | No form: there is no offer |
 | Sent twice, or from two tabs | The first one counts. The second answer shows the first rating, and adds no credits |
+| Claimed in time, but the claim reaches the server after the deadline | Nothing is saved. The form keeps what was typed, says so, and the user may send it without credits |
 | After the deadline | No credits any more. The form stays, with a plain **Submit**, and the rating is kept |
 | Converted after `PDF_IMPORT_FEEDBACK_ENDS_AT` | The form, with a plain **Submit** |
 | The Song has a newer score by then | The form still works: it is about that conversion |
@@ -51,11 +52,15 @@ a setting we may have changed since.
 
 ### 2.1 Where the credits go
 
-A conversion uses plan credits first, then Credit Packs. The claim goes back the other way, **last spent first**:
+A conversion uses plan credits first, then Credit Packs. The claim first pays a negative balance, because a user with a
+debt can't start anything. The rest goes back the other way, **last spent first**:
 
 ```
-to packs = the smaller of (claim, what the packs paid), into the same packs, which keep their expiry date
+to debt  = the smaller of (claim, how far the plan balance is below 0)
+to packs = the smaller of (what is left, what the packs paid), into the same packs, which keep their expiry date
 to plan  = the rest
+
+The packs are filled in the reverse of the order the conversion recorded, also when they expire on the same day.
 
 A pack can't take its credits back when
   - it has expired, or
@@ -76,8 +81,9 @@ A pack can't take its credits back when
 - **Why the limit of 5?** A user may be paying for a fifth pack at that moment. The purchase counts the open packs again
   when the payment arrives, and refuses a sixth. Opening an old pack in between would take the money and give no pack.
   So checkouts in progress count as packs here too.
+- **Expired packs** count neither as a pack nor as credits, also when nothing has marked them as expired yet: the claim
+  marks them. If a running job still holds credits in one, that pack stays as it is until the job ends.
 - Plan credits claimed after a monthly reset are added to the new balance, and end at the next reset like the others.
-- A negative balance is reduced first, by the same sum.
 
 ## 3. The screen
 
@@ -88,7 +94,7 @@ A pack can't take its credits back when
 | Rated | The number, large, "/ 100"; Submit on |
 | Sending | Submit off, so a double click sends once |
 | Not sent (network, server) | "Couldn't send your feedback. Please try again." The rating and the text stay |
-| The deadline passes while the form is open | Submit sends nothing the first time: "The time to claim credits is over. You can still send your rating." The button becomes **Submit** |
+| The claim reaches the server after the deadline | Nothing is saved: "The time to claim credits is over. You can still send your rating." The rating and text stay, and the button becomes **Submit**. The server's clock decides, not the device's |
 | Sent | One line: "✓ Thanks! 7 cr added · You rated 92 / 100". Without credits: "✓ Thanks for your feedback" |
 | Closed with ✕ or Close | One line with a button: "Rate to claim 7 cr". It opens the form again, with what was typed |
 
@@ -165,10 +171,11 @@ a wrong setting never stops a finished conversion.
 ### `POST /pdf-imports/{importId}/feedback`
 
 ```
-{ "rating": 92, "comment": "Two slurs in the Tenor are missing at bar 31.", "appVersion": "2.3.0" }
+{ "rating": 92, "comment": "Two slurs in the Tenor are missing at bar 31.", "claim": true, "appVersion": "2.3.0" }
 ```
 
-The browser never sends the number of credits. The answer is the import's record, with:
+The browser never sends the number of credits. `claim` says that the button promised some. Any rating that arrives in
+time gets them. The answer is the import's record, with:
 
 ```
 "feedback": { "credits": 7, "until": "2027-01-30T…", "rating": 92 }
@@ -182,6 +189,7 @@ null once the deadline has passed. The whole field is null when there is no form
 | 200 | Saved; or already sent before, with the first rating |
 | 400 `feedback_invalid` | The rating isn't a whole number from 0 to 100, or the text is too long or not text |
 | 401 / 404 | Not signed in / not this user's import |
+| 409 `feedback_offer_expired` | `claim` is true, but there are no credits to claim any more. Nothing is saved |
 | 409 `feedback_closed` | Not converted, or converted without a form |
 | 503 `feedback_unavailable` | The database didn't answer. Trying again is safe |
 
@@ -191,7 +199,7 @@ null once the deadline has passed. The whole field is null when there is no form
 read   feedback, import, its quote, user, credit reservation, the packs, checkouts in progress
 if feedback exists       → return it, write nothing
 if no offer              → 409
-after the deadline       → save the rating, 0 credits
+after the deadline       → `claim`: 409, save nothing. Else: save the rating, 0 credits
 split the offer between packs and plan (§2.1)
 write  feedback, import, user balance, packs, credit history       # all of them, or none
 ```

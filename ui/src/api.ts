@@ -1910,12 +1910,15 @@ export function stopPdfImport(importId: string): Promise<PdfImport> {
   return request(`${pdfImportPath(importId)}/stop`, { method: "POST" });
 }
 
-/** Rate a converted score. The server decides the credits; sent twice, the first one counts. */
-export function sendPdfImportFeedback(importId: string, rating: number, comment: string): Promise<PdfImport> {
+/**
+ * Rate a converted score. The server decides the credits; sent twice, the first one counts. `claim`: the button promised
+ * credits, so once the offer is over the server answers `feedback_offer_expired` and saves nothing.
+ */
+export function sendPdfImportFeedback(importId: string, rating: number, comment: string, claim: boolean): Promise<PdfImport> {
   return request(`${pdfImportPath(importId)}/feedback`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rating, comment, appVersion: APP_VERSION }),
+    body: JSON.stringify({ rating, comment, claim, appVersion: APP_VERSION }),
   });
 }
 

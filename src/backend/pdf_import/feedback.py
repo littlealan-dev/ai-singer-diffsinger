@@ -64,20 +64,33 @@ def view(record):
 
 
 def checked(body):
-    """The rating and the text from the browser. The text is only ever stored: never run, shown or given to a model."""
-    rating, comment = body.get("rating"), body.get("comment", "")
-    if type(rating) is not int or not 0 <= rating <= 100 or not isinstance(comment, str):
+    """The rating, the text, and whether the button promised credits.
+
+    The text is only ever stored: never run, shown or given to a model.
+    """
+    rating, comment, claim = body.get("rating"), body.get("comment", ""), body.get("claim", False)
+    if type(rating) is not int or not 0 <= rating <= 100 or not isinstance(comment, str) or type(claim) is not bool:
         raise ImportErrorCode(400, "feedback_invalid")
     try:
-        return rating, normalize_feedback_comment(comment, limit=MAX_COMMENT, remove_control_chars=True)
+        return rating, normalize_feedback_comment(comment, limit=MAX_COMMENT, remove_control_chars=True), claim
     except FeedbackError as exc:
         raise ImportErrorCode(400, "feedback_invalid") from exc
 
 
-def submit(store, record, body):
-    """Save the rating and give the credits back in one write, once per conversion."""
-    rating, comment = checked(body)
+def _app_version(body):
+    """Only for our own study: whatever is wrong with it, the rating is saved."""
     version = body.get("appVersion")
+    if not isinstance(version, str):
+        return None
+    return normalize_feedback_comment(version[:40], remove_control_chars=True) or None
+
+
+def submit(store, record, body):
+    """Save the rating and give the credits back in one write, once per conversion.
+
+    A claim that arrives after the deadline saves nothing: the user decides whether to rate without credits.
+    """
+    rating, comment, claim = checked(body)
     quote = store.quote(record["repair"]["quoteId"]) if record.get("repair") else {}
     ref, saved = store.db.collection("pdfImportFeedback").document(record["id"]), store.ref(record["id"])
 
@@ -91,6 +104,8 @@ def submit(store, record, body):
         if current.get("status") != "done" or not offered:
             raise ImportErrorCode(409, "feedback_closed")
         repair, result, amount, at = current["repair"], current["result"], _claimable(offered), now()
+        if claim and not amount:
+            raise ImportErrorCode(409, "feedback_offer_expired")
         # The last reads and the first writes are in here.
         split = credits.give_back_credits_in_transaction(
             tx, store.db, current["uid"], repair["reservationId"], amount, at,
@@ -114,7 +129,7 @@ def submit(store, record, body):
             model=versions.get("model"),
             prompt=versions.get("prompt"),
             copyistRev=(current.get("fermata") or {}).get("copyistRev"),
-            appVersion=version[:40] if isinstance(version, str) else None,
+            appVersion=_app_version(body),
         ))
         given = dict(rating=rating, credits=amount, at=at.isoformat())
         tx.update(saved, dict(feedbackGiven=given))
