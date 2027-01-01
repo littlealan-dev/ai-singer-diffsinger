@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The PDF import's sandbox on Google's Agent Platform, in that feature's own Google project.
+"""The PDF import's sandbox on Google's Agent Platform, in the app's Google project.
 
   create IMAGE       make a template from the image, try one sandbox, and print the two lines for env/prod.env
   test               try one sandbox of the template named in env/prod.env (a few minutes at most, about $0.21 an hour)
@@ -9,6 +9,7 @@
 A template says what a sandbox is made from. Each new image needs a new one. The old one stays until you delete it:
 do that only once the API and the repair job are deployed with the new name.
 
+Once, before the first `create`: gcloud services enable aiplatform.googleapis.com --project=sightsinger-app
 With DRY_RUN=1, `create` and `delete-template` print what they would do. Sign in first, as yourself:
 gcloud auth login, and gcloud auth application-default login.
 """
@@ -28,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.backend.pdf_import import google_api, sandbox  # noqa: E402
 
-PROJECT, REGION, NAME = "gen-lang-client-0416786104", "us-central1", "pdf-import"
+PROJECT, REGION, NAME = "sightsinger-app", "us-central1", "pdf-import"
 API = f"https://{REGION}-aiplatform.googleapis.com/{sandbox.API_VERSION}"
 SIZE = {"cpu": "2", "memory": "4Gi"}
 TRIES = (

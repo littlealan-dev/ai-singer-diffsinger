@@ -67,8 +67,8 @@ Out (separate stories):
 ## 4. Architecture
 
 ```
-        Google Cloud project sightsinger-app (us-east4)                                     │  project gen-lang-client-0416786104
-                                                                                            │  (SIG-246 cost only, us-central1)
+        Google Cloud project sightsinger-app (us-east4)                                     │  Google services
+                                                                                            │
  Browser ──HTTPS──► sightsinger-api  (Cloud Run service, CPU image)                         │
    │                  ├─ /pdf-imports endpoints (C2)                                        │
    │                  ├─ HTTP ─► fermata-reader (C1, Cloud Run service): read ~1 s          │
@@ -78,9 +78,9 @@ Out (separate stories):
    │                pdf-import-repair  (Cloud Run Job, one execution per Convert)  (C3)      │
    │                  ├─ GCS: the whole PDF's facts, from the reading (for C6)              │
    │                  ├─ agent loop: ADK + model adapter (C4) ──────────────────────────────┼──► Gemini API
-   │                  │                                                                     │    (AI Studio key of this project)
+   │                  │                                                                     │    (AI Studio key of gen-lang-client-0416786104)
    │                  ├─ SandboxClient (C5) ────────────────────────────────────────────────┼──► Agent Platform sandbox
-   │                  │                                                                     │    (our image, no egress, no creds)
+   │                  │                                                                     │    (sightsinger-app, us-central1; our image, no egress, no creds)
    │                  ├─ validator P0/P1/P2 (C6), runs here, never in the sandbox           │
    │                  ├─ settle or release credits (C7); commit the score; FullScore (C8)   │
    │                  └─ chat message (chat model, main key) (C8)                           │
@@ -360,11 +360,12 @@ See §10 and §8.8.
 | `sightsinger-api` | Cloud Run service (existing) | sightsinger-app / us-east4 | `sightsinger-cpu-backend` (unchanged) | users | unchanged | existing API service account |
 | `fermata-reader` | **Cloud Run service (new)** | sightsinger-app / us-east4 | `fermata-reader:latest` | the API (read and facts at upload), with ID tokens; `--no-allow-unauthenticated` | 1 vCPU, 2 GiB, concurrency 1, `--timeout=30s`; min 0 / max 10 instances: it starts fast, and min 1 would cost money while idle (`FERMATA_READER_MIN_INSTANCES`). | new SA `fermata-reader@sightsinger-app`, no roles |
 | `pdf-import-repair` | **Cloud Run Job (new)** | sightsinger-app / us-east4 | `sightsinger-pdf-import-job` | the API, via `run.googleapis.com/v2/…:run` with `PDF_IMPORT_ID` in env (the Sing All package pattern) | 1 vCPU, 2 GiB (the check of the longest test score, 332 bars, takes 4 s and 287 MB), `--task-timeout=7200s`, `--max-retries=0`, parallelism 1 | new SA `pdf-import-job@sightsinger-app` |
-| Sandbox instance and template | Agent Platform (new) | gen-lang-client-0416786104 / us-central1 | `pdf-import/sandbox:<commit>` in Artifact Registry there | created per Convert by the job | 2 CPU, 4 GiB, TTL = wall cap + 10 min | none inside; the sandbox service agent pulls the image |
+| Sandbox instance and template | Agent Platform (new) | sightsinger-app / us-central1 | `pdf-import/sandbox:<commit>` in Artifact Registry there | created per Convert by the job | 2 CPU, 4 GiB, TTL = wall cap + 10 min | none inside; the sandbox service agent pulls the image |
 | Gemini for the agent | API | gen-lang-client-0416786104 | – | the job | key spend cap set in AI Studio | AI Studio key in Secret Manager |
 
-- **Why the sandbox lives in the other project:** Alan's 2026-12-15 decision. All SIG-246 model and sandbox cost
-  sits in one project, so its cost per score shows on its own.
+- **Everything on Google Cloud is in `sightsinger-app`** (Alan, 2027-01-01). Only the Gemini key belongs to another
+  project, gen-lang-client-0416786104, so the AI's cost shows on its own. The sandbox's cost is the billing report's
+  Agent Platform line: nothing else in the app uses that service.
 - **Region:** the job stays in us-east4, beside Firestore and the bucket. The sandbox stays in us-central1. Only the
   inputs (PDF ≤ 20 MB) and small outputs cross regions.
 
@@ -376,7 +377,7 @@ See §10 and §8.8.
 | `Dockerfile` (existing CPU backend) | **Unchanged.** The API reaches Fermata over HTTP. It is still built and deployed with `build_cpu_backend_prod.sh` and `deploy_backend_cpu_prod.sh` (never the GPU-era scripts). |
 | `Dockerfile.pdf-import-job` | **Built.** Only the files the job loads, and `requirements-pdf-import-job.txt`. Entry point: `python -m src.backend.pdf_import.repair_job`. `scripts/build_pdf_import_images_local.sh` builds it for local dev. |
 | `scripts/build_pdf_import_job_prod.sh`, `deploy_pdf_import_job_prod.sh` | The job's image; then its account, that account's roles (§7.3), the job, and the API's right to start it. It reads the shared settings from `env/prod.env`. |
-| `scripts/build_pdf_import_sandbox_prod.sh` | The sandbox's image, named after the commit, into the SIG-246 project's registry. Cloud Build runs in sightsinger-app. |
+| `scripts/build_pdf_import_sandbox_prod.sh` | The sandbox's image, named after the commit, into the folder `pdf-import` in Artifact Registry (us-central1). |
 | `scripts/setup_pdf_import_sandbox.py` | `create IMAGE`: the instance (once), a template from the image, the right for the sandbox service agent to fetch it (the agent exists only after the first template), one sandbox tried and deleted, and the names for `env/prod.env`. Also `test`, `list` and `delete-template`: an old template stays until the API and the job run with the new one. |
 | `scripts/clean_up_pdf_imports_prod.sh` | The clean-up (§8.9), by hand |
 | `scripts/deploy_backend_cpu_prod.sh` (existing) | Also merges `env/prod.private.env`, which is not in git, for the allowlist. It stops when PDF import is on with no allowlist (that opens it to everyone) or with a setting missing. |
@@ -396,10 +397,10 @@ See §10 and §8.8.
 | none | `fermata-reader` SA | The reader reads nothing and calls nothing |
 | Permission to run `pdf-import-repair` with overrides (the same role the API has on `sing-all-package`) | API service account | Start an execution per Convert |
 | `roles/datastore.user`; Storage object admin on the app bucket; Secret Manager accessor on the one secret below | `pdf-import-job` SA | Read and write the import record and its files, and call Gemini. The API does the credits, the Song and the chat message |
-| `roles/aiplatform.user` and `roles/serviceusage.serviceUsageConsumer` **in project gen-lang-client-0416786104** | `pdf-import-job` SA | Create, run and delete sandboxes, with the calls counted for that project |
+| `roles/aiplatform.user` and `roles/serviceusage.serviceUsageConsumer` on sightsinger-app | `pdf-import-job` SA | Create, run and delete sandboxes, with the calls counted for the sandbox's project |
 | `roles/artifactregistry.reader` on the sandbox image repo | the sandbox service agent of that project | Pull the image (grant after the first template exists) |
 
-One secret, in Secret Manager (sightsinger-app): `pdf-import-agent-gemini-key`, the AI Studio key of the SIG-246 project.
+One secret, in Secret Manager (sightsinger-app): `pdf-import-agent-gemini-key`, the AI Studio key of gen-lang-client-0416786104.
 The job gets it as `PDF_IMPORT_GEMINI_API_KEY`. The API has no use for it.
 
 Nothing inside the sandbox holds a key: no network, no credentials, and the metadata server is unreachable (all
@@ -413,7 +414,7 @@ checked in phase 0).
 | `FERMATA_READER_URL`, `FERMATA_READER_AUTH` (`id_token` or `none`), `FERMATA_READER_TIMEOUT_SECONDS` | ✓ | | the service URL, `id_token`, 30 |
 | `PDF_MAX_BYTES`, `PDF_MAX_PAGES` | ✓ | | 20 MB, 40 |
 | `PDF_IMPORT_JOB` (full job resource name), `PDF_IMPORT_JOB_TRANSPORT` (`cloud_run`; local dev: `docker` or `inline`) | ✓ | | like `SING_ALL_PACKAGE_*` |
-| `PDF_IMPORT_SANDBOX` (`local` or `google`), `PDF_IMPORT_SANDBOX_INSTANCE`, `_TEMPLATE` (full names, with project and region) | ✓ (for its records) | ✓ | `google`; the SIG-246 project, us-central1 |
+| `PDF_IMPORT_SANDBOX` (`local` or `google`), `PDF_IMPORT_SANDBOX_INSTANCE`, `_TEMPLATE` (full names, with project and region) | ✓ (for its records) | ✓ | `google`; sightsinger-app, us-central1 |
 | `PDF_IMPORT_AGENT_MODEL`, `PDF_IMPORT_AGENT_REASONING`, `PDF_IMPORT_GEMINI_API_KEY` (from the secret) | | ✓ | `gemini:gemini-4-neon`, `high` |
 | `PDF_IMPORT_WRAPUP_RESERVE_USD` | | ✓ | 0.50 |
 | `PDF_IMPORT_RESUME_MAX_BYTES`, `PDF_IMPORT_RESUME_MAX_TOKENS` (§8.10) | | ✓ | 200 MB, 400k (B0 measures both) |
@@ -432,7 +433,7 @@ checked in phase 0).
   - It uses `PDF_IMPORT_REPAIR_MODE=fake` or the dev sandbox template. Creating cloud resources for dev needs
     Alan's yes each time.
 - **Prod:** everything in §7.1, behind `PDF_IMPORT_ENABLED` and the allowlist until launch.
-- **Templates:** dev and prod use different templates in the same SIG-246 project, and both carry the same image tag.
+- **Templates:** dev and prod use different templates in sightsinger-app, and both carry the same image tag.
 
 ### 7.6 Cost per Convert (list prices; GFS credits may cover the Google parts)
 

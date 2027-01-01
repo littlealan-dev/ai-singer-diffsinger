@@ -13,7 +13,7 @@ require_green_ci
 #
 # The job has its own account, which this script creates, with only what a repair needs:
 #   - the database and the files of the app; that one Gemini key;
-#   - in the PDF import's own Google project: create, use and delete sandboxes.
+#   - create, use and delete sandboxes.
 # The API's account may start the job. DRY_RUN=1 prints the commands without contacting Google Cloud.
 source "$(dirname "${BASH_SOURCE[0]}")/lib/gcloud.sh"
 JOB="pdf-import-repair"
@@ -41,7 +41,7 @@ run_gcloud storage buckets add-iam-policy-binding "gs://${bucket}" \
   --member="${member}" --role=roles/storage.objectAdmin
 run_gcloud secrets add-iam-policy-binding "${KEY_SECRET}" --project="${PROJECT}" \
   --member="${member}" --role=roles/secretmanager.secretAccessor
-# The second role lets its calls count as that project's, not this one's.
+# The second role lets its calls name the sandbox's project as the one they count for.
 for role in roles/aiplatform.user roles/serviceusage.serviceUsageConsumer; do
   run_gcloud projects add-iam-policy-binding "${sandbox_project}" \
     --member="${member}" --role="${role}" --condition=None --format=none
