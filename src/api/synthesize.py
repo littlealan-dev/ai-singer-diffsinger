@@ -41,6 +41,7 @@ from src.api.timing_errors import InfeasibleAnchorError
 from src.phonemizer.phonemizer import Phonemizer, UnsupportedLyricTokenError
 from src.mcp.logging_utils import get_logger, summarize_payload
 from src.musicxml.hidden_notation import visible_notes
+from src.musicxml.lyric_syllables import note_syllables
 
 logger = get_logger(__name__)
 
@@ -1180,6 +1181,82 @@ def _normalize_dash_extensions(notes: Sequence[Dict[str, Any]]) -> List[Dict[str
     return normalized_notes
 
 
+def _sing_syllables_in_turn(
+    notes: Sequence[Dict[str, Any]], score: Dict[str, Any]
+) -> List[Dict[str, Any]]:
+    """Replace a note that has several syllables with one note per syllable, same pitch.
+
+    Each later syllable starts when another voice starts that syllable. If no voice
+    does, the syllables share the note equally. Only the singing changes: the score
+    keeps its one note.
+    """
+    sung: List[Dict[str, Any]] = []
+    for note in notes:
+        syllables = note_syllables(note)
+        if len(syllables) < 2 or note.get("is_rest"):
+            sung.append(note)
+            continue
+        start = float(note.get("offset_beats") or 0.0)
+        end = start + float(note.get("duration_beats") or 0.0)
+        starts = _syllable_starts_in_another_voice(syllables, start, end, score) or [
+            start + (end - start) * index / len(syllables) for index in range(len(syllables))
+        ]
+        tie_type = note.get("tie_type")
+        for index, ((text, syllabic), syllable_start, syllable_end) in enumerate(
+            zip(syllables, starts, [*starts[1:], end], strict=True)
+        ):
+            piece = {
+                **note,
+                "offset_beats": syllable_start,
+                "duration_beats": syllable_end - syllable_start,
+                "lyric": text,
+                "syllabic": syllabic,
+                # Only the first syllable carries on a tie from before the note.
+                "tie_type": tie_type if index == 0 else None,
+            }
+            piece.pop("lyric_syllables", None)
+            sung.append(piece)
+    return sung
+
+
+def _syllable_starts_in_another_voice(
+    syllables: Sequence[Sequence[Optional[str]]], start: float, end: float, score: Dict[str, Any]
+) -> Optional[List[float]]:
+    """Return the beats at which one part sings these syllables on separate notes.
+
+    The part must start the first syllable together with the note, and the others
+    in the same order before the note ends. A part that carries another verse has
+    other text there, so the second try compares only the syllables' places in
+    their word (begin, middle, end).
+    """
+    onsets_by_part = [
+        sorted(
+            (float(note.get("offset_beats") or 0.0), str(note["lyric"]), note.get("syllabic"))
+            for note in visible_notes(part.get("notes"))
+            if note.get("lyric")
+            and note.get("syllabic")
+            and start - 1e-6 <= float(note.get("offset_beats") or 0.0) < end - 1e-6
+        )
+        for part in score.get("parts") or []
+    ]
+    for same_text in (True, False):
+        for onsets in onsets_by_part:
+            starts: List[float] = []
+            for beat, text, syllabic in onsets:
+                if len(starts) == len(syllables):
+                    break
+                expected_text, expected_syllabic = syllables[len(starts)]
+                if syllabic != expected_syllabic or (same_text and text != expected_text):
+                    continue
+                if not starts and beat <= start + 1e-6:
+                    starts.append(start)
+                elif starts and beat > starts[-1] + 1e-6:
+                    starts.append(beat)
+            if len(starts) == len(syllables):
+                return starts
+    return None
+
+
 def _collect_needed_lyrics_from_groups(word_groups: List[Dict[str, Any]]) -> List[str]:
     """Collect ordered lyrics for phrase-aware dictionary loading."""
     return [
@@ -1671,7 +1748,7 @@ def align_phonemes_to_notes(
     notes = _select_voice_notes(notes, voice_id)
     if not notes:
         raise ValueError("No notes left after applying voice selection")
-    notes = _normalize_dash_extensions(notes)
+    notes = _sing_syllables_in_turn(_normalize_dash_extensions(notes), score)
 
     start_frames, end_frames, note_frame_durations, note_pitches, _ = _compute_note_timing(
         notes,
