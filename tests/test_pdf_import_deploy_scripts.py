@@ -14,7 +14,6 @@ FAKE = """#!/bin/bash
 printf '%s\\n' "$*" >> "$CALLS"
 case "$*" in
   *"${MISSING:-nothing}"*) exit 1 ;;
-  *get-default-service-account*) echo projects/x/serviceAccounts/builder@example ;;
   *print-identity-token*) echo a-token ;;
   *"services describe"*traffic*) echo '{"status": {}}' ;;
 esac
@@ -23,7 +22,8 @@ esac
 
 @pytest.fixture
 def run(tmp_path):
-    """Runs a script of a copy of the repository's scripts and settings. Returns what gcloud was asked, and the output."""
+    """Runs a script of a copy of the repository's scripts and settings, without the sandbox's names. Returns what gcloud
+    was asked, and the output."""
     for folder in ("scripts", "env"):
         (tmp_path / folder).mkdir()
     for path in [*ROOT.glob("scripts/*_prod.sh"), *ROOT.glob("scripts/lib/*.sh"), *ROOT.glob("env/prod*.env")]:
@@ -46,6 +46,7 @@ def run(tmp_path):
         return calls.read_text().splitlines(), done.stdout + done.stderr
 
     go.settings = tmp_path / "env/prod.env"
+    go.settings.write_text(re.sub(r"(?m)^(PDF_IMPORT_SANDBOX_(?:INSTANCE|TEMPLATE)=).*", r"\1", go.settings.read_text()))
     go.private = tmp_path / "env/prod.private.env"
     return go
 
