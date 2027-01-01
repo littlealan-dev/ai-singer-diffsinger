@@ -69,7 +69,7 @@ def instrumental_midi_source_signature(
         digest.update(field.encode("utf-8"))
         digest.update(b"\x1f")
     summary = score_summary or {}
-    if staff_drums and _has_drums_without_numbers(summary):
+    if staff_drums and has_drums_without_numbers(summary):
         digest.update(b"staff-drums-1\x1f")
     timing = summary.get("timing_signature")
     instrumental_signatures = [
@@ -89,7 +89,7 @@ def instrumental_midi_source_signature(
     return digest.hexdigest()[:24]
 
 
-def _has_drums_without_numbers(summary: Dict[str, Any]) -> bool:
+def has_drums_without_numbers(summary: Dict[str, Any]) -> bool:
     """A drum instrument whose score does not say which sound it makes."""
     return any(
         isinstance(instrument, dict)
@@ -139,7 +139,7 @@ async def published_midi_matches(
     """Whether the published MIDI is this score's.
 
     One built before drums were read from the staff still is, so the Song keeps
-    its instruments. Singing it again builds the new one.
+    its instruments until the new one is built.
     """
     return published == await midi_signature(*args, **kwargs) or published == await midi_signature(
         *args, **kwargs, staff_drums=False

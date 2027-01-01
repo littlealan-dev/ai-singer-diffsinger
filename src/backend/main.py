@@ -69,6 +69,7 @@ from src.backend.synthesis_pricing import (
     selected_score_duration,
 )
 from src.api.sing_all_estimate import quote_facts
+from src.backend.instrumental_midi_files import has_drums_without_numbers
 from src.backend.share_serving import (
     add_share_routes,
     share_opened_without_app_check,
@@ -2831,6 +2832,11 @@ def create_app() -> FastAPI:
         settings: Settings = request.app.state.settings
         user_id = await _get_user_id_or_401(request)
         snapshot = await _get_snapshot_or_404(sessions, session_id, user_id)
+        # Work running in the Song may be writing the same score details.
+        if has_drums_without_numbers(snapshot.get("score_summary") or {}) and not await asyncio.to_thread(
+            _song_work_running, settings, request.app.state.job_store, user_id, session_id
+        ):
+            snapshot = await orchestrator.remake_drum_midi(session_id, snapshot, user_id=user_id)
         return await _serve_instrumental_midi(
             sessions, session_id, user_id, snapshot, expand_repeats,
             midi_signature=midi_signature, restore_midi=restore_midi,

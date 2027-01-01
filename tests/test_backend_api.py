@@ -12457,7 +12457,7 @@ def test_midi_source_signature_ignores_vocal_edits_when_parts_have_signatures(tm
 
 
 def test_only_drums_without_numbers_get_a_new_midi_signature(tmp_path):
-    """Their old MIDI stays this score's until the Song is sung again. Every other score's is untouched."""
+    """Their old MIDI stays this score's until it is remade. Every other score's is untouched."""
     musicxml = tmp_path / "input.xml"
     musicxml.write_bytes(_PIANO_SATB_FIXTURE.read_bytes())
 
@@ -12483,6 +12483,119 @@ def test_only_drums_without_numbers_get_a_new_midi_signature(tmp_path):
 
     for published, matches in ((new, True), (old, True), ("another", False)):
         assert asyncio.run(published_midi_matches(signature, published)) is matches
+
+
+_DRUMS_WITHOUT_NUMBERS = b"""<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0"><part-list>
+<score-part id="P1"><part-name>Soprano</part-name></score-part>
+<score-part id="P2"><part-name>Drum kit</part-name>
+<score-instrument id="P2-I1"><instrument-name>Drum kit</instrument-name></score-instrument>
+<midi-instrument id="P2-I1"><midi-channel>10</midi-channel><midi-program>1</midi-program></midi-instrument>
+</score-part></part-list>
+<part id="P1"><measure number="1"><attributes><divisions>1</divisions>
+<time><beats>2</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>
+<note><pitch><step>C</step><octave>5</octave></pitch><duration>2</duration><type>half</type>
+<lyric><syllabic>single</syllabic><text>La</text></lyric></note></measure></part>
+<part id="P2"><measure number="1"><attributes><divisions>1</divisions>
+<time><beats>2</beats><beat-type>4</beat-type></time><clef><sign>percussion</sign></clef></attributes>
+<note><unpitched><display-step>F</display-step><display-octave>4</display-octave></unpitched>
+<duration>1</duration><type>quarter</type></note>
+<note><unpitched><display-step>C</display-step><display-octave>5</display-octave></unpitched>
+<duration>1</duration><type>quarter</type></note></measure></part></score-partwise>"""
+
+
+def _midi_notes(content):
+    import mido
+
+    return [
+        message.note for track in mido.MidiFile(file=io.BytesIO(content)).tracks for message in track
+        if message.type == "note_on" and message.velocity
+    ]
+
+
+def _song_with_one_note_drums(test_client, app, monkeypatch):
+    """A Song sung before drums were read from the staff. Returns its id and the builds from then on."""
+    from src.backend import instrumental_midi_files, orchestrator as orchestrator_module
+    from src.musicxml import performance_midi
+
+    _use_real_score_parsing(app)
+    session_id = _create_session(test_client)
+    response = test_client.post(
+        f"/sessions/{session_id}/upload",
+        files={"file": ("score.xml", _DRUMS_WITHOUT_NUMBERS, "application/xml")},
+    )
+    assert response.status_code == 200
+    with monkeypatch.context() as before:
+        before.setattr(instrumental_midi_files, "has_drums_without_numbers", lambda summary: False)
+        before.setattr(performance_midi, "_unpitched_midi_pitches_by_part", lambda *args: {})
+        _publish_real_instrumental_midi(app.state.orchestrator, session_id, "job-1")
+    builds = []
+    build = orchestrator_module.build_instrumental_performance_midis
+    monkeypatch.setattr(
+        orchestrator_module, "build_instrumental_performance_midis",
+        lambda *args, **kwargs: builds.append(1) or build(*args, **kwargs),
+    )
+    return session_id, builds
+
+
+def test_opening_a_song_remakes_drums_without_numbers_once(client, monkeypatch):
+    test_client, app = client
+    session_id, builds = _song_with_one_note_drums(test_client, app, monkeypatch)
+
+    for expand_repeats in ("false", "true", "false"):
+        response = test_client.get(
+            f"/sessions/{session_id}/instrumental-midi", params={"expand_repeats": expand_repeats}
+        )
+        assert response.status_code == 200
+        assert _midi_notes(response.content) == [36, 38]
+    assert builds == [1]
+
+
+def test_a_request_that_started_before_the_remake_gets_the_new_drums(client, monkeypatch):
+    test_client, app = client
+    session_id, builds = _song_with_one_note_drums(test_client, app, monkeypatch)
+    orchestrator = app.state.orchestrator
+    early = asyncio.run(app.state.sessions.get_snapshot(session_id, "test-user"))
+    assert test_client.get(f"/sessions/{session_id}/instrumental-midi").status_code == 200
+
+    late = asyncio.run(orchestrator.remake_drum_midi(session_id, early, user_id="test-user"))
+
+    assert late["files"]["instrumental_midi_source_signature"] != (
+        early["files"]["instrumental_midi_source_signature"])
+    assert builds == [1]
+
+
+@pytest.mark.parametrize("reason", ["work is running", "the remake fails"])
+def test_a_song_keeps_its_old_drums_when_they_cannot_be_remade(client, monkeypatch, reason):
+    from src.backend import main, orchestrator as orchestrator_module
+
+    test_client, app = client
+    session_id, builds = _song_with_one_note_drums(test_client, app, monkeypatch)
+    if reason == "work is running":
+        monkeypatch.setattr(main, "_song_work_running", lambda *args: True)
+    else:
+        def fail(*args, **kwargs):
+            raise RuntimeError("no MIDI")
+
+        monkeypatch.setattr(orchestrator_module, "build_instrumental_performance_midis", fail)
+
+    response = test_client.get(f"/sessions/{session_id}/instrumental-midi")
+
+    assert response.status_code == 200
+    notes = _midi_notes(response.content)
+    assert len(notes) == 2 and len(set(notes)) == 1
+    assert builds == []
+
+
+def test_opening_a_song_never_makes_instruments_nobody_paid_for(client, monkeypatch):
+    """MIDI of another score, or none at all, is not a reason to make this one's."""
+    test_client, app = client
+    session_id, builds = _song_with_one_note_drums(test_client, app, monkeypatch)
+    for published in ("another-score", ""):
+        asyncio.run(app.state.sessions.set_metadata(
+            session_id, "instrumental_midi_source_signature", published))
+        assert test_client.get(f"/sessions/{session_id}/instrumental-midi").status_code == 404
+    assert builds == []
 
 
 def test_midi_preparation_failure_still_sings_an_acappella_score(client):
