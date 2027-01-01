@@ -1,0 +1,12 @@
+{
+  "變淡": {
+    "preferred": "bin3 taam5",
+    "alternatives": ["bin3 daam6"],
+    "source": "Hong Kong singer review"
+  },
+  "鹹淡": {
+    "preferred": "haam4 taam5",
+    "alternatives": ["haam4 daam6"],
+    "source": "Hong Kong singer review and Rime Cantonese"
+  }
+}

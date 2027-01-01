@@ -1791,6 +1791,7 @@ const workspaceVocalTrack = (vocal: WorkspaceVocal): MultiTrackAudioTrack => ({
   partId: vocal.part_id ?? null,
   partIndex: vocal.part_index ?? null,
   verseNumber: vocal.verse_number ?? null,
+  scoreZeroSeconds: vocal.score_zero_seconds,
   durationSeconds: vocal.duration_seconds ?? undefined,
   jobId: vocal.source_job_id,
   sourceJobId: vocal.source_job_id,
@@ -2824,7 +2825,7 @@ export default function MainApp() {
     let cancelled = false;
     setSynthesisEstimate(null);
     setSynthesisEstimateLoading(true);
-    void fetchSynthesisEstimate(sessionId, expandRepeats, null)
+    void fetchSynthesisEstimate(sessionId, expandRepeats, null, selectedVoicebankId)
       .then((estimate) => {
         if (!cancelled) setSynthesisEstimate(estimate);
       })
@@ -2842,6 +2843,7 @@ export default function MainApp() {
     scoreSummary,
     sessionId,
     synthesisEstimateRevision,
+    selectedVoicebankId,
   ]);
 
   const resolveMultiTrackIdentity = useCallback(
@@ -2952,11 +2954,12 @@ export default function MainApp() {
           sourceJobId: nextSourceJobId,
           expandRepeats: expandRepeats ?? (isNewTake ? undefined : existing?.expandRepeats),
           takeSignature: takeSignature ?? (isNewTake ? null : existing?.takeSignature ?? null),
-          durationSeconds: hasBackendDuration
+          scoreZeroSeconds: audioTrack?.score_zero_seconds ?? (isNewTake ? 0 : existing?.scoreZeroSeconds),
+          durationSeconds: audioTrack?.media_duration_seconds ?? (hasBackendDuration
             ? durationSeconds
             : existing?.audioUrl === nextAudioUrl
               ? existing?.durationSeconds
-              : null,
+              : null),
           muted: existing?.muted ?? false,
           solo: existing?.solo ?? false,
           volume: existing?.volume ?? 1,

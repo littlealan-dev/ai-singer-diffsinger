@@ -27,6 +27,7 @@ import logging
 
 from src.backend.config import Settings
 from src.backend.credit_retry import retry_credit_op
+from src.chimera import choir
 from src.backend.llm_factory import create_llm_client
 from src.backend.lifecycle import ShutdownCoordinator
 from src.backend.mcp_client import (
@@ -448,6 +449,7 @@ class SingAllDecisionRequest(BaseModel):
 
 
 class SingAllRetryRequest(BaseModel):
+    pricingDigest: str | None = None
     total: int = Field(ge=0)
 
 
@@ -588,7 +590,7 @@ def create_app() -> FastAPI:
         )
     job_store = JobStore()
     router = McpRouter(settings)
-    llm_client = create_llm_client(settings)
+    llm_client = None if settings.synthesis_worker_role == "chimera" else create_llm_client(settings)
     orchestrator = Orchestrator(router, sessions, settings, llm_client)
     export_mix_tasks: Dict[str, asyncio.Task[Any]] = {}
     shutdown_coordinator = ShutdownCoordinator(
@@ -670,6 +672,11 @@ def create_app() -> FastAPI:
     async def readyz(request: Request) -> JSONResponse:
         """Return app readiness diagnostics without requiring MCP tool calls."""
         router: McpRouter = request.app.state.router
+        if getattr(settings, "synthesis_worker_role", "") == "chimera":
+            from src.chimera.catalog import WASM, _compatible
+            ready = (settings.synthesis_worker_enabled and WASM.is_file()
+                     and await asyncio.to_thread(_compatible, WASM, WASM.stat().st_mtime_ns))
+            return JSONResponse(status_code=200 if ready else 503, content={"ready": ready})
         mcp = router.readiness()
         payload = {
             "status": mcp["status"],
@@ -741,12 +748,18 @@ def create_app() -> FastAPI:
     async def run_synthesis_job(job_id: str, request: Request) -> JSONResponse:
         """Run one dispatched synthesis job inside this request.
 
-        Only the GPU synthesis worker serves this. A non-2xx answer asks the
+        Only the configured synthesis worker serves this. A non-2xx answer asks the
         dispatcher (Cloud Tasks, or the local stand-in) to try again later.
         """
         if not settings.synthesis_worker_enabled:
             raise HTTPException(status_code=404, detail="Not Found")
+        role = getattr(settings, "synthesis_worker_role", "")
         route = job_route(settings, SYNTHESIS_JOB_KIND)
+        if role == "chimera":
+            from src.backend.job_dispatch import chimera_route
+            route = chimera_route(settings)
+            if route is None:
+                raise HTTPException(status_code=503, detail="Missing CPU worker route")
         await _require_worker_caller(request, route)
         job_store: JobStore = request.app.state.job_store
         orchestrator: Orchestrator = request.app.state.orchestrator
@@ -757,7 +770,10 @@ def create_app() -> FastAPI:
             worker_id=worker_id,
             lease_seconds=route.lease_seconds,
             max_attempts=route.max_dispatch_attempts,
+            **({"synthesis_role": role} if isinstance(job_store, JobStore) else {}),
         )
+        if claim.outcome == "wrong_route":
+            raise HTTPException(status_code=409, detail="Wrong worker")
         logger.info(
             "synthesis_worker_claim job=%s outcome=%s attempt=%s worker=%s",
             job_id,
@@ -848,6 +864,10 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
         """Attach per-request logging context and timings."""
+        if (getattr(settings, "synthesis_worker_role", "") == "chimera"
+                and request.url.path not in {"/healthz", "/readyz"}
+                and not request.url.path.startswith("/internal/synthesis-jobs/")):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
         start = time.monotonic()
         session_id = request.path_params.get("session_id") if request.path_params else None
         response = None
@@ -1563,7 +1583,16 @@ def create_app() -> FastAPI:
         new_job_id = uuid.uuid4().hex
         items = sing_all_retry_items(original, job_id=new_job_id,
                                      instrumental_required=instrumental_required)
-        return original, new_job_id, items, sing_all_retry_quote(original, items)
+        try:
+            binding = choir.refresh_retry(original, items)
+            if binding and any(i.get("engine")=="chimera" for i in items) and not request.app.state.orchestrator._chimera_dispatcher:
+                raise ValueError("Unavailable CPU route")
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail={"code": "quote_changed"}) from exc
+        quote = sing_all_retry_quote(original, items)
+        if binding:
+            quote["pricingDigest"] = binding
+        return original, new_job_id, items, quote
 
     @app.get("/sing-all/jobs/{job_id}/retry")
     async def get_sing_all_retry_quote(job_id: str, request: Request) -> Dict[str, Any]:
@@ -1579,7 +1608,7 @@ def create_app() -> FastAPI:
         """Sing a job's failed takes again as a new job, if the total is the one the card showed."""
         user_id, user_email = await _get_user_context_or_401(request)
         original, new_job_id, items, quote = await _sing_all_retry_plan(request, job_id, user_id)
-        if payload.total != quote["total"]:
+        if payload.total != quote["total"] or payload.pricingDigest != quote.get("pricingDigest"):
             raise HTTPException(status_code=409, detail={"code": "quote_changed", "quote": quote})
         db = get_firestore_client()
         # No plan check: the user already started this Sing All, so its failed takes need only credits.
@@ -1659,7 +1688,7 @@ def create_app() -> FastAPI:
         user_record = await asyncio.to_thread(without_expired_packs, user_id, user_record)
 
         orchestrator: Orchestrator = request.app.state.orchestrator
-        voicebanks = await orchestrator._get_voicebank_details()
+        voicebanks = choir.voices(await orchestrator._get_voicebank_details())
         choices = dict(payload.choices)
         solfege_only = choices.get("solfegeOnly") is True
         language = "en" if solfege_only else normalize_language_code(choices.get("language") or "en")
@@ -1668,6 +1697,11 @@ def create_app() -> FastAPI:
             return {"blocked": "no_voice_for_language", "language": language,
                     "supported": supported}
         mode = "solfege" if solfege_only else str(choices.get("mode") or "lyrics")
+        if mode != "lyrics":
+            voicebanks = [b for b in voicebanks if b.get("engine") != "chimera_soulx"]
+            if language not in supported_singing_languages(voicebanks):
+                return {"blocked":"no_voice_for_language","language":language,
+                        "supported":supported_singing_languages(voicebanks)}
         if mode not in {"lyrics", "solfege", "both"}:
             raise HTTPException(status_code=422, detail={"code": "invalid_mode"})
         repeats_available = summary.get("repeat_expansion_available") is not False
@@ -1731,6 +1765,8 @@ def create_app() -> FastAPI:
         }
         for row in rows:
             if row["voice"] not in compatible_ids:
+                if row.get("voicePicked") == "user":
+                    raise HTTPException(status_code=409, detail={"code":"quote_changed"})
                 row["voice"] = judgment["voices"][row["rowId"]]
                 row["voicePicked"] = "recommended"
         mark_voice_ranges(rows, {bank["id"]: bank for bank in voicebanks})
@@ -1738,7 +1774,12 @@ def create_app() -> FastAPI:
         style: dict[str, Any] = {"note": note, "controls": {}, "changes": {}}
         style_blocked = False
         if note:
-            banks_by_id = {bank["id"]: bank for bank in voicebanks}
+            from src.chimera.composite import effective
+            banks_by_id = {
+                bank["id"]: {**effective(bank,language),"selected_language":language}
+                if bank.get("engine")=="chimera_soulx" and language in bank["languages"] else bank
+                for bank in voicebanks
+            }
             prior_style = await asyncio.to_thread(read_style, db, session_id)
             async def call_style(question: dict[str, Any], *,
                                  response_schema: dict[str, Any], style: bool) -> str:
@@ -1753,8 +1794,11 @@ def create_app() -> FastAPI:
                 style_blocked = True
             if style_answer is not None:
                 style["controls"] = style_answer["controls"]
-                style["changes"] = style_changes(
-                    rows, style_answer["controls"], banks_by_id)
+                try:
+                    style["changes"] = style_changes(
+                        rows, style_answer["controls"], banks_by_id)
+                except ValueError as exc:
+                    raise HTTPException(status_code=409, detail={"code": "quote_changed", "message": str(exc)}) from exc
                 if not prior_style or prior_style.get("inputHash") != style_answer["inputHash"]:
                     await asyncio.to_thread(save_style, db, session_id, style_answer)
 
@@ -1772,6 +1816,11 @@ def create_app() -> FastAPI:
         duration = selected_score_duration(summary, expand_repeats=repeats)
         items = build_items(rows, mode=mode, duration_seconds=duration,
                             instrumental_charge_required=charge_required)
+        try:
+            await choir.bind_items(orchestrator, items, rows, voicebanks, style, summary,
+                                   user_id, session_id, language)
+        except (ValueError, TimeoutError) as exc:
+            raise HTTPException(status_code=409, detail={"code":"quote_changed", "message":str(exc)}) from exc
         total = sum(int(item["creditsReserved"]) for item in items)
         balance = available_balance_from_user(user_record)
         credit_block = start_block(user_record, total)
@@ -1789,7 +1838,7 @@ def create_app() -> FastAPI:
         }
         quote_record = await asyncio.to_thread(save_quote, db, {
             "uid": user_id, "sessionId": session_id, "scoreId": score_id,
-            "scoreVersion": version, "choicesHash": choices_hash(normalized_choices, style),
+            "scoreVersion": version, "choicesHash": choices_hash(normalized_choices, style, items),
             "choices": normalized_choices, "rows": rows, "items": items,
             "total": total, "judgment": judgment, "style": style,
             "notes": notes,
@@ -1828,10 +1877,12 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail={"code": "quote_changed"})
         choices = quote["choices"]
         style = quote.get("style") or {}
-        if choices_hash(choices, style) != quote["choicesHash"]:
+        if choices_hash(choices, style, quote["items"]) != quote["choicesHash"]:
             raise HTTPException(status_code=409, detail={"code": "quote_changed"})
         orchestrator: Orchestrator = request.app.state.orchestrator
-        voicebanks = await orchestrator._get_voicebank_details()
+        voicebanks = choir.voices(await orchestrator._get_voicebank_details())
+        if choices["mode"] != "lyrics":
+            voicebanks = [b for b in voicebanks if b.get("engine") != "chimera_soulx"]
         settings: Settings = request.app.state.settings
         try:
             score = await request.app.state.sessions.score_with_snapshot_musicxml(session_id, snapshot)
@@ -1873,6 +1924,11 @@ def create_app() -> FastAPI:
         duration = selected_score_duration(summary, expand_repeats=choices["repeats"])
         items = build_items(rows, mode=choices["mode"], duration_seconds=duration,
                             instrumental_charge_required=instrumental_required)
+        try:
+            await choir.bind_items(orchestrator, items, rows, voicebanks, style, summary,
+                                   user_id, session_id, choices["language"])
+        except (ValueError, TimeoutError) as exc:
+            raise HTTPException(status_code=409, detail={"code":"quote_changed", "message":str(exc)}) from exc
         total = sum(int(item["creditsReserved"]) for item in items)
         if items != quote["items"] or total != quote["total"]:
             raise HTTPException(status_code=409, detail={"code": "quote_changed"})
@@ -1919,6 +1975,7 @@ def create_app() -> FastAPI:
         request: Request,
         expand_repeats: bool = False,
         part_id: str | None = None,
+        voicebank: str | None = None,
     ) -> Dict[str, Any]:
         """Return the authoritative vocal/instrumental synthesis estimate."""
         sessions: SessionStore = request.app.state.sessions
@@ -1940,7 +1997,17 @@ def create_app() -> FastAPI:
             duration_seconds = selected_score_duration(
                 summary, expand_repeats=expand_repeats
             )
+            unit_args = {}
+            if voicebank:
+                from src.api.voicebank_cache import get_enabled_manifest_voicebanks
+                from src.chimera.catalog import unit
+                singer = next((v for v in get_enabled_manifest_voicebanks() if v["id"] == voicebank), None)
+                if not singer:
+                    raise ValueError("Unavailable singer")
+                if singer.get("engine") in ("chimera","chimera_soulx"):
+                    unit_args["vocal_pricing_unit_seconds"] = unit(singer["engine"])
             estimate = estimate_synthesis_credits(
+                **unit_args,
                 vocal_duration_seconds=duration_seconds,
                 vocal_part_id=part_id,
                 expand_repeats=expand_repeats,
@@ -2167,9 +2234,11 @@ def create_app() -> FastAPI:
         await _get_user_context_or_401(request)
         from src.api.voicebank_cache import get_enabled_manifest_voicebanks
 
-        entries = get_enabled_manifest_voicebanks()
+        entries = await asyncio.to_thread(get_enabled_manifest_voicebanks)
         voicebanks = []
         for entry in entries:
+            if entry.get("engine") == "chimera" and not orchestrator._chimera_dispatcher:
+                continue
             voicebank_id = entry.get("id")
             if not isinstance(voicebank_id, str) or not voicebank_id:
                 continue

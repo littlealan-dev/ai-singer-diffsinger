@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "voicebanks": [
+    {
+      "id": "chimera_female_rehearsal",
+      "name": "CHIMERA Rehearsal · Female",
+      "engine": "chimera",
+      "enabled": true,
+      "profile_gender": "female",
+      "supported_gender_presentations": [
+        "female"
+      ],
+      "languages": [
+        "de",
+        "la",
+        "en"
+      ],
+      "language_details": {
+        "en": {
+          "label": "English",
+          "aliases": []
+        },
+        "de": {
+          "label": "German",
+          "aliases": [
+            "Deutsch"
+          ]
+        },
+        "la": {
+          "label": "Ecclesiastical Latin",
+          "aliases": [
+            "Church Latin"
+          ]
+        }
+      },
+      "voice_colors": [],
+      "body": {
+        "female": 1,
+        "child": 0
+      },
+      "fit_template": "alto",
+      "synthesis_control_defaults": {
+        "vibrato": 10
+      }
+    },
+    {
+      "id": "chimera_male_rehearsal",
+      "name": "CHIMERA Rehearsal · Male",
+      "engine": "chimera",
+      "enabled": true,
+      "profile_gender": "male",
+      "supported_gender_presentations": [
+        "male"
+      ],
+      "languages": [
+        "de",
+        "la",
+        "en"
+      ],
+      "language_details": {
+        "en": {
+          "label": "English",
+          "aliases": []
+        },
+        "de": {
+          "label": "German",
+          "aliases": [
+            "Deutsch"
+          ]
+        },
+        "la": {
+          "label": "Ecclesiastical Latin",
+          "aliases": [
+            "Church Latin"
+          ]
+        }
+      },
+      "voice_colors": [],
+      "body": {
+        "female": 0,
+        "child": 0
+      },
+      "fit_template": "bass",
+      "synthesis_control_defaults": {
+        "vibrato": 10
+      }
+    }
+  ]
+}

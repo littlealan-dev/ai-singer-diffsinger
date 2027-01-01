@@ -249,6 +249,17 @@ def check_reply(questions: QuoteQuestions, reply: Any,
     return errors, sound_errors
 
 
+def _style_response_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """Send native tool fields in the same OpenAPI subset as DiffSinger rows."""
+    result = {k: v for k, v in schema.items() if k != "additionalProperties"}
+    result["type"] = schema["type"].upper()
+    if "properties" in schema:
+        result["properties"] = {
+            name: _style_response_schema(child) for name, child in schema["properties"].items()
+        }
+    return result
+
+
 def style_reply_schema(rows: Sequence[Mapping[str, Any]],
                        voicebanks_by_id: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Read control ranges and descriptions from synthesize's own tool schema."""
@@ -257,6 +268,16 @@ def style_reply_schema(rows: Sequence[Mapping[str, Any]],
     row_properties: dict[str, Any] = {}
     for row in rows:
         voicebank = voicebanks_by_id[str(row["voice"])]
+        if voicebank.get("engine") in ("chimera","chimera_soulx"):
+            from src.chimera.catalog import schema
+            native = schema([voicebank])
+            native["properties"].pop("base_take_id")
+            if voicebank["engine"] == "chimera_soulx":
+                native["properties"].pop("pitch_policy")
+                native["required"] = ["controls"]
+            row_properties[str(row["rowId"])] = {"type":"OBJECT", "required":["chimera"],
+                                                 "properties":{"chimera":native}}
+            continue
         colors = [str(item["name"]) for item in voicebank.get("voice_colors") or []
                   if isinstance(item, Mapping) and item.get("name")]
         controls = {
@@ -295,7 +316,13 @@ def check_style_reply(reply: Any, schema: Mapping[str, Any]) -> list[str]:
             continue
         for name, control in row_schema["properties"].items():
             value = row[name]
-            if name == "voiceColor":
+            if name == "chimera":
+                from src.chimera.catalog import validate
+                try:
+                    validate(value,control)
+                except ValueError:
+                    errors.append(f"{row_id}: invalid CHIMERA controls")
+            elif name == "voiceColor":
                 if value is not None and value not in control.get("enum", ()):
                     errors.append(f"{row_id}: invalid voiceColor")
             elif (isinstance(value, bool) or not isinstance(value, (int, float))
@@ -435,6 +462,25 @@ async def style_judgment(
             "defaults": voicebanks_by_id[row["voice"]].get("synthesis_control_defaults") or {},
         } for row in rows],
     }
+    if any(voicebanks_by_id[row["voice"]].get("engine") == "chimera" for row in rows):
+        from src.chimera.catalog import CATALOG
+        request["engine_capabilities"] = {"chimera": CATALOG}
+        for item in request["rows"]:
+            bank = voicebanks_by_id[item["voicebank_id"]]
+            item["engine"] = bank.get("engine", "diffsinger")
+            item["limits"] = bank.get("synthesis_control_limits", {})
+            if item["engine"] == "chimera":
+                item["body"] = bank["body"]
+        prompt += "\nFor CHIMERA rows only, return chimera.controls with supported native fields. Omit unchanged controls. Preserve written pitch."
+    if any(voicebanks_by_id[row["voice"]].get("engine") == "chimera_soulx" for row in rows):
+        from src.chimera.composite import public_catalog
+        request.setdefault("engine_capabilities", {})["chimera_soulx"] = public_catalog()
+        for item in request["rows"]:
+            bank = voicebanks_by_id[item["voicebank_id"]]
+            item["engine"] = bank.get("engine", "diffsinger")
+            if item["engine"] == "chimera_soulx":
+                item.update(language=bank.get("selected_language"), body=bank["body"],
+                            limits=bank.get("synthesis_control_limits", {}))
     key = input_hash(request, prompt, model)
     if cached and cached.get("inputHash") == key:
         return dict(cached)
@@ -446,7 +492,7 @@ async def style_judgment(
             asked["previous_errors"] = errors
             asked["instruction"] = "Your previous answer was invalid. Answer every row and control."
         try:
-            reply = _parse_reply(await call(asked, response_schema=schema, style=True))
+            reply = _parse_reply(await call(asked, response_schema=_style_response_schema(schema), style=True))
         except Exception as exc:
             raise StyleUnavailable("style_call_failed") from exc
         errors = check_style_reply(reply, schema)

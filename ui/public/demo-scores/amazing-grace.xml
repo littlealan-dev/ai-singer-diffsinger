@@ -218,8 +218,9 @@
         <stem>up</stem>
         <beam number="1">begin</beam>
         <lyric number="1" default-y="-49.51" relative-y="-30.00">
-          <syllabic>middle</syllabic>
-          <text>zi</text>
+          <syllabic>end</syllabic>
+          <text>zing</text>
+          <extend/>
           </lyric>
         <lyric number="2" default-y="-71.74" relative-y="-30.00">
           <syllabic>single</syllabic>
@@ -250,10 +251,6 @@
         <stem>up</stem>
         <beam number="1">end</beam>
         <beam number="2">end</beam>
-        <lyric number="1" default-x="6.58" default-y="-49.51" relative-y="-30.00">
-          <syllabic>end</syllabic>
-          <text>ng</text>
-          </lyric>
         </note>
       </measure>
     <measure number="2" width="202.71">

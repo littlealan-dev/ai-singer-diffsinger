@@ -233,6 +233,7 @@ Rules:
 - If the user requests a style, map it to the closest valid voice_color for the chosen voicebank and include it.
 - Do not use voice_color as a substitute for voicebank selection; voice_color only refines style within the already chosen voicebank.
 - voice_color must match exactly one of the voicebank's voice color IDs.
+- For singers with engine_capabilities use their declared writable controls and language defaults. The following airiness, clarity and gender rules apply only to DiffSinger.
 - Every voicebank has synthesis control defaults. Omit `clarity` and `gender` to use the selected voicebank's baseline.
 - For a user request to change airiness, clarity, or gender, use the selected voicebank's declared synthesis-control defaults as the reference and pass an adjusted absolute value within the tool's documented range.
   - Higher `airiness` means more airy; lower `airiness` means less airy.

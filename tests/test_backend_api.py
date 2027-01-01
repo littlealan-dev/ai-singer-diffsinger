@@ -850,11 +850,13 @@ def _prepare_app(monkeypatch, overrides=None):
     monkeypatch.setattr(
         "src.backend.job_store.JobStore.update_job_progress", _fake_update_job_progress
     )
-    def _fake_pass_stop_point(self, job_id: str) -> bool:
+    def _fake_pass_stop_point(self, job_id: str, *, chimera_frames=None) -> bool:
         job = fake_jobs.get(job_id)
         if job is None or job.get("status") == "cancelled":
             return False
         job["pastStopPoint"] = True
+        if chimera_frames is not None:
+            job["renderFrames"] = chimera_frames
         return True
 
     monkeypatch.setattr("src.backend.job_store.JobStore.pass_stop_point", _fake_pass_stop_point)
@@ -14512,7 +14514,8 @@ def test_without_premium_routing_jobs_skip_the_allowlist(client, monkeypatch):
 def test_gpu_render_slots_let_one_render_per_gpu_process_run_at_once(client, monkeypatch):
     _, app = client
     orchestrator = app.state.orchestrator
-    monkeypatch.setattr(orchestrator, "_gpu_render_slots", asyncio.Semaphore(2))
+    from src.soulx.runtime import RenderPool
+    monkeypatch.setattr(orchestrator, "_gpu_render_slots", RenderPool(2))
     running = 0
     peak = 0
 

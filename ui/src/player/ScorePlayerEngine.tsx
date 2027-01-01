@@ -20,6 +20,7 @@ import {
   type InstrumentalTrackState,
   type MultiTrackAudioTrack,
 } from "./tracks";
+import { scoreTimeControls, scoreToTransportTime } from "./scoreTime";
 
 export const FLUID_R3_GM_SOUNDFONT_URL = "/soundfonts/FluidR3_GM.sf2";
 
@@ -82,6 +83,7 @@ export const formatPlaybackTime = (seconds: number): string => {
 export const ScorePlayerEngineBridge = ({
   reverbOutput,
   onControlsChange,
+  origin,
   loading,
   onReady,
   onPlaybackStateChange,
@@ -89,6 +91,7 @@ export const ScorePlayerEngineBridge = ({
   onPlaybackPositionChange,
   onTimelineDurationChange,
 }: Pick<ScorePlayerEngineProps, "reverbOutput" | "onControlsChange" | "onSoundingChange"> & {
+  origin: number;
   loading: boolean;
   onReady: () => void;
   onPlaybackStateChange: (isPlaying: boolean) => void;
@@ -98,6 +101,8 @@ export const ScorePlayerEngineBridge = ({
   const controls = usePlaylistControls();
   const { duration, isReady } = usePlaylistData();
   const { isPlaying, currentTime, registerFrameCallback, unregisterFrameCallback } = usePlaybackAnimation();
+  const originRef = useRef(origin);
+  originRef.current = origin;
   const liveControlsRef = useRef(controls);
   liveControlsRef.current = controls;
   const liveRef = useRef({ duration, currentTime, onSoundingChange });
@@ -108,7 +113,7 @@ export const ScorePlayerEngineBridge = ({
   const ringOutRef = useRef<{ returnTo: number; end: () => void } | null>(null);
   const stableControlsRef = useRef<ScorePlayerPlaybackControls | null>(null);
   if (!stableControlsRef.current) {
-    stableControlsRef.current = {
+    const transport: ScorePlayerPlaybackControls = {
       play: (startTime) => {
         const ringOut = ringOutRef.current;
         // Unless the playhead was moved off the end meanwhile, Play starts where it would have
@@ -139,6 +144,7 @@ export const ScorePlayerEngineBridge = ({
       },
       setMasterVolume: (volume) => liveControlsRef.current.setMasterVolume(volume),
     };
+    stableControlsRef.current = scoreTimeControls(() => transport, () => originRef.current);
   }
   useEffect(() => {
     onControlsChange(stableControlsRef.current);
@@ -151,8 +157,8 @@ export const ScorePlayerEngineBridge = ({
     if (isReady && !loading) onReady();
   }, [isReady, loading, onReady]);
   useEffect(() => {
-    onTimelineDurationChange(duration);
-  }, [duration, onTimelineDurationChange]);
+    onTimelineDurationChange(Math.max(0, duration - origin));
+  }, [duration, origin, onTimelineDurationChange]);
   // This is the provider's native playback lifecycle state. In particular, it
   // switches to false when its engine reaches the end of the timeline, which
   // keeps the outer transport icon in sync after natural completion.
@@ -195,24 +201,27 @@ export const ScorePlayerEngineBridge = ({
   useEffect(() => {
     if (!isPlaying) return;
     const callbackId = "sightsinger-score-active-measure";
-    registerFrameCallback(callbackId, ({ visualTime }) => onPlaybackPositionChange(visualTime));
+    registerFrameCallback(callbackId, ({ visualTime }) => onPlaybackPositionChange(Math.max(0, visualTime - origin)));
     return () => unregisterFrameCallback(callbackId);
-  }, [isPlaying, onPlaybackPositionChange, registerFrameCallback, unregisterFrameCallback]);
+  }, [isPlaying, origin, onPlaybackPositionChange, registerFrameCallback, unregisterFrameCallback]);
   return null;
 };
 
 export const ScorePlayerSeekBar = ({
   host,
+  origin,
   disabled,
   reverbOutput,
   onPlaybackPositionChange,
 }: Pick<ScorePlayerEngineProps, "reverbOutput"> & {
   host: HTMLDivElement | null;
+  origin: number;
   disabled: boolean;
   onPlaybackPositionChange: (seconds: number) => void;
 }) => {
   const controls = usePlaylistControls();
-  const { duration } = usePlaylistData();
+  const { duration: mediaDuration } = usePlaylistData();
+  const duration = Math.max(0, mediaDuration - origin);
   const {
     isPlaying,
     currentTime,
@@ -225,7 +234,7 @@ export const ScorePlayerSeekBar = ({
 
   const updateDisplay = useCallback((seconds: number) => {
     const normalizedDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
-    const normalizedTime = Math.max(0, Math.min(seconds, normalizedDuration));
+    const normalizedTime = Math.max(0, Math.min(seconds - origin, normalizedDuration));
     if (rangeRef.current) {
       rangeRef.current.max = String(normalizedDuration);
       rangeRef.current.value = String(normalizedTime);
@@ -233,7 +242,7 @@ export const ScorePlayerSeekBar = ({
     if (timerRef.current) {
       timerRef.current.textContent = `${formatPlaybackTime(normalizedTime)} / ${formatPlaybackTime(normalizedDuration)}`;
     }
-  }, [duration]);
+  }, [duration, origin]);
 
   useEffect(() => {
     updateDisplay(visualTimeRef.current ?? currentTime);
@@ -261,8 +270,9 @@ export const ScorePlayerSeekBar = ({
         onChange={(event) => {
           const seconds = Number(event.currentTarget.value);
           reverbOutput.clearTail();
-          controls.seekTo(seconds);
-          updateDisplay(seconds);
+          const transportTime = scoreToTransportTime(seconds, origin);
+          controls.seekTo(transportTime);
+          updateDisplay(transportTime);
           onPlaybackPositionChange(seconds);
         }}
         aria-label="Seek playback position"
@@ -581,10 +591,23 @@ export const ScorePlayerEngine = ({
     previousStableAudioTracksRef.current = normalized;
     return normalized;
   }, [audioTracks, vocalSources]);
-  const tracks = useMemo(
-    () => [...configuredMidiTracks, ...stableAudioTracks],
-    [configuredMidiTracks, stableAudioTracks]
-  );
+  const origins = playerVocalTracks.map(track => track.scoreZeroSeconds ?? 0);
+  const origin = Math.max(0, ...origins);
+  const originKey = origins.join(",");
+  const tracks = useMemo(() => {
+    const all = [...configuredMidiTracks, ...stableAudioTracks];
+    if (!origin) return all;
+    // Always derive absolute positions from the original clips. Never add the lead twice.
+    return all.map((track, index) => {
+      const delay = origin - (origins[index - configuredMidiTracks.length] ?? 0);
+      if (!delay) return track;
+      return { ...track, clips: track.clips.map(clip => ({
+        ...clip, startTick: undefined,
+        startSample: clip.startSample + Math.round(delay * clip.sampleRate),
+      })) };
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [configuredMidiTracks, stableAudioTracks, origin, originKey]);
   // The player is still catching up while the tracks it holds differ from the
   // ones it should hold: a decoded take the audio loader has not built a track
   // for yet, a removed take still present, or MIDI loaded for an older URL.
@@ -682,6 +705,7 @@ export const ScorePlayerEngine = ({
     >
       <ScorePlayerEngineBridge
         reverbOutput={reverbOutput}
+        origin={origin}
         onControlsChange={onControlsChange}
         loading={engineLoading}
         onReady={handleProviderReady}
@@ -699,6 +723,7 @@ export const ScorePlayerEngine = ({
         engineGeneration={engineGeneration}
       />
       <ScorePlayerSeekBar
+        origin={origin}
         host={seekBarHost}
         reverbOutput={reverbOutput}
         disabled={seekDisabled}

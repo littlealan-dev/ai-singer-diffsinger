@@ -1,3 +1,4 @@
+FROM node:25.2.1-bookworm-slim AS singer_node
 FROM nvidia/cuda:12.3.2-cudnn9-runtime-ubuntu22.04
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -40,7 +41,17 @@ COPY bundled_assets/vocoders/pc_nsf_hifigan_44.1k /app/assets/vocoders/pc_nsf_hi
 # prod reads them here and never downloads one.
 COPY baked_voicebanks /app/voicebanks
 ENV BAKED_VOICEBANKS_DIR=/app/voicebanks
+# Keep PyTorch and ONNX in separate Python environments on both tiers.
+COPY --from=singer_node /usr/local/bin/node /usr/local/bin/node
+COPY src/soulx/requirements-worker.txt /tmp/soulx-requirements.txt
+RUN python3 -m venv /opt/soulx && \
+    /opt/soulx/bin/pip install --no-cache-dir torch==2.7.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu128 && \
+    /opt/soulx/bin/pip install --no-cache-dir -r /tmp/soulx-requirements.txt
+ENV SOULX_PYTHON=/opt/soulx/bin/python SOULX_DEVICE=cuda SOULX_ROOT=/app/baked_soulx
+COPY baked_soulx /app/baked_soulx
 COPY src /app/src
+RUN "$SOULX_PYTHON" -m src.soulx.inference --check && \
+    node src/chimera/worker.mjs "$SOULX_ROOT/chimera_sing.wasm" --catalog
 RUN python3 -m src.api.check_baked_voicebanks env/voicebank_manifest.prod.json /app/voicebanks
 
 CMD ["python3", "-m", "src.backend.server", "--host", "0.0.0.0", "--port", "8080", "--log-level", "debug", "--access-log"]

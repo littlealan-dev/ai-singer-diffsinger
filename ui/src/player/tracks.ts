@@ -14,6 +14,7 @@ export type MultiTrackAudioTrack = {
   partIndex?: number | null;
   verseNumber?: string | number | null;
   durationSeconds?: number | null;
+  scoreZeroSeconds?: number;
   jobId?: string;
   // The completed job whose asset is currently decoded by the player. This is
   // distinct from jobId so a historical UI state cannot pair a newer label/job
