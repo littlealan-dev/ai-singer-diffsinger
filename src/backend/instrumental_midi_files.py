@@ -12,7 +12,7 @@ import json
 import logging
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, Optional
 
 from src.backend.storage_client import download_bytes
 from src.musicxml.instrument_programs import llm_program_assignments_from_summary
@@ -47,6 +47,8 @@ def instrumental_midi_source_signature(
     score_id: Optional[str],
     musicxml_path: Path,
     score_summary: Optional[Dict[str, Any]],
+    *,
+    staff_drums: bool = True,
 ) -> str:
     """Identify instrumental MIDI by everything it is built from.
 
@@ -58,12 +60,17 @@ def instrumental_midi_source_signature(
     it is keyed on those. Vocal edits, lyric lines and solfege lines leave it
     unchanged. A summary parsed before part signatures existed falls back to
     the whole MusicXML file.
+
+    ``staff_drums=False`` gives the signature from before drums without sound
+    numbers were read from the staff (see published_midi_matches).
     """
     digest = hashlib.sha256()
     for field in (f"performance-midi-{PERFORMANCE_MIDI_VERSION}", str(score_id or "")):
         digest.update(field.encode("utf-8"))
         digest.update(b"\x1f")
     summary = score_summary or {}
+    if staff_drums and _has_drums_without_numbers(summary):
+        digest.update(b"staff-drums-1\x1f")
     timing = summary.get("timing_signature")
     instrumental_signatures = [
         part.get("part_signature")
@@ -80,6 +87,18 @@ def instrumental_midi_source_signature(
     assignments = llm_program_assignments_from_summary(summary)
     digest.update(json.dumps(assignments, sort_keys=True).encode("utf-8"))
     return digest.hexdigest()[:24]
+
+
+def _has_drums_without_numbers(summary: Dict[str, Any]) -> bool:
+    """A drum instrument whose score does not say which sound it makes."""
+    return any(
+        isinstance(instrument, dict)
+        and (instrument.get("is_percussion") or instrument.get("user_assignable"))
+        and not instrument.get("midi_unpitched_notes")
+        for part in summary.get("parts") or []
+        if isinstance(part, dict)
+        for instrument in part.get("instruments") or []
+    )
 
 
 def part_feeds_instrumental_midi(part: Dict[str, Any]) -> bool:
@@ -103,12 +122,27 @@ async def current_midi_signature(
     score_id: Optional[str],
     score_summary: Optional[Dict[str, Any]],
     musicxml_path: Optional[Path] = None,
+    staff_drums: bool = True,
 ) -> str:
     """Return the source signature of the session's instrumental MIDI."""
     if musicxml_path is None:
         musicxml_path = await sessions.ensure_active_musicxml(session_id, user_id)
     return await asyncio.to_thread(
-        instrumental_midi_source_signature, score_id, musicxml_path, score_summary
+        instrumental_midi_source_signature, score_id, musicxml_path, score_summary,
+        staff_drums=staff_drums,
+    )
+
+
+async def published_midi_matches(
+    midi_signature: Callable[..., Awaitable[str]], published: str, *args: Any, **kwargs: Any
+) -> bool:
+    """Whether the published MIDI is this score's.
+
+    One built before drums were read from the staff still is, so the Song keeps
+    its instruments. Singing it again builds the new one.
+    """
+    return published == await midi_signature(*args, **kwargs) or published == await midi_signature(
+        *args, **kwargs, staff_drums=False
     )
 
 

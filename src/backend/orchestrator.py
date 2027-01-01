@@ -46,6 +46,7 @@ from src.backend.instrumental_midi_files import (
     INSTRUMENTAL_MIDI_STORAGE_PATH_KEYS,
     current_midi_signature,
     instrumental_midi_storage_path,
+    published_midi_matches,
     restore_published_midi,
 )
 from src.backend.mcp_client import McpRouter, McpToolError
@@ -6401,14 +6402,15 @@ class Orchestrator:
         )
         if not isinstance(performance_midi, dict) or not published:
             return score_summary
-        signature = await self.instrumental_midi_signature(
+        if not await published_midi_matches(
+            self.instrumental_midi_signature,
+            published,
             session_id,
             user_id=user_id,
             score_id=previous.get("score_id"),
             score_summary=score_summary,
             musicxml_path=musicxml_path,
-        )
-        if signature != published:
+        ):
             return score_summary
         return {**score_summary, "performance_midi": performance_midi}
 
@@ -10185,6 +10187,7 @@ class Orchestrator:
         score_id: Optional[str],
         score_summary: Optional[Dict[str, Any]],
         musicxml_path: Optional[Path] = None,
+        staff_drums: bool = True,
     ) -> str:
         """Return the source signature of the session's instrumental MIDI."""
         return await current_midi_signature(
@@ -10194,6 +10197,7 @@ class Orchestrator:
             score_id=score_id,
             score_summary=score_summary,
             musicxml_path=musicxml_path,
+            staff_drums=staff_drums,
         )
 
     async def _ensure_instrumental_midi_artifacts(

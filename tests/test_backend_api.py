@@ -55,7 +55,7 @@ from src.backend.orchestrator import (
     _ensure_job_input_storage,
     _resolve_job_input_snapshot_paths,
 )
-from src.backend.instrumental_midi_files import instrumental_midi_source_signature
+from src.backend.instrumental_midi_files import instrumental_midi_source_signature, published_midi_matches
 from src.backend.llm_prompt import LlmResponse, ToolCall
 from src.backend.playback_tokens import issue_playback_token
 from src.backend.quote_presentation import presentation_for_quote, presented_quote
@@ -12454,6 +12454,35 @@ def test_midi_source_signature_ignores_vocal_edits_when_parts_have_signatures(tm
     assert instrumental_midi_source_signature("score-a", musicxml, summary(piano="p2")) != base
     assert instrumental_midi_source_signature("score-a", musicxml, summary(candidate="c2")) != base
     assert instrumental_midi_source_signature("score-a", musicxml, summary(timing="t2")) != base
+
+
+def test_only_drums_without_numbers_get_a_new_midi_signature(tmp_path):
+    """Their old MIDI stays this score's until the Song is sung again. Every other score's is untouched."""
+    musicxml = tmp_path / "input.xml"
+    musicxml.write_bytes(_PIANO_SATB_FIXTURE.read_bytes())
+
+    def signatures(**instrument):
+        summary = {"parts": [{"instruments": [{"score_instrument_id": "P1-I1", **instrument}]}]}
+        return [
+            instrumental_midi_source_signature("score-a", musicxml, summary, staff_drums=staff_drums)
+            for staff_drums in (True, False)
+        ]
+
+    for unaffected in (
+        {"is_percussion": False, "midi_unpitched_notes": []},
+        {"is_percussion": True, "midi_unpitched_notes": [36]},
+    ):
+        new, old = signatures(**unaffected)
+        assert new == old
+
+    new, old = signatures(is_percussion=True, midi_unpitched_notes=[])
+    assert new != old
+
+    async def signature(*, staff_drums=True):
+        return new if staff_drums else old
+
+    for published, matches in ((new, True), (old, True), ("another", False)):
+        assert asyncio.run(published_midi_matches(signature, published)) is matches
 
 
 def test_midi_preparation_failure_still_sings_an_acappella_score(client):
