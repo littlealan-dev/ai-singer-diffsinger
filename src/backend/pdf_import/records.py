@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from src.backend import storage_client
@@ -24,7 +24,7 @@ class ImportErrorCode(Exception):
 
 
 def now():
-    return datetime.now(UTC)
+    return datetime.now(timezone.utc)
 
 
 def event(record, name, **fields):
