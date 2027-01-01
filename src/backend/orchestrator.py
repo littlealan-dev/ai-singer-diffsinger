@@ -45,7 +45,9 @@ from src.backend.instrumental_midi_files import (
     INSTRUMENTAL_MIDI_SIGNATURE_METADATA_KEY,
     INSTRUMENTAL_MIDI_STORAGE_PATH_KEYS,
     current_midi_signature,
+    has_drums_without_numbers,
     instrumental_midi_storage_path,
+    published_midi_matches,
     restore_published_midi,
 )
 from src.backend.mcp_client import McpRouter, McpToolError
@@ -6401,14 +6403,15 @@ class Orchestrator:
         )
         if not isinstance(performance_midi, dict) or not published:
             return score_summary
-        signature = await self.instrumental_midi_signature(
+        if not await published_midi_matches(
+            self.instrumental_midi_signature,
+            published,
             session_id,
             user_id=user_id,
             score_id=previous.get("score_id"),
             score_summary=score_summary,
             musicxml_path=musicxml_path,
-        )
-        if signature != published:
+        ):
             return score_summary
         return {**score_summary, "performance_midi": performance_midi}
 
@@ -10185,6 +10188,7 @@ class Orchestrator:
         score_id: Optional[str],
         score_summary: Optional[Dict[str, Any]],
         musicxml_path: Optional[Path] = None,
+        staff_drums: bool = True,
     ) -> str:
         """Return the source signature of the session's instrumental MIDI."""
         return await current_midi_signature(
@@ -10194,6 +10198,7 @@ class Orchestrator:
             score_id=score_id,
             score_summary=score_summary,
             musicxml_path=musicxml_path,
+            staff_drums=staff_drums,
         )
 
     async def _ensure_instrumental_midi_artifacts(
@@ -10383,6 +10388,47 @@ class Orchestrator:
             storage_paths[kind] = object_path
             paths.pop(path_key, None)
             paths[path_key.replace("Path", "StoragePath")] = object_path
+
+    async def remake_drum_midi(
+        self, session_id: str, snapshot: Dict[str, Any], *, user_id: Optional[str]
+    ) -> Dict[str, Any]:
+        """Give a Song whose drums have no sound numbers the MIDI that reads them from the staff.
+
+        Only MIDI already published for this score is replaced, and only once.
+        Its instruments are paid for, so nothing is charged. On a failure the
+        published MIDI stays. Returns the Song's snapshot, read again if it changed.
+        """
+        summary = snapshot.get("score_summary")
+        files = snapshot.get("files")
+        published = (
+            files.get(INSTRUMENTAL_MIDI_SIGNATURE_METADATA_KEY) if isinstance(files, dict) else None
+        )
+        if not published or not isinstance(summary, dict) or not has_drums_without_numbers(summary):
+            return snapshot
+        try:
+            score = dict(user_id=user_id, score_id=snapshot.get("score_id"), score_summary=summary)
+            if published != await self.instrumental_midi_signature(
+                session_id, **score, staff_drums=False
+            ):
+                return snapshot
+            _, publication = await self._ensure_instrumental_midi_artifacts(
+                session_id, score_summary=summary, user_id=user_id, job_id=f"open-{uuid.uuid4().hex}"
+            )
+            # None: another request remade it after this snapshot was read.
+            if publication:
+                paths = await asyncio.to_thread(self._finalize_instrumental_midi_files, publication)
+                await asyncio.to_thread(
+                    self._upload_instrumental_midi_files, publication, paths,
+                    user_id=user_id, session_id=session_id,
+                )
+                await self._publish_instrumental_midi_session_state(
+                    session_id, publication, user_id=user_id
+                )
+        except Exception:
+            self._logger.exception("instrumental_midi_drum_remake_failed session=%s", session_id)
+            return snapshot
+        self._logger.info("instrumental_midi_drums_remade session=%s", session_id)
+        return await self._sessions.get_snapshot(session_id, user_id)
 
     async def restore_instrumental_midi(
         self,

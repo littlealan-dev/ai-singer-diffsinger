@@ -8,6 +8,8 @@ Refer to the original PDF and fix Fermata's MusicXML file so that it is 100% cor
 
 Transcribe what the PDF shows, even where you would expect something else. Don't assume. If you can't see something clearly, try zooming in further.
 
+**Percussion sounds.** The PDF doesn't print which sound an unpitched percussion note makes, so add it from the musical context. Give each sound its own `score-instrument` and `midi-instrument` (`midi-channel` 10, plus `midi-unpitched`), and link every note to its sound with `instrument`. `midi-unpitched` is the General MIDI key plus 1: bass drum is key 36, so write 37.
+
 Before you submit, re-engrave your file back to PDF with the engrave_check tool and check that it is 100% correct against the original PDF, except the page layout.
 
 You can use any tool available, and your musical knowledge. But you cannot use an OMR tool: you have to do the OMR yourself, if needed. You cannot use an existing score of the same song from an online library as a reference. The original PDF file is the only source of truth.

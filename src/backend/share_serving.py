@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 from src.backend import share_preview, songs
 from src.backend.config import Settings
-from src.backend.instrumental_midi_files import INSTRUMENTAL_MIDI_SIGNATURE_METADATA_KEY
+from src.backend.instrumental_midi_files import INSTRUMENTAL_MIDI_SIGNATURE_METADATA_KEY, published_midi_matches
 from src.backend.message_catalog import backend_message
 from src.backend.score_thumbnail import (
     load_thumbnail, render_thumbnail, store_thumbnail, stored_version as stored_thumbnail_version,
@@ -417,7 +417,9 @@ async def serve_instrumental_midi(
         musicxml_path = None if touch else await sessions.ensure_active_musicxml(
             session_id, user_id, touch=False
         )
-        current_signature = await midi_signature(
+        matches = await published_midi_matches(
+            midi_signature,
+            published_signature,
             session_id,
             user_id=user_id,
             score_id=snapshot.get("score_id"),
@@ -428,7 +430,7 @@ async def serve_instrumental_midi(
         raise HTTPException(
             status_code=404, detail="Instrumental MIDI is unavailable for this score."
         ) from exc
-    if published_signature != current_signature:
+    if not matches:
         raise HTTPException(status_code=404, detail="Instrumental MIDI is unavailable for this score.")
     key = (
         "instrumental_midi_expanded_path"

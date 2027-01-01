@@ -31,7 +31,9 @@ STAFF_POSITION_DRUM_KEYS = {
     ("F5", "normal"): 50,
     ("E5", "normal"): 48,
     ("D5", "normal"): 47,
+    ("B4", "normal"): 45,
     ("A4", "normal"): 43,
+    ("G4", "normal"): 41,
 }
 
 
@@ -243,8 +245,8 @@ def _restore_unpitched_midi_pitches(
     part and discards each ``note/instrument`` route. Its MIDI writer then
     emits that first instrument's pitch for every note (commonly bass drum).
     MusicXML's ``midi-unpitched`` is the explicit source fact for a route. For
-    user-assignable routes without one, common staff positions and noteheads
-    provide a limited mapping. Unmapped notes retain music21's fallback.
+    drum routes without one, common positions and noteheads on a five-line
+    staff provide a limited mapping. Unmapped notes retain music21's fallback.
     Attach mapped keys to parsed atomic Unpitched notes before repeat expansion.
     """
     source_pitches_by_part = _unpitched_midi_pitches_by_part(source_path, user_assignable_ids or set())
@@ -258,6 +260,8 @@ def _restore_unpitched_midi_pitches(
         # behaviour rather than shifting drum pitches onto later notes.
         if len(parsed_notes) != len(source_pitches):
             continue
+        if any(pitch is not None for pitch in source_pitches):
+            _use_percussion_channel(part)
         for parsed_note, midi_pitch in zip(parsed_notes, source_pitches):
             if midi_pitch is None:
                 continue
@@ -265,6 +269,18 @@ def _restore_unpitched_midi_pitches(
             percussion_instrument.midiChannel = 9
             percussion_instrument.percMapPitch = midi_pitch
             parsed_note.storedInstrument = percussion_instrument
+
+
+def _use_percussion_channel(part: stream.Part) -> None:
+    """music21 writes only its percussion instruments to MIDI's drum channel."""
+    declared = part.getInstrument(returnDefault=False)
+    if declared is None or isinstance(declared, instrument.UnpitchedPercussion):
+        return
+    drums = instrument.UnpitchedPercussion()
+    for field in ("partId", "partName", "partAbbreviation", "instrumentId", "instrumentName"):
+        setattr(drums, field, getattr(declared, field))
+    drums.midiChannel = 9
+    part.replace(declared, drums, recurse=True)
 
 
 def _atomic_unpitched_notes(part: stream.Part) -> List[note.Unpitched]:
@@ -286,16 +302,25 @@ def _unpitched_midi_pitches_by_part(
     user_assignable_ids = user_assignable_ids or set()
     result: Dict[str, List[int | None]] = {}
     pitches_by_part_and_instrument: Dict[str, Dict[str, int]] = {}
+    drum_part_ids: set[str] = set()
+    first_instrument_ids: Dict[str, str] = {}
     for score_part in _children_named(_first_child_named(root, "part-list"), "score-part"):
         raw_part_id = str(score_part.attrib.get("id") or "")
         pitches_by_instrument_id: Dict[str, int] = {}
+        is_drums = raw_part_id in user_assignable_ids
         for midi_instrument in _children_named(score_part, "midi-instrument"):
             instrument_id = str(midi_instrument.attrib.get("id") or "")
             pitch = _valid_midi_unpitched(_child_text(midi_instrument, "midi-unpitched"))
             if instrument_id and pitch is not None:
                 pitches_by_instrument_id[instrument_id] = pitch
-        if not pitches_by_instrument_id and raw_part_id not in user_assignable_ids:
+            is_drums = is_drums or _child_text(midi_instrument, "midi-channel") == "10"
+        if not pitches_by_instrument_id and not is_drums:
             continue
+        if is_drums:
+            drum_part_ids.add(raw_part_id)
+        first_instrument = _first_child_named(score_part, "score-instrument")
+        if first_instrument is not None:
+            first_instrument_ids[raw_part_id] = str(first_instrument.attrib.get("id") or "")
         result[raw_part_id] = []
         pitches_by_part_and_instrument[raw_part_id] = pitches_by_instrument_id
 
@@ -303,28 +328,29 @@ def _unpitched_midi_pitches_by_part(
         raw_part_id = str(raw_part.attrib.get("id") or "")
         if raw_part_id not in result:
             continue
-        for source_note in _descendants_named(raw_part, "note"):
-            if _first_child_named(source_note, "unpitched") is None:
+        staff_lines: Dict[str, str] = {}
+        for element in raw_part.iter():
+            if _local_name(element.tag) == "staff-details":
+                lines = _child_text(element, "staff-lines")
+                if lines:
+                    staff_lines[element.attrib.get("number") or "1"] = lines
                 continue
-            if raw_part_id in user_assignable_ids:
-                unpitched = _first_child_named(source_note, "unpitched")
-                step = _child_text(unpitched, "display-step")
-                octave = _child_text(unpitched, "display-octave")
-                notehead = _child_text(source_note, "notehead") or "normal"
-                result[raw_part_id].append(
-                    STAFF_POSITION_DRUM_KEYS.get((f"{step}{octave}", notehead))
-                    if step and octave else None
-                )
+            unpitched = _first_child_named(element, "unpitched") if _local_name(element.tag) == "note" else None
+            if unpitched is None:
                 continue
-            source_instrument = _first_child_named(source_note, "instrument")
+            source_instrument = _first_child_named(element, "instrument")
             instrument_id = (
                 str(source_instrument.attrib.get("id") or "")
                 if source_instrument is not None
-                else ""
+                else first_instrument_ids.get(raw_part_id, "")
             )
-            result[raw_part_id].append(
-                pitches_by_part_and_instrument[raw_part_id].get(instrument_id)
-            )
+            pitch = pitches_by_part_and_instrument[raw_part_id].get(instrument_id)
+            # One line holds one instrument, such as a tambourine: its place names no drum.
+            lines = staff_lines.get(_child_text(element, "staff") or "1", "5")
+            if pitch is None and raw_part_id in drum_part_ids and lines == "5":
+                place = f"{_child_text(unpitched, 'display-step')}{_child_text(unpitched, 'display-octave')}"
+                pitch = STAFF_POSITION_DRUM_KEYS.get((place, _child_text(element, "notehead") or "normal"))
+            result[raw_part_id].append(pitch)
     return result
 
 
@@ -344,10 +370,6 @@ def _children_named(element: ElementTree.Element | None, name: str) -> List[Elem
     if element is None:
         return []
     return [child for child in element if _local_name(child.tag) == name]
-
-
-def _descendants_named(element: ElementTree.Element, name: str) -> List[ElementTree.Element]:
-    return [child for child in element.iter() if _local_name(child.tag) == name]
 
 
 def _first_child_named(element: ElementTree.Element | None, name: str) -> ElementTree.Element | None:

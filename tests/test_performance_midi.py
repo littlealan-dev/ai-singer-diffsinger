@@ -6,7 +6,11 @@ from tempfile import TemporaryDirectory
 import pytest
 from music21 import converter, midi, tempo
 
-from src.musicxml.performance_midi import PERFORMANCE_MIDI_VERSION, build_instrumental_performance_midis
+from src.musicxml.performance_midi import (
+    PERFORMANCE_MIDI_VERSION,
+    STAFF_POSITION_DRUM_KEYS,
+    build_instrumental_performance_midis,
+)
 
 
 PIANO_REPEAT_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -214,51 +218,86 @@ def test_preserves_per_note_musicxml_percussion_routes() -> None:
     assert note_pitches == [36, 38, 42]
 
 
-def test_unassigned_drum_staff_keys_keep_unmapped_music21_fallback(tmp_path: Path) -> None:
-    def score_xml(midi_declaration: str) -> str:
-        notes = "".join(
-            f'<note><unpitched><display-step>{step}</display-step><display-octave>{octave}</display-octave></unpitched>'
-            f'<duration>1</duration><type>quarter</type><instrument id="D-I1"/>{notehead}</note>'
-            for step, octave, notehead in [
-                ("G", 5, "<notehead>x</notehead>"),
-                ("C", 5, "<notehead>x</notehead>"),
-                ("F", 4, ""),
-                ("B", 4, ""),
-            ]
-        )
-        return (
-            '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
-            '<part-list><score-part id="D"><part-name>Drum Set</part-name>'
-            '<score-instrument id="D-I1"><instrument-name>Drum Set</instrument-name></score-instrument>'
-            f'{midi_declaration}</score-part></part-list><part id="D"><measure number="1">'
-            '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>'
-            '<clef><sign>percussion</sign></clef></attributes>'
-            f'{notes}</measure></part></score-partwise>'
-        )
+DRUM_KIT = '<midi-instrument id="D-I1"><midi-channel>10</midi-channel></midi-instrument>'
 
-    def pitches(source: Path, output: Path) -> list[int]:
-        result = build_instrumental_performance_midis(
-            source, original_output_path=output, expanded_output_path=output.with_name(output.stem + "-expanded.mid")
-        )
-        assert result["original_midi_available"] is True
-        midi_file = midi.MidiFile()
-        midi_file.open(str(output))
-        midi_file.read()
-        midi_file.close()
-        return [
-            event.pitch for track in midi_file.tracks for event in track.events
-            if event.type == midi.ChannelVoiceMessages.NOTE_ON and event.velocity > 0
-        ]
 
-    unassigned = tmp_path / "unassigned.musicxml"
-    unassigned.write_text(score_xml(""), encoding="utf-8")
-    standard = tmp_path / "standard.musicxml"
-    standard.write_text(
-        score_xml('<midi-instrument id="D-I1"><midi-channel>10</midi-channel></midi-instrument>'),
+def _drum_pitches(tmp_path: Path, notes, *, declaration: str = "", attributes: str = "") -> list[int]:
+    """The MIDI keys a drum part plays. Each note is (place, notehead, its instrument)."""
+    score_notes = "".join(
+        f"<note><unpitched><display-step>{place[0]}</display-step><display-octave>{place[1]}</display-octave>"
+        "</unpitched><duration>1</duration>"
+        + (f'<instrument id="{instrument_id}"/>' if instrument_id else "")
+        + "<type>quarter</type>"
+        + (f"<notehead>{notehead}</notehead>" if notehead else "")
+        + "</note>"
+        for place, notehead, instrument_id in notes
+    )
+    source = tmp_path / "drums.musicxml"
+    source.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0">'
+        '<part-list><score-part id="D"><part-name>Drum Set</part-name>'
+        '<score-instrument id="D-I1"><instrument-name>Drum Set</instrument-name></score-instrument>'
+        f'{declaration}</score-part></part-list><part id="D"><measure number="1">'
+        f"<attributes><divisions>1</divisions><time><beats>{len(notes)}</beats><beat-type>4</beat-type></time>"
+        f"<clef><sign>percussion</sign></clef>{attributes}</attributes>"
+        f"{score_notes}</measure></part></score-partwise>",
         encoding="utf-8",
     )
-    fallback = pitches(standard, tmp_path / "standard.mid")[3]
-    assert pitches(unassigned, tmp_path / "unassigned.mid") == [42, 37, 36, fallback]
+    output = tmp_path / "drums.mid"
+    result = build_instrumental_performance_midis(
+        source, original_output_path=output, expanded_output_path=tmp_path / "drums-expanded.mid"
+    )
+    assert result["original_midi_available"] is True
+    midi_file = midi.MidiFile()
+    midi_file.open(str(output))
+    midi_file.read()
+    midi_file.close()
+    played = [
+        event for track in midi_file.tracks for event in track.events
+        if event.type == midi.ChannelVoiceMessages.NOTE_ON and event.velocity > 0
+    ]
+    if any(event.pitch in STAFF_POSITION_DRUM_KEYS.values() for event in played):
+        # Another program plays the downloaded MIDI as drums on this channel only.
+        assert {event.channel for event in played} == {10}
+    return [event.pitch for event in played]
+
+
+@pytest.mark.parametrize("declaration", ["", DRUM_KIT], ids=["no kit declared", "kit declared"])
+@pytest.mark.parametrize("instrument_id", ["D-I1", None], ids=["named", "unnamed"])
+def test_drums_without_numbers_are_read_from_the_staff(tmp_path, declaration, instrument_id) -> None:
+    notes = [
+        (place, head, instrument_id)
+        for place, head in [("G5", "x"), ("C5", "x"), ("F4", None), ("C5", "normal"), ("B4", None), ("G4", None)]
+    ]
+    assert _drum_pitches(tmp_path, notes, declaration=declaration) == [42, 37, 36, 38, 45, 41]
+
+
+def test_a_place_with_no_known_drum_keeps_music21s_sound(tmp_path) -> None:
+    pitches = _drum_pitches(tmp_path, [("F4", None, None), ("C6", "x", None)], declaration=DRUM_KIT)
+    assert pitches[0] == 36
+    assert pitches[1] not in STAFF_POSITION_DRUM_KEYS.values()
+
+
+def test_one_line_percussion_is_not_read_as_a_drum_kit(tmp_path) -> None:
+    one_line = "<staff-details><staff-lines>1</staff-lines></staff-details>"
+    assert 35 not in _drum_pitches(tmp_path, [("E4", None, None)], declaration=DRUM_KIT, attributes=one_line)
+
+
+def test_the_scores_own_drum_numbers_win_and_the_staff_fills_the_rest(tmp_path) -> None:
+    declaration = (
+        '<score-instrument id="D-I2"><instrument-name>Cowbell</instrument-name></score-instrument>'
+        + DRUM_KIT
+        + '<midi-instrument id="D-I2"><midi-channel>10</midi-channel><midi-unpitched>57</midi-unpitched></midi-instrument>'
+    )
+    notes = [("F4", None, "D-I2"), ("F4", None, "D-I1"), ("C5", None, None)]
+    assert _drum_pitches(tmp_path, notes, declaration=declaration) == [56, 36, 38]
+
+
+def test_one_numbered_instrument_plays_notes_that_do_not_name_it(tmp_path) -> None:
+    tambourine = (
+        '<midi-instrument id="D-I1"><midi-channel>10</midi-channel><midi-unpitched>55</midi-unpitched></midi-instrument>'
+    )
+    assert _drum_pitches(tmp_path, [("F4", None, None), ("C5", None, None)], declaration=tambourine) == [54, 54]
 
 
 def test_performance_midi_version_rebuilds_unassigned_drum_track() -> None:
