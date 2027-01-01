@@ -22,8 +22,8 @@ esac
 
 @pytest.fixture
 def run(tmp_path):
-    """Runs a script of a copy of the repository's scripts and settings, without the sandbox's names. Returns what gcloud
-    was asked, and the output."""
+    """Runs a script of a copy of the repository's scripts and settings, without the sandbox's names
+    and with PDF import off. Returns what gcloud was asked, and the output."""
     for folder in ("scripts", "env"):
         (tmp_path / folder).mkdir()
     for path in [*ROOT.glob("scripts/*_prod.sh"), *ROOT.glob("scripts/lib/*.sh"), *ROOT.glob("env/prod*.env")]:
@@ -46,7 +46,8 @@ def run(tmp_path):
         return calls.read_text().splitlines(), done.stdout + done.stderr
 
     go.settings = tmp_path / "env/prod.env"
-    go.settings.write_text(re.sub(r"(?m)^(PDF_IMPORT_SANDBOX_(?:INSTANCE|TEMPLATE)=).*", r"\1", go.settings.read_text()))
+    settings = re.sub(r"(?m)^(PDF_IMPORT_SANDBOX_(?:INSTANCE|TEMPLATE)=).*", r"\1", go.settings.read_text())
+    go.settings.write_text(re.sub(r"(?m)^PDF_IMPORT_ENABLED=.*", "PDF_IMPORT_ENABLED=false", settings))
     go.private = tmp_path / "env/prod.private.env"
     return go
 
@@ -111,7 +112,7 @@ def test_the_clean_up_calls_the_api_as_the_jobs_account(run):
 
 def test_the_api_never_opens_pdf_import_to_everyone_by_accident(run):
     api = "deploy_backend_cpu_prod.sh"
-    run(api)  # as committed: off
+    run(api)  # off
     run.settings.write_text(run.settings.read_text() + "PDF_IMPORT_ENABLED=true\n")
     calls, out = run(api, ok=False)
     assert "opens it to every user" in out and calls == []

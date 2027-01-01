@@ -18,9 +18,8 @@ export const ANNOUNCEMENTS: Announcement[] = [
     title: 'SightSinger 2.3.0 Update',
     content: '- **PDF upload is now supported**: AI turns a PDF exported from music notation software into MusicXML, ready to be sung.\n\n- **Credit Packs**: now available for every plan, up to 5 at a time.\n\n**Also new in 2.x**: Reverb, Download zip, Sing All, My Songs and song sharing.',
     effect: 'none',
-    // Temporary, so nobody sees it: set both to the day PDF import opens to everyone.
-    date: '2099-01-01',
-    effectiveFrom: '2099-01-01',
+    date: '2027-01-01',
+    effectiveFrom: '2027-01-01',
   },
   {
     id: 'version_2_2_0',
