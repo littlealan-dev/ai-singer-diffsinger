@@ -1,0 +1,85 @@
+{
+  "name": "SightSinger · Cantonese · Approach A",
+  "version": 1,
+  "scope": "Listening baseline accepted for 海闊天空. Other scores remain unvalidated.",
+  "language": "yue",
+  "cantonese_mode": "tonal",
+  "revision": "e4f9f4a627820968f3ad2c2e6e74b2a99cf7f833",
+  "chimera": {
+    "revision": "ee2eb0281ac72d1f1dda711ede810908f28b05dc",
+    "wrapper": "r11",
+    "sampleRate": 48000,
+    "combinedSinger": false,
+    "vibrato": 10,
+    "source": {},
+    "files_sha256": {
+      "chimera_sing.wasm": "05ccaebf947dba3930fbc2a333f5321408d0816f51c103130f8338c2e6ee6c03",
+      "lyrics.mjs": "bbc28eca41781ee95a0aec2868336d0eef52e15be55afe8fc6fd0c6b5419e652",
+      "cmudict.txt.gz": "336293a10a93c3ba183483308a22eab8e2b6a5e1ac91262dd0d3d4b85da285b5"
+    }
+  },
+  "pronunciation": "Keep Round 11 pronunciation and apply the matching pitch array once on the syllable attack. Melisma continuations and non-tonal mode receive no additional pitch gestures.",
+  "pitch": {
+    "reference_intensity_percent": 80,
+    "calibration": "Values already include the reference intensity. Apply directly.",
+    "selector": "Jyutping tone digit",
+    "units": {
+      "st": "semitones",
+      "len": "fraction of the fitted vowel",
+      "max": "seconds"
+    },
+    "fixed_across_tempos_and_note_lengths": true,
+    "by_tone": {
+      "1": [],
+      "2": [
+        {
+          "at": "start",
+          "st": -2.32,
+          "len": 0.18,
+          "max": 0.12
+        }
+      ],
+      "3": [],
+      "4": [],
+      "5": [
+        {
+          "at": "start",
+          "st": -2.46,
+          "len": 0.19,
+          "max": 0.095
+        }
+      ],
+      "6": []
+    }
+  },
+  "voices": {
+    "female": {
+      "range": "soprano",
+      "body": {
+        "female": 1,
+        "child": 0
+      },
+      "octave_offset_semitones": 0
+    },
+    "male": {
+      "range": "tenor",
+      "body": {
+        "female": 0,
+        "child": 0
+      },
+      "octave_offset_semitones": -12
+    }
+  },
+  "reference": {
+    "title": "海闊天空",
+    "musicxml_sha256": "f4f2c76683bf657375d1b1dde5f983232fd22aac7bd0cd26b458e4dc9551365b",
+    "player_sha256": "a31103c1e6b656ec7ffd9beb9fd3718e3de9a59818c86e92790299781c1eedd5",
+    "player_defaults": {
+      "tempo_bpm": 84,
+      "transpose_semitones": 0,
+      "voice": "female",
+      "tonal": true
+    },
+    "arrangement": "Lead only, with repeats and sung ad-libs. Omit intro, bridge, instrumental breaks, overlapping responses and instrumental outro."
+  }
+}

@@ -18,7 +18,8 @@
       "supported_range": "C4 - A5",
       "languages": [
         "en",
-        "de"
+        "de",
+        "zh-yue"
       ],
       "language_details": {
         "en": {
@@ -29,6 +30,18 @@
           "label": "German",
           "aliases": [
             "Deutsch"
+          ]
+        },
+        "zh-yue": {
+          "label": "Cantonese Chinese",
+          "romanization": "Jyutping",
+          "aliases": [
+            "Cantonese",
+            "Yue Chinese",
+            "粤语",
+            "廣東話",
+            "粵語",
+            "广东话"
           ]
         }
       },
@@ -120,7 +133,8 @@
       "supported_range": "G3 - D5",
       "languages": [
         "en",
-        "de"
+        "de",
+        "zh-yue"
       ],
       "language_details": {
         "en": {
@@ -131,6 +145,18 @@
           "label": "German",
           "aliases": [
             "Deutsch"
+          ]
+        },
+        "zh-yue": {
+          "label": "Cantonese Chinese",
+          "romanization": "Jyutping",
+          "aliases": [
+            "Cantonese",
+            "Yue Chinese",
+            "粤语",
+            "廣東話",
+            "粵語",
+            "广东话"
           ]
         }
       },
@@ -222,7 +248,8 @@
       "supported_range": "C3 - A4",
       "languages": [
         "en",
-        "de"
+        "de",
+        "zh-yue"
       ],
       "language_details": {
         "en": {
@@ -233,6 +260,18 @@
           "label": "German",
           "aliases": [
             "Deutsch"
+          ]
+        },
+        "zh-yue": {
+          "label": "Cantonese Chinese",
+          "romanization": "Jyutping",
+          "aliases": [
+            "Cantonese",
+            "Yue Chinese",
+            "粤语",
+            "廣東話",
+            "粵語",
+            "广东话"
           ]
         }
       },
@@ -324,7 +363,8 @@
       "supported_range": "E2 - D4",
       "languages": [
         "en",
-        "de"
+        "de",
+        "zh-yue"
       ],
       "language_details": {
         "en": {
@@ -335,6 +375,18 @@
           "label": "German",
           "aliases": [
             "Deutsch"
+          ]
+        },
+        "zh-yue": {
+          "label": "Cantonese Chinese",
+          "romanization": "Jyutping",
+          "aliases": [
+            "Cantonese",
+            "Yue Chinese",
+            "粤语",
+            "廣東話",
+            "粵語",
+            "广东话"
           ]
         }
       },
@@ -356,10 +408,7 @@
         "glide": 0.06,
         "vibrato": 15,
         "drift": 2.5,
-        "articOffsets": {
-          "larynx": -0.5,
-          "lipProt": 0.1
-        },
+        "articOffsets": {},
         "articHold": {},
         "bodyShape": {
           "scale": 1.1,
@@ -400,7 +449,20 @@
             "female": 0,
             "child": 0
           },
-          "synthesis_control_defaults": {}
+          "synthesis_control_defaults": {
+            "articOffsets": {
+              "larynx": -0.5,
+              "lipProt": 0.1
+            }
+          }
+        },
+        "en": {
+          "synthesis_control_defaults": {
+            "articOffsets": {
+              "larynx": -0.5,
+              "lipProt": 0.1
+            }
+          }
         }
       }
     },
@@ -2255,6 +2317,17 @@
               "description": "Eligible phase rotation threshold."
             }
           }
+        },
+        "cantonese_mode": {
+          "type": "string",
+          "enum": [
+            "non-tonal",
+            "tonal"
+          ],
+          "default": "non-tonal",
+          "writable": true,
+          "language": "zh-yue",
+          "description": "Cantonese only. Use non-tonal for melody-only or classical singing and tonal for Cantopop-style rising tones 2 and 5. Both use Hong Kong Cantonese pronunciation."
         }
       },
       "pitch_policy": {
@@ -2305,7 +2378,7 @@
         "gt_f0": "dry RMVPE"
       },
       "runtime": {
-        "bundle": "satb-candidate-v1",
+        "bundle": "satb-candidate-v2",
         "device": "cuda",
         "sampleRate": 48000,
         "lead_s": 0.4,

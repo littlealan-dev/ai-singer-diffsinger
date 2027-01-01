@@ -139,7 +139,12 @@ def project(score, args, template, policy, limit):
     if cantonese:
         from .cantonese import resolve_notes
 
-        resolve_notes(notes, args.get("cantonese_mode", "non-tonal"))
+        # Render the confirmed mode. Offline score probes may omit a quote.
+        if "_chimera" in args:
+            mode = args["_chimera"]["controls"].get("cantonese_mode", "non-tonal")
+        else:
+            mode = args.get("cantonese_mode", "non-tonal")
+        resolve_notes(notes, mode)
     pitches = [n["midi"] for n in notes]
     low, high = RANGES[template]
     shift = (

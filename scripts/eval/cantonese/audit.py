@@ -16,11 +16,11 @@ import wave
 import xml.etree.ElementTree as ET
 
 import numpy as np
-import ToJyutping
 from ToJyutping.Trie import root
 
 from src.api.score import parse_score
 from src.chimera import engine
+from src.pronunciation.cantonese import readings
 
 BASE = Path('tmp/yue')
 NOTES = ('C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B')
@@ -97,7 +97,7 @@ def blocks(a,n):
     return [a[i:i+n] for i in range(0,len(a),n)]
 
 def read_line(s):
-    return [v for k,v in ToJyutping.get_jyutping_list(s)]
+    return readings(s)
 
 def generate():
     cases={}

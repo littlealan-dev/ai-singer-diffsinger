@@ -1,5 +1,5 @@
 {
-  "bundle": "satb-candidate-v1",
+  "bundle": "satb-candidate-v2",
   "soulx_revision": "81aeb3ae772c70093c3de74dc23c92d983801ae4",
   "sha256": {
     "models/model-svc.pt": "38e72d9e15be6eef3cc937daaf81421a7b5b546816786530bb9aa346cee5d43c",
@@ -27,6 +27,6 @@
     "code/soulxsinger/utils/data_processor.py": "14baf4c7784cea85bd58f0c29bd504d3ae46809931c0d40b16183a39581290cb",
     "code/soulxsinger/utils/file_utils.py": "92d85ccfba78b03a14dc8cbe4ebbcb24390ef0f21c0b74308fea2aae751f96d5",
     "code/soulxsinger/utils/pitch_utils.py": "9efd749c7d3df17f27f39c8a73ee4228c713e3202359fe1411bc12a482c73023",
-    "chimera_sing.wasm": "90206d15baf52c0c91f2729583181ccd5e5b62586741776ed4d316cd0a486c1b"
+    "chimera_sing.wasm": "222f972f8940a58a98f60f3d7a1a8d2566b40e3db9c7a8f5f5009561bf9fda17"
   }
 }

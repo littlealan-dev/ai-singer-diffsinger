@@ -29,7 +29,7 @@ async function main() {
     return { ...api.call("version"), articulators: api.call("articulators"), node: process.version };
   }
   const { projection, controls, limit } = JSON.parse(readFileSync(0, "utf8"));
-  const { body, vibrato, articHold, articOffsets, bodyShape, vowelRounding, dsp, soulx, ...source } = controls;
+  const { body, vibrato, articHold, articOffsets, bodyShape, vowelRounding, dsp, soulx, cantonese_mode, ...source } = controls;
   const { notes, language } = projection;
   if (language === "en") {
     const dict = gunzipSync(readFileSync(new URL("./cmudict.txt.gz", import.meta.url)));
@@ -41,9 +41,10 @@ async function main() {
   if (warnings.length) throw Error(warnings.slice(0, 3).join(" / "));
   const song = {
     sampleRate: 48000, language, body, bodyShape, combinedSinger: Boolean(soulx), vowelRounding: vowelRounding?.amount, vibrato, source, articHold, articOffsets, tail: 0.6,
-    notes: notes.map(({ t, dur, midi }, i) => {
+    notes: notes.map(({ t, dur, midi, pitch }, i) => {
       const syl = syls[i];
       if (!syl || !syl.nucleus) throw Error("Missing lyric nucleus");
+      if (language === "yue" && pitch && !syl.melisma) syl.pitch = pitch;
       return { t: t+0.4, dur, midi, syl };
     }),
   };

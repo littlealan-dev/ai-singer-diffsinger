@@ -36,9 +36,14 @@ def revision():
             "engine.py",
             "catalog.py",
             "composite.py",
+            "cantonese.py",
         )
     ]
     files += sorted(PACKAGE.glob("*.py"))
+    files += [
+        ROOT.parent / "pronunciation" / name
+        for name in ("cantonese.py", "yue_hk.json", "yue.tsv.gz")
+    ]
     return digest(
         [
             INDEX,
@@ -68,7 +73,18 @@ def leaves(data, prefix=""):
 def effective(profile, language):
     if language not in profile["languages"]:
         raise ValueError("Unsupported singer language")
-    return merge(profile, profile["language_overrides"].get(language, {}))
+    result = merge(profile, profile["language_overrides"].get(language, {}))
+    result["selected_language"] = language
+    return result
+
+
+def _fields(caps, profile):
+    language = (profile or {}).get("selected_language")
+    return {
+        k: spec
+        for k, spec in caps["controls"].items()
+        if not language or spec.get("language", language) == language
+    }
 
 
 def _schema(fields, limits, *, public):
@@ -109,7 +125,7 @@ def schema(profile=None, caps=None):
         "properties": {
             "pitch_policy": {"type": "string", "enum": c["pitch_policy"]["enum"]},
             "base_take_id": {"type": "string", "minLength": 1},
-            "controls": _schema(c["controls"], limits, public=True),
+            "controls": _schema(_fields(c, profile), limits, public=True),
         },
     }
 
@@ -123,7 +139,7 @@ def defaults(fields):
 def resolve(profile, language, patch, base=None, caps=None):
     c = caps or capabilities()
     p = effective(profile, language)
-    fields = c["controls"]
+    fields = _fields(c, p)
     rules = schema(p, c)["properties"]["controls"]
     edits = validate(patch, rules)
     start = merge(defaults(fields), p["synthesis_control_defaults"])
@@ -163,7 +179,7 @@ def validate_profile(p, c):
         or p.get("fit_template") not in RANGES
         or p.get("voice_colors") != []
         or not p.get("languages")
-        or not set(p["languages"]) <= {"en", "de"}
+        or not set(p["languages"]) <= {"en", "de", "zh-yue"}
         or set(p["language_details"]) != set(p["languages"])
         or p["language_overrides"].keys() - set(p["languages"])
     ):
@@ -172,7 +188,11 @@ def validate_profile(p, c):
     public = _schema(fields, {}, public=True)["properties"]
     if (
         set(public)
-        != set(SOURCE) | {"articHold", "articOffsets", "dsp", "vowelRounding"}
+        != set(SOURCE)
+        | {"articHold", "articOffsets", "dsp", "vowelRounding", "cantonese_mode"}
+        or fields["cantonese_mode"].get("language") != "zh-yue"
+        or fields["cantonese_mode"].get("type") != "string"
+        or fields["cantonese_mode"].get("enum") != ["non-tonal", "tonal"]
         or set(public["dsp"]["properties"]) != {"resonance"}
         or set(public["dsp"]["properties"]["resonance"]["properties"])
         != {"reference_strength", "envelope_shift_down_fraction", "low_weight_db"}

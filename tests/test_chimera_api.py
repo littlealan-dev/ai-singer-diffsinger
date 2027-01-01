@@ -276,7 +276,8 @@ def test_sing_all_verse_at_dispatch(singer, monkeypatch, tmp_path, loaded, combi
     asyncio.run(scenario())
 
 
-def test_soulx_quote_and_confirm(client, monkeypatch):
+@pytest.mark.parametrize("mode", [None, "non-tonal", "tonal"])
+def test_soulx_quote_and_confirm(client, monkeypatch, mode):
     from src.api.voicebank_cache import get_manifest_voicebank_metadata
     from src.chimera import engine
 
@@ -297,8 +298,11 @@ def test_soulx_quote_and_confirm(client, monkeypatch):
         "vowelRounding": {"amount": 0.6},
         "dsp": {"resonance": {"low_weight_db": 2.6}},
     }
+    language = "zh-yue" if mode else "de"
+    if mode == "tonal":
+        edits["cantonese_mode"] = mode
     sid, model, started = _alto_verse_1_client(
-        test_client, app, voicebank=voice, language="de", chimera={"controls": edits}
+        test_client, app, voicebank=voice, language=language, chimera={"controls": edits}
     )
 
     def send(message):
@@ -306,7 +310,10 @@ def test_soulx_quote_and_confirm(client, monkeypatch):
         assert response.status_code == 200
         return response.json()
 
-    msg = send("Rounder alto in German")
+    msg = send(f"Rounder alto in {mode} Cantonese" if mode else "Rounder alto in German")
+    if mode:
+        assert "| Cantonese mode |" in msg["message"]
+        assert ("non-tonal → tonal" if mode == "tonal" else "non-tonal") in msg["message"]
     assert (
         "dsp.resonance.low_weight_db" in msg["message"]
         and "53 s per credit" in msg["message"]
@@ -316,8 +323,10 @@ def test_soulx_quote_and_confirm(client, monkeypatch):
     ] == [0, 0.6]
     send("yes")
     frozen = started["arguments"]["_chimera"]
+    assert frozen["language"] == language
+    assert frozen["controls"].get("cantonese_mode") == mode
     assert (
-        frozen["controls"]["vibrato"] == 15
+        frozen["controls"]["vibrato"] == (10 if mode else 15)
         and frozen["controls"]["dsp"]["resonance"]["low_weight_db"] == 2.6
     )
     assert frozen["engine"] == "chimera_soulx"

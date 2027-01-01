@@ -1,6 +1,6 @@
 # Combined CHIMERA + SoulX singers
 
-The [development manifest](../../env/voicebank_manifest.dev.json) enables four English and German lyric singers. The two rehearsal voices are retired from discovery. Their [fixture](../../tests/fixtures/chimera_pilot.json) keeps the earlier CPU path testable. The production manifest has no combined singers.
+The [development manifest](../../env/voicebank_manifest.dev.json) enables four singers for English, German and Cantonese (`zh-yue`). The two rehearsal voices are retired from discovery. Their [fixture](../../tests/fixtures/chimera_pilot.json) keeps the earlier CPU path testable. The production manifest has no combined singers.
 
 | Profile | VocalSet reference | Voice |
 | --- | --- | --- |
@@ -8,6 +8,12 @@ The [development manifest](../../env/voicebank_manifest.dev.json) enables four E
 | `chimera_soulx_alto` | F8 | Female alto with a different range and a German body blend |
 | `chimera_soulx_tenor` | M5 | Male tenor |
 | `chimera_soulx_bass` | M8 | Male bass with the tuned vocal tract, rounded vowels and deeper resonance |
+
+## Cantonese
+
+Use one Han character or Jyutping syllable per lyric note. Both modes use the same contextual readings and consonant corrections. Bass retains M8, its body shape, rounding and resonance, with the throat and lip offsets reserved for English and German.
+
+The default `chimera.controls.cantonese_mode` is `non-tonal`. Set it to `tonal` for the calibrated tone 2 and 5 rises. Explicit Jyutping needs a tone digit in tonal mode. The worker applies the bend once at the vowel attack and lets CHIMERA fit it to the vowel. Held notes continue without another bend. Written pitch, transposition and vibrato remain independent.
 
 ## From quote to audio
 
@@ -50,7 +56,7 @@ The last command uses a cached Firestore emulator with a private demo project on
 
 The API reads the release index and profile metadata without loading weights. Both GPU Dockerfiles copy `baked_soulx/` and install an isolated PyTorch environment. The [bundle index](bundle.json) pins the model, supporting files, upstream code, reference recordings and WASM. The staging script checks SHA-256. Rebuild and review the pin when changing the release. Keep assets out of Git. See [attribution](NOTICES.txt).
 
-A private release must be staged before either cloud image build. The build recipes expect one object for each indexed path under `gs://<voicebank-bucket>/soulx/satb-candidate-v1/`. No runtime model download is required. The repository does not provision this mirror. Verify permissions for the release artifacts before publishing.
+A private release must be staged before either cloud image build. The build recipes expect one object for each indexed path under `gs://<voicebank-bucket>/soulx/satb-candidate-v2/`. No runtime model download is required. The repository does not provision this mirror. Verify permissions for the release artifacts before publishing.
 
 The development switches are `CHIMERA_SOULX_ENABLED`, `CHIMERA_SOULX_SING_ALL_ENABLED` and `CHIMERA_SOULX_VOCAL_CREDIT_DURATION_SECONDS`. Sing All uses dispatch transport. Leave the production catalog disabled until the CUDA images and resource limits have been qualified.
 

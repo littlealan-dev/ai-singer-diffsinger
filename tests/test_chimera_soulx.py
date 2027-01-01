@@ -32,7 +32,7 @@ def profile(part):
     return get_manifest_voicebank_metadata("chimera_soulx_" + part)
 
 
-@pytest.mark.parametrize("language", ["en", "de"])
+@pytest.mark.parametrize("language", ["en", "de", "zh-yue"])
 def test_released_profiles(language, monkeypatch):
     profiles = [p for p in list_voicebanks() if p.get("engine") == composite.ENGINE]
     assert len(profiles) == 4
@@ -44,6 +44,14 @@ def test_released_profiles(language, monkeypatch):
         assert c["soulx"]["prompt_id"] == "vocalset-" + reference + "-v1"
         assert c["vibrato"] == (15 if reference == "m8" or language == "de" else 10)
         assert c["vowelRounding"]["amount"] == (1.55 if reference == "m8" else 0)
+        if language == "zh-yue":
+            assert p["language_details"][language]["romanization"] == "Jyutping"
+            assert c["cantonese_mode"] == "non-tonal"
+            assert c["articOffsets"] == {}
+        else:
+            assert "cantonese_mode" not in c
+            if reference == "m8":
+                assert c["articOffsets"] == {"larynx": -0.5, "lipProt": 0.1}
         if p["fit_template"] == "alto":
             assert c["body"]["female"] == (0.85 if language == "de" else 1)
         assert engine.bind_price(plan, 55, 2, item_id="P")["pricingUnitSeconds"] == 53
@@ -63,6 +71,129 @@ PATCH = {
         }
     },
 }
+
+
+@pytest.mark.parametrize("mode", ["non-tonal", "tonal"])
+def test_cantonese_confirmed_mode_and_phrase_readings(mode):
+    p = profile("bass")
+    args = {
+        "part_id": "B",
+        "language": "zh-yue",
+        "chimera": {"controls": {"cantonese_mode": mode}},
+    }
+    plan = engine.resolve_settings(p, args, duration=6)
+    assert plan["controls"]["cantonese_mode"] == mode
+    assert plan["changes"] == (
+        {"cantonese_mode": ["non-tonal", "tonal"]} if mode == "tonal" else {}
+    )
+    # Worker uses the frozen choice even if the original style request is absent.
+    args.pop("chimera")
+    args["_chimera"] = plan
+    notes = [
+        {
+            "offset_beats": i,
+            "duration_beats": 1,
+            "pitch_midi": 48,
+            "lyric": text,
+            "lyric_is_extended": not text,
+        }
+        for i, text in enumerate(
+            ["海", "", "變", "淡，", "雪", "落", "gwong1", "kwong4"]
+        )
+    ]
+    score = {"parts": [{"part_id": "B", "notes": notes}]}
+    projection = engine.project(score, args, "bass", "written", 60)
+    assert projection["language"] == "yue"
+    sung = projection["notes"]
+    assert [(n["lyric"] or {}).get("text") for n in sung] == [
+        "hoi2",
+        None,
+        "bin3",
+        "taam5，",
+        "syut3",
+        "lok6",
+        "gwong1",
+        "kwong4",
+    ]
+    assert all(n["midi"] == 48 and n["dur"] == 0.5 for n in sung)
+    bends = {i: n["pitch"] for i, n in enumerate(sung) if "pitch" in n}
+    expected = {
+        0: [{"at": "start", "st": -2.32, "len": 0.18, "max": 0.120}],
+        3: [{"at": "start", "st": -2.46, "len": 0.19, "max": 0.095}],
+    }
+    assert bends == (expected if mode == "tonal" else {})
+
+
+def test_cantonese_mode_scoped_to_cantonese_and_retained_on_edits():
+    p = profile("soprano")
+    patch = {"cantonese_mode": "tonal"}
+    for language in ("en", "de"):
+        with pytest.raises(ValueError):
+            composite.resolve(p, language, patch)
+    with pytest.raises(ValueError):
+        composite.resolve(p, "zh-yue", {"cantonese_mode": "auto"})
+    controls, _ = composite.resolve(p, "zh-yue", patch)
+    edited, _ = composite.resolve(p, "zh-yue", {"vibrato": 12}, controls)
+    assert edited["cantonese_mode"] == "tonal"
+
+
+def test_explicit_jyutping_in_tonal_mode():
+    from src.chimera.cantonese import resolve_notes
+
+    notes = [{"lyric": {"text": s}, "measure": 2} for s in ["hoi2,", "nei5", "daam6"]]
+    resolve_notes(notes, "tonal")
+    assert notes[0]["pitch"][0]["st"] == -2.32
+    assert notes[1]["pitch"][0]["st"] == -2.46
+    assert "pitch" not in notes[2]
+    resolve_notes(notes, "non-tonal")
+    assert all("pitch" not in n for n in notes)
+    with pytest.raises(ValueError, match="Jyutping tone"):
+        resolve_notes([{"lyric": {"text": "hoi"}, "measure": 3}], "tonal")
+
+
+def test_cantonese_sing_all_style():
+    p = composite.effective(profile("alto"), "zh-yue")
+    rows = [{"rowId": "A", "partId": "A", "include": True, "voice": p["id"]}]
+    banks = {p["id"]: p}
+
+    async def fake(request, *, response_schema, style):
+        row = response_schema["properties"]["rows"]["properties"]["A"]
+        controls = row["properties"]["chimera"]["properties"]["controls"]
+        assert controls["properties"]["cantonese_mode"]["enum"] == [
+            "non-tonal",
+            "tonal",
+        ]
+        return json.dumps(
+            {"rows": {"A": {"chimera": {"controls": {"cantonese_mode": "tonal"}}}}}
+        )
+
+    result = asyncio.run(
+        sing_all_judgment.style_judgment(
+            "tonal Cantonese", rows, banks, prompt="mock", model="mock", call=fake
+        )
+    )
+    changes = sing_all.style_changes(rows, result["controls"], banks)
+    assert changes["A"]["native"]["cantonese_mode"] == "non-tonal → tonal"
+
+    o = object.__new__(Orchestrator)
+    o._settings = SimpleNamespace(synthesis_max_duration_seconds=300)
+    item = dict(itemId="a", rowId="A", type="take", mode="lyrics", estimatedSeconds=6)
+    asyncio.run(
+        choir.bind_items(
+            o,
+            [item],
+            rows,
+            [p],
+            result,
+            {"parts": [{"part_id": "A"}]},
+            "u",
+            "s",
+            "zh-yue",
+        )
+    )
+    assert item["chimeraPlan"]["controls"]["cantonese_mode"] == "tonal"
+    assert choir.refresh_retry({"jobId": "j", "finalScoreVersion": 1}, [item])
+    assert item["chimeraPlan"]["controls"]["cantonese_mode"] == "tonal"
 
 
 def test_edits_preserve_voice_and_base():
