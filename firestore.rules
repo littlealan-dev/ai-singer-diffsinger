@@ -35,6 +35,22 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /customServiceRequests/{requestId} {
+      allow read, write: if false;
+    }
+
+    match /customServiceUploadSessions/{requestId} {
+      allow read, write: if false;
+    }
+
+    match /customServiceMailOutbox/{messageId} {
+      allow read, write: if false;
+    }
+
+    match /customServiceRateLimits/{windowId} {
+      allow read, write: if false;
+    }
+
     match /jobs/{jobId} {
       allow create: if isNonAnonymousUser()
                     && request.resource.data.userId == request.auth.uid;
