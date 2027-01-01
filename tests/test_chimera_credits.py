@@ -50,7 +50,9 @@ def test_native_claim_and_settle(parent, route, monkeypatch):
         from src.backend import sing_all_store
 
         monkeypatch.setenv("CHIMERA_SING_ALL_ENABLED", "true")
-        db.collection("sessions").document("sid").set({"userId": uid, "history": []})
+        db.collection("sessions").document("sid").set(
+            {"userId": uid, "history": [], "scoreId": "score", "currentScoreVersion": 1}
+        )
         item = dict(
             type="take",
             itemId="P",
