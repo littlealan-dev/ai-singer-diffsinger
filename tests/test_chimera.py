@@ -493,19 +493,21 @@ def test_mixed_export_and_cache(monkeypatch, tmp_path):
         "first": SimpleNamespace(name="Soprano"),
         "second": SimpleNamespace(name="Alto"),
     }
+    sounds = [song_zip.TrackSound(bank=0, program=1)]
     manifest = {
         "takes": [
             {"mode": "lyrics", "part_key": k, "source_job_id": k} for k in sources
         ],
         "recipe": {"mixes": "all"},
-        "sounds": [1],
+        "sounds": song_zip._stored_sounds(sounds),
         "soundfont": "test",
         "midi_sha256": "test",
     }
 
     def keys():
         return [
-            mix.identity for mix in song_zip._plan(db, state, o, manifest, sources, [])
+            mix.identity
+            for mix in song_zip._plan(db, state, o, manifest, sources, [], sounds)
         ]
 
     before = keys()
