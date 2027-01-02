@@ -34,23 +34,48 @@ def verify(root):
             raise ValueError(f"Wrong SoulX asset {name}")
 
 
-def chunks(size, segments):
-    """Prefer a rest on the 50 Hz timeline. Leave unbroken runs to SVC's splitter."""
-    start = 0
-    ends = []
-    for a, b in itertools.pairwise(segments):
-        if b["t0"] - a["t1"] >= 0.20:
-            ends.append(round((a["t1"] + b["t0"]) * 25) * HOP)
-    while size - start >= 30 * RATE:
-        candidates = [e for e in ends if start + 10 * RATE <= e <= size - 2 * RATE]
-        if not candidates:
-            break
-        end = max(
-            (e for e in candidates if e < start + 30 * RATE), default=min(candidates)
-        )
-        yield start, end
-        start = end
-    yield start, size
+# The speech encoder hears only the first 30 s of its input. Later words are lost.
+LIMIT = 30 * RATE - HOP
+RUN_UP = RATE // 2
+
+
+def chunks(size, segments, cuts):
+    """Split a take into (lead, start, end) samples on the 20 ms grid, each under 30 s.
+
+    SoulX's own splitter needs regular silences and can otherwise send up to 45 s.
+    Follow its approach within the limit. Cut 10-28 s ahead at the last rest, else at the
+    last phrase, word or syllable (see cutPoints in worker.mjs). Convert from lead, the
+    block before the piece, and discard everything ahead of start.
+    """
+    marks = [(int(t * 50 + 1e-6) * HOP, kind) for t, kind in cuts]
+    edges = [0, *(round(s[k] * RATE) for s in segments for k in ("t0", "t1")), size]
+    rests = [(a, b) for a, b in zip(edges[::2], edges[1::2]) if b - a >= 0.2 * RATE]
+
+    def breaks(kind, lo, hi):
+        if kind != "rest":
+            return [at for at, k in marks if k == kind and lo <= at <= hi]
+        # The middle of a rest, or the nearest point to it within the range.
+        nearest = ((a, b, min(max((a + b) // 2, lo), hi) // HOP * HOP) for a, b in rests)
+        return [at for a, b, at in nearest if a <= at <= b]
+
+    bounds = [0]
+    while size - bounds[-1] > (LIMIT - RUN_UP if bounds[-1] else LIMIT):
+        lo = bounds[-1] + 10 * RATE
+        hi = min(bounds[-1] + 28 * RATE, size - 2 * RATE)
+        found = (breaks(k, lo, hi) for k in ("rest", "phrase", "word", "syllable"))
+        bounds.append(max(next(filter(None, found), [hi // HOP * HOP])))
+
+    for start, end in itertools.pairwise([*bounds, size]):
+        lead = 0
+        if start:
+            latest, earliest = start - RUN_UP, max(0, end - LIMIT)
+            silences = [(a + b) // 2 // HOP * HOP for a, b in rests]
+            blocks = [0, *silences, *breaks("phrase", 0, latest)]
+            lead = max(at for at in blocks if at <= latest)
+            if lead < earliest:
+                # The whole block does not fit. Use as many of its words as possible.
+                lead = min(breaks("word", earliest, latest), default=latest)
+        yield lead, start, end
 
 
 def finish(samples, guide, reference, segments, dsp):
@@ -146,6 +171,7 @@ class Converter:
 
         dry = np.fromfile(folder / "voice.f32", dtype="<f4")
         segments = json.loads((folder / "voice.f32.segments").read_text())
+        cuts = json.loads((folder / "voice.f32.cuts").read_text())
         peak = float(np.max(np.abs(dry)))
         if not np.isfinite(peak) or peak <= 0:
             raise ValueError("Invalid dry CHIMERA signal")
@@ -159,17 +185,18 @@ class Converter:
         wave, guide = self.load(folder / "target.wav")
         if wave.shape[-1] != len(ref) or abs(guide.shape[-1] * HOP - len(ref)) > HOP:
             raise ValueError("Input guide and waveform are misaligned")
-        result = np.empty_like(ref)
-        for start, end in chunks(len(ref), segments):
+        raw = np.zeros_like(ref)
+        for lead, start, end in chunks(len(ref), segments, cuts):
+            if not any(s["t0"] * RATE < end and s["t1"] * RATE > start for s in segments):
+                continue  # Nothing is sung here.
             torch.manual_seed(svc["seed"])
             np.random.seed(svc["seed"])
-            gf = guide[:, start // HOP : (end + HOP - 1) // HOP]
             with torch.inference_mode():
                 converted, shift = self.model.infer(
                     pw,
-                    wave[:, start:end],
+                    wave[:, lead:end],
                     pf,
-                    gf,
+                    guide[:, lead // HOP : (end + HOP - 1) // HOP],
                     **{
                         k: svc[k]
                         for k in (
@@ -183,15 +210,13 @@ class Converter:
                 )
             if shift != 0:
                 raise ValueError("Unexpected SVC transposition")
-            raw = converted.reshape(-1).float().cpu().numpy().astype(float)
-            local = [
-                dict(s, t0=s["t0"] - start / RATE, t1=s["t1"] - start / RATE)
-                for s in segments
-                if start / RATE <= s["t0"] < end / RATE
-            ]
-            result[start:end] = finish(
-                raw, gf[0].cpu().numpy(), ref[start:end], local, dsp
-            )
+            piece = converted.reshape(-1).float().cpu().numpy()
+            if len(piece) != end - lead:
+                raise ValueError("Invalid converted duration")
+            raw[start:end] = piece[start - lead :]
+        # Finish the joined take so that one gain applies to every piece.
+        frames = (len(ref) + HOP - 1) // HOP
+        result = finish(raw, guide[0, :frames].cpu().numpy(), ref, segments, dsp)
         output = resample_poly(result, 2, 1)[: len(dry)]
         output /= max(1.0, np.max(np.abs(output)) / 0.995)
         if len(output) != len(dry) or not np.isfinite(output).all() or not output.any():

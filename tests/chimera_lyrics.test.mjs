@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { lyricsToSyllables } from "../src/chimera/lyrics.mjs";
-import { createSinger } from "../src/chimera/worker.mjs";
+import { createSinger, cutPoints } from "../src/chimera/worker.mjs";
 
 const wasm = new URL("../src/chimera/wrapper/target/wasm32-unknown-unknown/release/chimera_sing.wasm", import.meta.url);
 const api = await createSinger(readFileSync(wasm));
@@ -136,4 +136,32 @@ test("Cantonese kw has extra aspiration without changing plain k, w or gw", () =
   assert.equal(kwai.onset[0].vot, kw.voiceLag);
   assert.equal(kwai.onset[1].dur, 0.050 + kw.voiceLag);
   assert.equal(kwai.voiceLag, 0);
+});
+
+test("a take may be cut at the first sound of every syllable", () => {
+  const cases = {
+    de: [["Al-", "les", "schläft,", null, "ein-", "sam", "wacht"], "ʔlʃʔzv", "syllable word phrase syllable word"],
+    en: [["A", "sweet", "sound.", null, "am", "see", "spring"], "ʌssæss", "word word phrase word word"],
+    yue: [["hoi2", "bin3", "taam5，", null, "gwong1", "kwok3", "oi3"], "hptkkʔ", "word word phrase word word"],
+  };
+  for (const [language, [words, sounds, kinds]] of Object.entries(cases)) {
+    for (const dur of [0.3, 0.8]) {
+      const notes = line(words.map(w => w?.replace("-", "")), dur);
+      notes.forEach((n, i) => {
+        if (words[i]?.endsWith("-")) n.lyric.syllabic = "begin";
+        if (words[i - 1]?.endsWith("-")) n.lyric.syllabic = "end";
+      });
+      const { syls, warnings } = lyricsToSyllables(notes, language, api, undefined, true);
+      assert.deepEqual(warnings, []);
+      const sung = notes.map((n, i) => ({ ...n, syl: syls[i] }));
+      const { segments } = prepare({ notes: sung, language, combinedSinger: true });
+      const cuts = cutPoints(sung, segments);
+      assert.equal(cuts.map(c => c[1]).join(" "), kinds);
+      const first = cuts.map(([t]) => segments.find(s => s.t0 === t).ipa.normalize("NFD")[0]);
+      assert.equal(first.join(""), sounds.slice(1), `${language} ${dur}`);
+      for (const [t] of cuts) {
+        assert.ok(!segments.some(s => s.kind === "vowel" && s.t0 < t - 1e-6 && s.t1 > t + 1e-6));
+      }
+    }
+  }
 });

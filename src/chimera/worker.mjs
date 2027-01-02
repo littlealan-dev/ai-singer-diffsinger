@@ -22,6 +22,29 @@ export async function createSinger(wasmBytes) {
   return { call, render };
 }
 
+/** Where a long take may be divided: [seconds, kind] at the first sound of each syllable.
+ *  The kind is the break before it: "phrase" (punctuation or a gap), "word" or "syllable". */
+export function cutPoints(notes, segments) {
+  const vowel = (s) => s?.kind === "vowel";
+  const cuts = [];
+  notes.forEach(({ t, syl }, i) => {
+    if (!i || syl.melisma) return;
+    // Start from the nucleus sounding on the beat and step back over its onset.
+    let at = segments.findLastIndex((s) => s.t0 <= t + 1e-3);
+    const consonants = syl.onset.filter((s) => s.ipa !== "u̠").length;
+    if (consonants) {
+      // A nucleus may begin early, or after a short medial vowel (Cantonese gw, kw).
+      while (vowel(segments[at - 1])) at--;
+      at -= consonants;
+    }
+    const start = segments[at]?.t0;
+    const before = notes[i - 1];
+    const kind = before.syl.phraseEnd ? "phrase" : before.syl.wordEnd ? "word" : "syllable";
+    if (start > before.t && start <= t + 1e-3) cuts.push([start, kind]);
+  });
+  return cuts;
+}
+
 async function main() {
   const [wasm, output] = process.argv.slice(2);
   const api = await createSinger(readFileSync(wasm));
@@ -60,7 +83,10 @@ async function main() {
     appendFileSync(output, Buffer.from(block.buffer));
     i+=block.length;
   }
-  if (soulx) writeFileSync(output + ".segments", JSON.stringify(plan.segments), {flag:"wx"});
+  if (soulx) {
+    writeFileSync(output + ".segments", JSON.stringify(plan.segments), {flag:"wx"});
+    writeFileSync(output + ".cuts", JSON.stringify(cutPoints(song.notes, plan.segments)), {flag:"wx"});
+  }
   return { render_frames: plan.samples };
 }
 if (import.meta.main) {
